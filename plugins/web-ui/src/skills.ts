@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import { Box } from "lucide";
 import { api, type CoreContext } from "./core-bridge";
 import type { SkillItem } from "./composer";
@@ -101,7 +102,7 @@ async function startEdit(s: SkillItem): Promise<void> {
     skillsNotice = "";
   } catch (e) {
     if (request !== editRequestSeq) return;
-    editError = errMessage(e, "Failed to load skill details.");
+    editError = errMessage(e, t("Failed to load skill details."));
     skillsNotice = "";
   }
   drawSkills();
@@ -183,15 +184,15 @@ function skillVariant(s: SkillItem, hasScopeVariants: boolean): TemplateResult {
           ${skillMeta(s)}${s.assetCount ? ` · ${s.assetCount} asset${s.assetCount === 1 ? "" : "s"}` : ""}
         </div>
         <details class="skill-variant-details">
-          <summary>Details</summary>
+          <summary${t("Details")}</summary>
           <p>${s.description}</p>
           <dl>
             <div>
-              <dt>Scope</dt>
+              <dt${t("Scope")}</dt>
               <dd>${s.scopeId ?? scopeLabel(s.scope)}</dd>
             </div>
             <div>
-              <dt>Capabilities</dt>
+              <dt${t("Capabilities")}</dt>
               <dd>${s.requiredCapabilities?.length ? s.requiredCapabilities.join(", ") : "None required"}</dd>
             </div>
           </dl>
@@ -199,7 +200,7 @@ function skillVariant(s: SkillItem, hasScopeVariants: boolean): TemplateResult {
       </div>
       <div class="skill-variant-state">
         <span class="badge ${archived ? "" : "skill-active"}">${state}</span>
-        ${actions.edit && !archived ? html`<button class="btn skill-edit-trigger" data-skill-id=${s.id ?? ""} type="button" ?disabled=${deleting === s.id} @click=${() => void startEdit(s)}>Edit</button>` : nothing}
+        ${actions.edit && !archived ? html`<button class="btn skill-edit-trigger" data-skill-id=${s.id ?? ""} type="button" ?disabled=${deleting === s.id} @click=${() => void startEdit(s)}${t("Edit")}</button>` : nothing}
         ${
           actions.delete
             ? html`<button
@@ -226,7 +227,7 @@ function skillGroup(name: string, skills: SkillItem[]): TemplateResult {
       <h2 class="skill-group-name">
         <code>/${name}</code>${skills.length > 1 ? html`<span>${skills.length} variants</span>` : nothing}
       </h2>
-      ${hasScopeVariants ? html`<span class="skill-precedence">Narrower scope takes precedence where both apply</span>` : nothing}
+      ${hasScopeVariants ? html`<span class="skill-precedence"${t("Narrower scope takes precedence where both apply")}</span>` : nothing}
     </div>
     ${skills.map((skill) => skillVariant(skill, hasScopeVariants))}
   </section>`;
@@ -264,10 +265,10 @@ function editorPane() {
           <h1 class="pane-title">Edit /${e.name}</h1>
           <p>Available to ${e.scopeId?.startsWith("personal:") ? "only you" : (e.scopeId ?? "this context")}</p>
         </div>
-        <span class="badge">Editing</span>
+        <span class="badge"${t("Editing")}</span>
       </div>
       <label class="skill-field">
-        <span>Description</span>
+        <span${t("Description")}</span>
         <input
           id="skill-edit-description"
           class="skill-desc-input"
@@ -282,7 +283,7 @@ function editorPane() {
         />
       </label>
       <label class="skill-field">
-        <span>Instructions</span>
+        <span${t("Instructions")}</span>
         <textarea
           class="skill-body-input"
           spellcheck="false"
@@ -334,7 +335,7 @@ function editorPane() {
               </button>`
             : nothing
         }
-        <button class="btn" type="button" ?disabled=${saving} @click=${closeFocusedFlow}>Cancel</button>
+        <button class="btn" type="button" ?disabled=${saving} @click=${closeFocusedFlow}${t("Cancel")}</button>
       </div>
     </form>
   `;
@@ -358,18 +359,18 @@ function creatorPane() {
       ${listBackLink("Back to skills", closeFocusedFlow)}
       <div class="skill-form-heading">
         <div>
-          <h1 class="pane-title">New skill</h1>
-          <p>Create a reusable procedure for yourself or a shared context.</p>
+          <h1 class="pane-title"${t("New skill")}</h1>
+          <p${t("Create a reusable procedure for yourself or a shared context.")}</p>
         </div>
-        <span class="badge">New</span>
+        <span class="badge"${t("New")}</span>
       </div>
       <label class="skill-field">
-        <span>Name</span>
+        <span${t("Name")}</span>
         <input
           id="skill-create-name"
           class="skill-desc-input"
           type="text"
-          placeholder="watch-pipeline"
+          placeholder={t("watch-pipeline")}
           data-focus-key="skill-create-name"
           .value=${c.name}
           ?disabled=${creatingSaving}
@@ -380,7 +381,7 @@ function creatorPane() {
         />
       </label>
       <label class="skill-field">
-        <span>Available to</span>
+        <span${t("Available to")}</span>
         ${fieldSelect({
           className: "skill-scope-select",
           value: c.scopeId,
@@ -392,14 +393,14 @@ function creatorPane() {
           },
           options: createScopes.map((scope) => html`<option value=${scope.scopeId}>${scope.name}</option>`),
         })}
-        <small class="card-meta">Everyone in a shared context can invoke and edit this skill.</small>
+        <small class="card-meta"${t("Everyone in a shared context can invoke and edit this skill.")}</small>
       </label>
       <label class="skill-field">
-        <span>Description</span>
+        <span${t("Description")}</span>
         <input
           class="skill-desc-input"
           type="text"
-          placeholder="One line: what it does / when to use it"
+          placeholder={t("One line: what it does / when to use it")}
           data-focus-key="skill-create-description"
           .value=${c.description}
           ?disabled=${creatingSaving}
@@ -410,11 +411,11 @@ function creatorPane() {
         />
       </label>
       <label class="skill-field">
-        <span>Instructions</span>
+        <span${t("Instructions")}</span>
         <textarea
           class="skill-body-input"
           spellcheck="false"
-          placeholder="The SKILL.md contents — the steps to follow when this skill is used."
+          placeholder={t("The SKILL.md contents — the steps to follow when this skill is used.")}
           data-focus-key="skill-create-body"
           ?disabled=${creatingSaving}
           @input=${(ev: Event) => {
@@ -429,7 +430,7 @@ function creatorPane() {
         reviewed
           ? html`<div class="skill-impact" role="alert">
               <strong>Publish /${c.name.trim()} to ${c.scopeId}?</strong>
-              <div class="card-meta">Everyone in this context can invoke and edit these instructions.</div>
+              <div class="card-meta"${t("Everyone in this context can invoke and edit these instructions.")}</div>
             </div>`
           : nothing
       }
@@ -459,7 +460,7 @@ function creatorPane() {
               </button>`
             : nothing
         }
-        <button class="btn" type="button" ?disabled=${creatingSaving} @click=${closeFocusedFlow}>Cancel</button>
+        <button class="btn" type="button" ?disabled=${creatingSaving} @click=${closeFocusedFlow}${t("Cancel")}</button>
       </div>
     </form>
   `;
@@ -492,8 +493,8 @@ function drawSkills(loading = false): void {
   let empty: string | TemplateResult = "No skills available yet.";
   if (emptyState === "filtered") {
     empty = html`<div class="skill-empty">
-      <span>No skills match these filters.</span
-      ><button class="btn" type="button" @click=${clearFilters}>Clear filters</button>
+      <span${t("No skills match these filters.")}</span
+      ><button class="btn" type="button" @click=${clearFilters}${t("Clear filters")}</button>
     </div>`;
   } else if (emptyState === "loading") {
     empty = "Loading skills…";
@@ -505,14 +506,14 @@ function drawSkills(loading = false): void {
       action: { label: "New skill", onClick: startCreate },
       search: {
         value: skillSearch,
-        placeholder: "Search skills…",
+        placeholder: t("Search skills…"),
         onInput: (value) => {
           skillSearch = value;
           drawSkills();
         },
       },
       filters: html`<div class="skill-registry-controls">
-          <div class="resource-tabs" role="group" aria-label="Filter by skill status">
+          <div class="resource-tabs" role="group" aria-label={t("Filter by skill status")}>
             ${(
               [
                 ["active", "Active", counts.active],
@@ -536,7 +537,7 @@ function drawSkills(loading = false): void {
           </div>
           <div class="skill-filter-fields">
             <label class="list-select"
-              ><span>Scope</span>${fieldSelect({
+              ><span${t("Scope")}</span>${fieldSelect({
                 compact: true,
                 ariaLabel: "Filter skills by scope",
                 value: scopeFilter,
@@ -545,17 +546,17 @@ function drawSkills(loading = false): void {
                   drawSkills();
                 },
                 options: [
-                  html`<option value="all">All scopes</option>`,
-                  html`<option value="personal">Personal</option>`,
-                  html`<option value="channel">Channel</option>`,
-                  html`<option value="group">Project / group</option>`,
-                  html`<option value="team">Team</option>`,
-                  html`<option value="org">Organization</option>`,
+                  html`<option value="all"${t("All scopes")}</option>`,
+                  html`<option value="personal"${t("Personal")}</option>`,
+                  html`<option value="channel"${t("Channel")}</option>`,
+                  html`<option value="group"${t("Project / group")}</option>`,
+                  html`<option value="team"${t("Team")}</option>`,
+                  html`<option value="org"${t("Organization")}</option>`,
                 ],
               })}</label
             >
             <label class="list-select"
-              ><span>Source</span>${fieldSelect({
+              ><span${t("Source")}</span>${fieldSelect({
                 compact: true,
                 ariaLabel: "Filter skills by source",
                 value: sourceFilter,
@@ -564,10 +565,10 @@ function drawSkills(loading = false): void {
                   drawSkills();
                 },
                 options: [
-                  html`<option value="all">All sources</option>`,
-                  html`<option value="native">Created here</option>`,
-                  html`<option value="pack">Skill packs</option>`,
-                  html`<option value="overrides">Overrides</option>`,
+                  html`<option value="all"${t("All sources")}</option>`,
+                  html`<option value="native"${t("Created here")}</option>`,
+                  html`<option value="pack"${t("Skill packs")}</option>`,
+                  html`<option value="overrides"${t("Overrides")}</option>`,
                 ],
               })}</label
             >
@@ -680,7 +681,7 @@ async function saveEdit(): Promise<void> {
     restoreFocusedFlow(returnTarget);
   } catch (e) {
     if (!skillMutations.isCurrent(operation)) return;
-    editError = errMessage(e, "Failed to save skill.");
+    editError = errMessage(e, t("Failed to save skill."));
     saving = false;
     drawSkills();
   }
@@ -725,7 +726,7 @@ async function saveCreate(): Promise<void> {
     restoreFocusedFlow(returnTarget);
   } catch (e) {
     if (!skillMutations.isCurrent(operation)) return;
-    createError = errMessage(e, "Failed to create skill.");
+    createError = errMessage(e, t("Failed to create skill."));
     creatingSaving = false;
     drawSkills();
   }
@@ -741,7 +742,7 @@ async function deleteSkill(s: SkillItem, trigger?: HTMLElement): Promise<void> {
       return void renderSkills();
     } catch (e) {
       deleting = null;
-      skillsNotice = errMessage(e, "Failed to restore skill.");
+      skillsNotice = errMessage(e, t("Failed to restore skill."));
       return drawSkills();
     }
   }
@@ -776,7 +777,7 @@ async function performArchive(s: SkillItem): Promise<void> {
     await renderSkills();
   } catch (e) {
     deleting = null;
-    skillsNotice = errMessage(e, "Failed to archive skill.");
+    skillsNotice = errMessage(e, t("Failed to archive skill."));
     drawSkills();
     requestAnimationFrame(() => {
       const fallback = focusTarget?.dataset.skillId
@@ -825,7 +826,7 @@ export async function renderSkills(): Promise<void> {
   } catch (e) {
     if (!skillsRefreshes.isCurrent(request) || seq !== appState.viewRenderSeq || appState.currentView !== "skills")
       return;
-    skillsNotice = errMessage(e, "Failed to load skills.");
+    skillsNotice = errMessage(e, t("Failed to load skills."));
   }
   if (skillsRefreshes.isCurrent(request)) drawSkills(false);
 }

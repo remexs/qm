@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import {
   ArrowLeft,
   Box,
@@ -233,7 +234,7 @@ function impersonationBanner(by: string) {
   return html`
     <div class="top-banner" role="status">
       <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b> — you are <b>${by}</b></span>
-      <button class="top-banner-action" type="button" @click=${exitImpersonation}>Exit impersonation</button>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}${t("Exit impersonation")}</button>
     </div>
   `;
 }
@@ -241,8 +242,8 @@ function impersonationBanner(by: string) {
 function devBanner(user: string) {
   return html`
     <div class="top-banner dev" role="status">
-      <span><b>Dev mode</b> — no identity provider, signed in as ${user}</span>
-      <button class="top-banner-action" type="button" @click=${signOut}>Sign out</button>
+      <span><b${t("Dev mode")}</b> — no identity provider, signed in as ${user}</span>
+      <button class="top-banner-action" type="button" @click=${signOut}${t("Sign out")}</button>
     </div>
   `;
 }
@@ -253,7 +254,7 @@ function gateShell(body: unknown) {
       <div class="signin-panel">
         <div class="signin-brand">
           ${brandMark()}<span>${brandName()}</span>
-          ${authMode === "dev" ? html`<span class="dev-chip">DEV</span>` : nothing}
+          ${authMode === "dev" ? html`<span class="dev-chip"${t("DEV")}</span>` : nothing}
         </div>
         ${body}
       </div>
@@ -294,7 +295,7 @@ function clearPortalAttempt(): void {
 function portalGate() {
   if (portalAttemptedRecently())
     return gateShell(html`
-      <h1>Sign in through the portal</h1>
+      <h1${t("Sign in through the portal")}</h1>
       <p class="signin-body">
         This surface is reached through the portal, and signing in there didn't produce a session for it. Open the
         portal address directly rather than this one.
@@ -304,22 +305,22 @@ function portalGate() {
       </div>
     `);
   return gateShell(html`
-    <h1>Your session ended</h1>
+    <h1${t("Your session ended")}</h1>
     <p class="signin-body">You've been signed out. Sign in again and you'll come back to this page.</p>
-    <button class="btn primary" type="button" @click=${signInWithPortal}>Sign in</button>
+    <button class="btn primary" type="button" @click=${signInWithPortal}${t("Sign in")}</button>
   `);
 }
 
 function deniedGate() {
   return gateShell(html`
-    <h1>You don't have access</h1>
+    <h1${t("You don't have access")}</h1>
     <p class="signin-body">
       Your account is signed in and verified — it just isn't allowed on this instance. Ask an administrator to add you.
     </p>
-    <button class="btn" type="button" @click=${signOut}>Sign out</button>
+    <button class="btn" type="button" @click=${signOut}${t("Sign out")}</button>
     ${
       authMode === "dev"
-        ? html`<div class="hint">This instance lists its principals in <b>WEB_UI_PRINCIPALS</b>.</div>`
+        ? html`<div class="hint">This instance lists its principals in <b${t("WEB_UI_PRINCIPALS")}</b>.</div>`
         : nothing
     }
   `);
@@ -331,10 +332,10 @@ function retryBoot(): void {
 
 function unreachableGate() {
   return gateShell(html`
-    <h1>We couldn't reach the assistant</h1>
-    <p class="signin-body">The service didn't respond. This is usually temporary.</p>
-    <button class="btn primary" type="button" @click=${retryBoot}>Try again</button>
-    <div class="hint">If this keeps happening, the core service may be down.</div>
+    <h1${t("We couldn't reach the assistant")}</h1>
+    <p class="signin-body"${t("The service didn't respond. This is usually temporary.")}</p>
+    <button class="btn primary" type="button" @click=${retryBoot}${t("Try again")}</button>
+    <div class="hint"${t("If this keeps happening, the core service may be down.")}</div>
   `);
 }
 
@@ -343,7 +344,7 @@ async function submitDevSignin(user: string): Promise<void> {
   try {
     await api("/signin", { method: "POST", body: JSON.stringify({ user }) });
   } catch (err) {
-    renderAuthGate({ kind: "dev", value: user, error: errMessage(err, "Sign-in failed.") });
+    renderAuthGate({ kind: "dev", value: user, error: errMessage(err, t("Sign-in failed.")) });
     return;
   }
   await bootSafely();
@@ -360,12 +361,12 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         if (user) void submitDevSignin(user);
       }}
     >
-      <h1>Dev sign-in</h1>
+      <h1${t("Dev sign-in")}</h1>
       <p class="signin-body">
         No identity provider is configured, so this instance trusts a local cookie. Set
-        <b>CORE_SIGNING_SECRET</b> and run the portal to use real sign-in.
+        <b${t("CORE_SIGNING_SECRET")}</b> and run the portal to use real sign-in.
       </p>
-      <label for="dev-principal">Principal</label>
+      <label for="dev-principal"${t("Principal")}</label>
       <input
         id="dev-principal"
         name="principal"
@@ -375,7 +376,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         spellcheck="false"
         required
         autofocus
-        placeholder="you@org.com"
+        placeholder={t("you@org.com")}
         .value=${gate.value ?? ""}
         ?disabled=${gate.pending === true}
       />
@@ -425,14 +426,14 @@ export function mountShell(): void {
     html`
       ${banner ?? nothing}
       <div class="layout ${sidebarOpen ? "" : "sidebar-closed"} ${banner ? "bannered" : ""}">
-        <aside class="sidebar" aria-label="Navigation" @keydown=${onSidebarKeydown}>
+        <aside class="sidebar" aria-label={t("Navigation")} @keydown=${onSidebarKeydown}>
           <div class="brand">
             <div class="brand-lockup">${brandMark()}<span class="brand-name">${brandName()}</span></div>
             <button
               class="icon-btn subtle sidebar-toggle sidebar-collapse-toggle"
               type="button"
-              title="Hide sidebar"
-              aria-label="Hide sidebar"
+              title={t("Hide sidebar")}
+              aria-label={t("Hide sidebar")}
               @click=${toggleSidebar}
             >
               ${icon(PanelLeft, 17)}
@@ -445,27 +446,27 @@ export function mountShell(): void {
               <span class="avatar">${initials(appState.me?.user ?? "?")}</span>
               <span class="user-name">${appState.me?.user ?? ""}</span>
             </div>
-            <a class="icon-btn subtle" href=${ADMIN_HOME_URL} title="Back to admin" aria-label="Back to admin"
+            <a class="icon-btn subtle" href=${ADMIN_HOME_URL} title={t("Back to admin")} aria-label={t("Back to admin")}
               >${icon(ArrowLeft, 17)}</a
             >
-            <theme-toggle .includeSystem=${true} title="Color scheme: light / dark / system"></theme-toggle>
-            <button class="icon-btn subtle" title="Sign out" aria-label="Sign out" @click=${signOut}>
+            <theme-toggle .includeSystem=${true} title={t("Color scheme: light / dark / system")}></theme-toggle>
+            <button class="icon-btn subtle" title={t("Sign out")} aria-label={t("Sign out")} @click=${signOut}>
               ${icon(LogOut, 17)}
             </button>
           </div>
         </aside>
-        <button class="sidebar-scrim" type="button" aria-label="Close sidebar" @click=${toggleSidebar}></button>
+        <button class="sidebar-scrim" type="button" aria-label={t("Close sidebar")} @click=${toggleSidebar}></button>
         <div
           class="sidebar-resize-handle"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          title="Drag to resize · double-click to reset"
+          aria-label={t("Resize sidebar")}
+          title={t("Drag to resize · double-click to reset")}
           @pointerdown=${startSidebarResize}
           @dblclick=${resetSidebarWidth}
         ></div>
         <section class="main" id="main" tabindex="-1">
-          <div class="empty">Pick a conversation, or start a new chat.</div>
+          <div class="empty"${t("Pick a conversation, or start a new chat.")}</div>
         </section>
       </div>
     `,
@@ -537,7 +538,7 @@ export function renderSidebarTop(): void {
         appState.currentView === "chats"
           ? html`
               <div class="section-label recents-label">
-                <span>Sessions</span>
+                <span${t("Sessions")}</span>
                 <button
                   class="web-only-toggle ${sessionsState.webOnly ? "on" : ""}"
                   type="button"
@@ -546,7 +547,7 @@ export function renderSidebarTop(): void {
                   title=${sessionsState.webOnly ? "Showing web chats only" : "Hide non-web conversations"}
                   @click=${toggleWebOnly}
                 >
-                  <span>Web only</span><span class="mini-switch"><span class="mini-knob"></span></span>
+                  <span${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
                 </button>
               </div>
             `

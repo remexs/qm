@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import {
   ArrowLeft,
   Boxes,
@@ -171,7 +172,7 @@ export async function renderContexts(): Promise<void> {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "contexts") return;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "contexts") return;
-    contextsNotice = errMessage(e, "Failed to load contexts.");
+    contextsNotice = errMessage(e, t("Failed to load contexts."));
   }
   contextsLoading = false;
   if (
@@ -285,7 +286,7 @@ export function scopeFilterControl(current: string | null, onSelect: (scopeId: s
         ${icon(ListFilter, 14)}<span class="menu-label">Filter by: ${label}</span>${icon(ChevronDown, 14)}
       </button>
       <div class="menu-popover" role="menu" hidden>
-        <div class="menu-title">Filter by context</div>
+        <div class="menu-title"${t("Filter by context")}</div>
         ${option(null, "All contexts", Boxes)}
         ${contextsState.list.map((c) => option(c.scopeId, contextMeta(c).title, contextMeta(c).glyph))}
       </div>
@@ -341,13 +342,13 @@ function gridTpl(): TemplateResult {
   return html`
     <div class="project-grid-content">
       <div class="pane-head">
-        <h1 class="pane-title">Projects</h1>
+        <h1 class="pane-title"${t("Projects")}</h1>
         <div class="project-head-actions">
           <button
             class="pane-refresh"
             type="button"
-            aria-label="Refresh projects"
-            title="Refresh projects"
+            aria-label={t("Refresh projects")}
+            title={t("Refresh projects")}
             @click=${() => void renderContexts()}
           >
             ${icon(RefreshCw, 17)}
@@ -355,22 +356,22 @@ function gridTpl(): TemplateResult {
           <button
             class="btn primary project-create-button"
             type="button"
-            aria-label="New project"
-            title="New project"
+            aria-label={t("New project")}
+            title={t("New project")}
             @click=${openCreateProject}
           >
-            ${icon(FolderPlus, 15)}<span>New project</span>
+            ${icon(FolderPlus, 15)}<span${t("New project")}</span>
           </button>
         </div>
       </div>
       <div class="list-toolbar project-toolbar">
         <label class="list-search"
-          ><span class="sr-only">Search projects</span
+          ><span class="sr-only"${t("Search projects")}</span
           ><input
             data-focus-key="contexts-search"
             type="search"
-            aria-label="Search projects"
-            placeholder="Search projects…"
+            aria-label={t("Search projects")}
+            placeholder={t("Search projects…")}
             .value=${contextsQuery}
             @input=${(event: InputEvent) => {
               contextsQuery = (event.currentTarget as HTMLInputElement).value;
@@ -378,14 +379,14 @@ function gridTpl(): TemplateResult {
             }}
         /></label>
         <label class="list-select"
-          ><span>Show</span>${fieldSelect({
+          ><span${t("Show")}</span>${fieldSelect({
             compact: true,
             value: contextsWorkspaceFilter,
             onChange: (value) => {
               contextsWorkspaceFilter = value as typeof contextsWorkspaceFilter;
               drawContexts();
             },
-            options: [html`<option value="active">Active only</option>`, html`<option value="all">Everything</option>`],
+            options: [html`<option value="active"${t("Active only")}</option>`, html`<option value="all"${t("Everything")}</option>`],
           })}</label
         >
       </div>
@@ -406,7 +407,7 @@ function contextCard(c: CoreContext): TemplateResult {
       <div class="card-head">
         <span class="context-glyph">${icon(glyph, 17)}</span>
         <h2 class="card-title">${title}</h2>
-        ${c.isPrivate ? html`<span class="context-lock" title="Private channel">${icon(Lock, 13)}</span>` : nothing}
+        ${c.isPrivate ? html`<span class="context-lock" title={t("Private channel")}>${icon(Lock, 13)}</span>` : nothing}
         <span class="badge">${access}</span>
       </div>
       <div class="card-meta context-card-sub">${sub}</div>
@@ -422,14 +423,14 @@ function detailTpl(c: CoreContext): TemplateResult {
   return html`
     <div class="context-detail">
       <button class="context-back" type="button" @click=${() => selectContext(null)}>
-        ${icon(ArrowLeft, 15)}<span>Projects</span>
+        ${icon(ArrowLeft, 15)}<span${t("Projects")}</span>
       </button>
       <div class="context-detail-head">
         <span class="context-glyph large">${icon(glyph, 22)}</span>
         <div class="context-detail-titles">
           <h1 class="pane-title">
             ${title}
-            ${c.isPrivate ? html`<span class="context-lock" title="Private channel">${icon(Lock, 14)}</span>` : nothing}
+            ${c.isPrivate ? html`<span class="context-lock" title={t("Private channel")}>${icon(Lock, 14)}</span>` : nothing}
           </h1>
           <div class="context-sub">
             ${c.project ? sub : `${sub} The agent's files and memory here are separate from your other contexts.`}
@@ -439,12 +440,12 @@ function detailTpl(c: CoreContext): TemplateResult {
           ${
             c.project
               ? html`<button class="btn context-add-member" type="button" @click=${() => toggleMemberPicker(c)}>
-                  ${icon(UserPlus, 15)}<span>Add people</span>
+                  ${icon(UserPlus, 15)}<span${t("Add people")}</span>
                 </button>`
               : nothing
           }
           <button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
-            ${icon(Plus, 15)}<span>New chat</span>
+            ${icon(Plus, 15)}<span${t("New chat")}</span>
           </button>
         </div>
       </div>
@@ -455,7 +456,7 @@ function detailTpl(c: CoreContext): TemplateResult {
               ? html`
                   <section class="context-panel context-project-empty">
                     <span class="context-glyph large" aria-hidden="true">${icon(glyph, 22)}</span>
-                    <h2>This project is ready for work</h2>
+                    <h2${t("This project is ready for work")}</h2>
                     <p>
                       Start a conversation with New chat. Files, automations, and other work created there will stay
                       scoped to this project.
@@ -465,13 +466,13 @@ function detailTpl(c: CoreContext): TemplateResult {
               : html`
                   <section class="context-panel context-conversations" aria-labelledby="context-conversations-title">
                     <div class="context-panel-heading">
-                      <h2 class="context-panel-title" id="context-conversations-title">Conversations</h2>
+                      <h2 class="context-panel-title" id="context-conversations-title"${t("Conversations")}</h2>
                       ${sessions.length ? html`<span class="context-panel-count">${sessions.length}</span>` : nothing}
                     </div>
                     ${
                       sessions.length
                         ? html`<div class="context-session-list">${sessions.map((s) => contextSessionRow(s))}</div>`
-                        : html`<div class="context-inline-empty">No conversations yet.</div>`
+                        : html`<div class="context-inline-empty"${t("No conversations yet.")}</div>`
                     }
                   </section>
                   ${resourceSections(c.scopeId)}
@@ -504,7 +505,7 @@ function isProjectOwner(context: CoreContext): boolean {
 }
 
 function memberLabel(context: CoreContext, principalId: string): string {
-  if (principalId === appState.me?.user) return "You";
+  if (principalId === appState.me?.user) return t("You");
   return context.project?.members.find((member) => member.principalId === principalId)?.displayName || principalId;
 }
 
@@ -514,7 +515,7 @@ function projectMembersSection(context: CoreContext): TemplateResult {
   return html`
     <section class="context-panel project-members" aria-labelledby="project-people-title">
       <div class="context-panel-heading">
-        <h2 class="context-panel-title" id="project-people-title">People</h2>
+        <h2 class="context-panel-title" id="project-people-title"${t("People")}</h2>
         <span class="context-panel-count">${projectPeople(context).length}</span>
       </div>
       <div class="project-member-list">
@@ -524,7 +525,7 @@ function projectMembersSection(context: CoreContext): TemplateResult {
             <div class="project-member-row">
               <span class="project-member-avatar" aria-hidden="true">${initials(label)}</span>
               <span class="project-member-name">${label}</span>
-              ${principalId === project.ownerId ? html`<span class="badge">Owner</span>` : nothing}
+              ${principalId === project.ownerId ? html`<span class="badge"${t("Owner")}</span>` : nothing}
               ${
                 isProjectOwner(context) && principalId !== project.ownerId
                   ? html`<button
@@ -564,7 +565,7 @@ function memberPicker(context: CoreContext): TemplateResult {
   else if (contextsState.memberBusy) memberStatus = "Working…";
   return html`
     <form class="project-member-picker" @submit=${(event: SubmitEvent) => void searchProjectMembers(event, context)}>
-      <label for="project-member-search">Add people</label>
+      <label for="project-member-search"${t("Add people")}</label>
       <div class="project-member-search-row">
         ${icon(Search, 16)}
         <input
@@ -574,7 +575,7 @@ function memberPicker(context: CoreContext): TemplateResult {
           type="search"
           autocomplete="off"
           maxlength="80"
-          placeholder="Search by name or handle"
+          placeholder={t("Search by name or handle")}
           .value=${contextsState.memberQuery}
           ?disabled=${contextsState.memberBusy}
           @input=${(event: InputEvent) => {
@@ -585,8 +586,8 @@ function memberPicker(context: CoreContext): TemplateResult {
         <button
           class="project-icon-button"
           type="submit"
-          aria-label="Search"
-          title="Search"
+          aria-label={t("Search")}
+          title={t("Search")}
           ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
         >
           ${icon(Search, 15)}
@@ -594,8 +595,8 @@ function memberPicker(context: CoreContext): TemplateResult {
         <button
           class="project-icon-button"
           type="button"
-          aria-label="Close"
-          title="Close"
+          aria-label={t("Close")}
+          title={t("Close")}
           ?disabled=${contextsState.memberBusy}
           @click=${closeMemberPicker}
         >
@@ -629,7 +630,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
   const r = contextsState.resources;
   if (!r) {
     return contextsState.resourcesLoading
-      ? html`<div class="empty compact">Loading this context's files, crons, apps and skills…</div>`
+      ? html`<div class="empty compact"${t("Loading this context's files, crons, apps and skills…")}</div>`
       : html``;
   }
   if (r.files.length === 0 && r.crons.length === 0 && r.deployments.length === 0 && r.skills.length === 0) {
@@ -672,7 +673,7 @@ async function manageCron(id: string, action: "enable" | "disable" | "delete"): 
     const scope = contextsState.resourcesScope;
     if (scope) await loadScopeResources(scope);
   } catch (e) {
-    contextsState.resourcesNotice = errMessage(e, "Couldn't update that cron.");
+    contextsState.resourcesNotice = errMessage(e, t("Couldn't update that cron."));
   } finally {
     resourceBusy.delete(key);
     drawContexts();
@@ -690,7 +691,7 @@ async function deleteScopeSkill(id: string): Promise<void> {
     const scope = contextsState.resourcesScope;
     if (scope) await loadScopeResources(scope);
   } catch (e) {
-    contextsState.resourcesNotice = errMessage(e, "Couldn't delete that skill.");
+    contextsState.resourcesNotice = errMessage(e, t("Couldn't delete that skill."));
   } finally {
     resourceBusy.delete(key);
     drawContexts();
@@ -706,7 +707,7 @@ function resourceGroup(label: string, rows: TemplateResult[]): TemplateResult {
     <section class="context-panel context-resource-group">
       <div class="context-panel-heading context-resource-heading">
         <h2 class="context-panel-title">${label}</h2>
-        <a href=${href}>View all</a>
+        <a href=${href}${t("View all")}</a>
       </div>
       <div class="context-session-list">${rows}</div>
     </section>
@@ -727,7 +728,7 @@ function fileRow(f: ScopeFile): TemplateResult {
                 href=${withBase(`/api/files/${encodeURIComponent(f.id)}/content`)}
                 target="_blank"
                 rel="noreferrer"
-                >Open</a
+                ${t("Open")}</a
               >`
             : nothing
         }
@@ -848,26 +849,26 @@ function createProjectDialog(): TemplateResult | typeof nothing {
       <form @submit=${(event: SubmitEvent) => void createProject(event)}>
         <div class="project-dialog-head">
           <span class="context-glyph large">${icon(FolderPlus, 21)}</span>
-          <div><h2 id="project-dialog-title">New project</h2></div>
+          <div><h2 id="project-dialog-title"${t("New project")}</h2></div>
           <button
             class="project-icon-button"
             type="button"
-            aria-label="Close new project"
-            title="Close"
+            aria-label={t("Close new project")}
+            title={t("Close")}
             @click=${closeCreateProject}
           >
             ${icon(X, 16)}
           </button>
         </div>
         <label class="project-name-field" for="project-name">
-          <span>Name</span>
+          <span${t("Name")}</span>
           <input
             id="project-name"
             data-focus-key="project-name"
             name="name"
             maxlength="200"
             autocomplete="off"
-            placeholder="launch cohort"
+            placeholder={t("launch cohort")}
             .value=${contextsState.createName}
             ?disabled=${contextsState.createSaving}
             @input=${(event: InputEvent) => {
@@ -981,7 +982,7 @@ async function createProject(event: SubmitEvent): Promise<void> {
   } catch (error) {
     if (seq !== createProjectSeq || resetSeq !== contextsResetSeq) return;
     contextsState.createSaving = false;
-    contextsState.createError = errMessage(error, "Couldn't create that project.");
+    contextsState.createError = errMessage(error, t("Couldn't create that project."));
     drawContexts();
     queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-name")?.focus());
   }
@@ -1070,7 +1071,7 @@ async function runMemberSearch(context: CoreContext, query: string): Promise<voi
   } catch (error) {
     if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
     contextsState.memberSearchedQuery = "";
-    contextsState.memberError = errMessage(error, "Couldn't search for people.");
+    contextsState.memberError = errMessage(error, t("Couldn't search for people."));
   } finally {
     if (searchSeq === memberSearchSeq) {
       contextsState.memberSearching = false;
@@ -1102,7 +1103,7 @@ async function addProjectMember(context: CoreContext, member: DirectoryMatch): P
     contextsState.memberSearchedQuery = "";
   } catch (error) {
     if (resetSeq !== contextsResetSeq) return;
-    contextsState.memberError = errMessage(error, "Couldn't add that person.");
+    contextsState.memberError = errMessage(error, t("Couldn't add that person."));
   } finally {
     if (resetSeq === contextsResetSeq) {
       contextsState.memberBusy = false;
@@ -1133,7 +1134,7 @@ async function removeProjectMember(context: CoreContext, principalId: string): P
     upsertProject(project);
   } catch (error) {
     if (resetSeq !== contextsResetSeq) return;
-    contextsState.memberError = errMessage(error, "Couldn't remove that person.");
+    contextsState.memberError = errMessage(error, t("Couldn't remove that person."));
   } finally {
     if (resetSeq === contextsResetSeq) {
       contextsState.memberBusy = false;
@@ -1163,7 +1164,7 @@ async function loadScopeResources(scopeId: string): Promise<void> {
     };
   } catch (e) {
     if (stale()) return;
-    contextsState.resourcesNotice = errMessage(e, "Failed to load this context's resources.");
+    contextsState.resourcesNotice = errMessage(e, t("Failed to load this context's resources."));
   } finally {
     if (!stale()) {
       contextsState.resourcesLoading = false;
@@ -1180,7 +1181,7 @@ function contextSessionRow(s: CoreSession): TemplateResult {
       <span class="context-session-title">${groupDmTitle(s)}</span>
       <span class="context-session-meta">
         ${surface === "slack" ? html`<span class="surface surface-slack">${slackLogo(13)}</span>` : html`<span class="badge">${surface}</span>`}
-        ${readOnly ? html`<span class="ro-lock" title="Read-only — replies happen on the original surface">${icon(Lock, 12)}</span>` : nothing}
+        ${readOnly ? html`<span class="ro-lock" title={t("Read-only — replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
         <span>${relTime(activityOf(s))}</span>
       </span>
     </button>

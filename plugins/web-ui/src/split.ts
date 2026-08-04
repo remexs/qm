@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import { ref } from "lit/directives/ref.js";
 import { Binoculars, Cog, Expand, Maximize2, Plus, Shrink, X } from "lucide";
 import {
@@ -638,8 +639,8 @@ function paneSession(panel: IDockviewPanel): CoreSession | undefined {
 function paneTitle(panel: IDockviewPanel): string {
   const session = paneSession(panel);
   if (session) return sessionTitle(session);
-  if (panelParams(panel).sessionId) return "Conversation";
-  return "New session";
+  if (panelParams(panel).sessionId) return t("Conversation");
+  return t("New session");
 }
 
 function paneIsWorking(panel: IDockviewPanel): boolean {
@@ -812,8 +813,8 @@ class PaneTab implements ITabRenderer {
     this.element.title = title;
     render(
       html`
-        ${working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title="Agent is working"></span>` : nothing}
-        ${awaiting ? html`<span class="awaiting-dot" title="Waiting for your reply" aria-label="Waiting for your reply"></span>` : nothing}
+        ${working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title={t("Agent is working")}></span>` : nothing}
+        ${awaiting ? html`<span class="awaiting-dot" title={t("Waiting for your reply")} aria-label={t("Waiting for your reply")}></span>` : nothing}
         ${
           background
             ? html`<span
@@ -833,8 +834,8 @@ class PaneTab implements ITabRenderer {
             ? html`<button
                 class="icon-btn subtle split-tab-close"
                 type="button"
-                title="Close pane"
-                aria-label="Close pane"
+                title={t("Close pane")}
+                aria-label={t("Close pane")}
                 @click=${(e: Event) => {
                   e.stopPropagation();
                   closePanels([panel]);

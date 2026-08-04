@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import { fetchRuntimeConfig, updateRuntimeConfig, type RuntimeConfig } from "./core-bridge";
 import { runtimeModelOptions, type ModelOption } from "./model-options";
 import { fieldSelect } from "./ui";
@@ -84,7 +85,7 @@ async function choose(scope: string, value: string): Promise<void> {
     contextModelState.noticeKind = "saved";
   } catch (e) {
     if (seq !== loadSeq) return;
-    contextModelState.notice = errMessage(e, "Couldn't change the model — try again.");
+    contextModelState.notice = errMessage(e, t("Couldn't change the model — try again."));
     contextModelState.noticeKind = "error";
   } finally {
     if (seq === loadSeq) {
@@ -98,13 +99,13 @@ export function contextModelSection(scopeId: string): TemplateResult | typeof no
   if (contextModelState.scope !== scopeId) return nothing;
   if (contextModelState.loading)
     return html`<section class="context-panel context-model" aria-labelledby="context-model-title">
-      <h2 class="context-panel-title" id="context-model-title">Model</h2>
-      <div class="context-panel-loading">Loading…</div>
+      <h2 class="context-panel-title" id="context-model-title"${t("Model")}</h2>
+      <div class="context-panel-loading"${t("Loading…")}</div>
     </section>`;
   const config = contextModelState.config;
   if (!config)
     return html`<section class="context-panel context-model" aria-labelledby="context-model-title">
-      <h2 class="context-panel-title" id="context-model-title">Model</h2>
+      <h2 class="context-panel-title" id="context-model-title"${t("Model")}</h2>
       <span class="context-model-status error" aria-live="polite">${contextModelState.notice}</span>
     </section>`;
   const options = optionsFor(config);
@@ -116,8 +117,8 @@ export function contextModelSection(scopeId: string): TemplateResult | typeof no
     <section class="context-panel context-model" aria-labelledby="context-model-title">
       <div class="context-panel-heading">
         <div>
-          <h2 class="context-panel-title" id="context-model-title">Model</h2>
-          <p class="context-panel-copy">The model every conversation here starts on.</p>
+          <h2 class="context-panel-title" id="context-model-title"${t("Model")}</h2>
+          <p class="context-panel-copy"${t("The model every conversation here starts on.")}</p>
         </div>
       </div>
       ${fieldSelect({

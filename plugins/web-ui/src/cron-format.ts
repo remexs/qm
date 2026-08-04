@@ -1,4 +1,5 @@
 import { addDays, isSameDay } from "date-fns";
+import { t } from "../../chassis/src/i18n.ts";
 import { TZDate } from "@date-fns/tz";
 import { relTime } from "./ui.ts";
 
@@ -67,7 +68,7 @@ export function cronRunSummaryTitle(c: CronTimingView): string {
   if (next != null) return `Next run: ${formatTitleDateTime(next, tz)}`;
   if (c.lastFiredAt != null) return `Last fired: ${formatTitleDateTime(c.lastFiredAt, tz)}`;
   if (c.schedule.firstFireAt != null) return `First run: ${formatTitleDateTime(c.schedule.firstFireAt, tz)}`;
-  return "Never fired";
+  return t("Never fired");
 }
 
 export function formatCronDateTime(ms: number, now = Date.now(), timeZone?: string): string {

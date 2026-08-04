@@ -58,7 +58,13 @@ async function brandIndexHtml(html: string): Promise<string> {
   const branding = await brandingCache.forRender();
   const branded = injectBranding(html, branding);
   const label = branding.selfLabel?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return label ? branded.replace(/<title>[^<]*<\/title>/, () => `<title>${label} · Web</title>`) : branded;
+  const locale = (process.env.WEB_UI_LOCALE ?? "en").replace(/</g, "").replace(/>/g, "");
+  const withLocale = branded.includes("</head>")
+    ? branded.replace("</head>", () => `<script>window.QM_LOCALE=${JSON.stringify(locale)}</script></head>`)
+    : branded;
+  return label
+    ? withLocale.replace(/<title>[^<]*<\/title>/, () => `<title>${label} · Web</title>`)
+    : withLocale;
 }
 
 const portalTokenStore = new AsyncLocalStorage<string | undefined>();

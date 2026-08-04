@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { t } from "../../chassis/src/i18n.ts";
 import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, Usage } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import { swallow } from "../../chassis/src/errors.ts";
@@ -1033,7 +1034,7 @@ function deliveredFilesFromAttachments(
 function approvalDeniedMessage(reason?: string): string | null {
   const trimmed = reason?.trim();
   if (!trimmed) return null;
-  if (trimmed === "approval denied") return "Denied.";
+  if (trimmed === "approval denied") return t("Denied.");
   return trimmed.startsWith("approval denied for ") ? "Denied." : null;
 }
 

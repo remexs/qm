@@ -1,4 +1,5 @@
 import { sharedContextLabel, type CoreContext, type CoreProject, type CoreSession } from "./core-bridge.ts";
+import { t } from "../../chassis/src/i18n.ts";
 
 type ProjectAwareContext = CoreContext & { project?: CoreProject };
 
@@ -86,11 +87,11 @@ export function groupProjectSessions(
 export function recencyGroup(ms: number, now = Date.now()): string {
   const d = new Date(now);
   const dayStart = (back: number): number => new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
-  if (ms >= dayStart(0)) return "Today";
-  if (ms >= dayStart(1)) return "Yesterday";
-  if (ms >= dayStart(6)) return "Previous 7 days";
-  if (ms >= dayStart(29)) return "Previous 30 days";
-  return "Older";
+  if (ms >= dayStart(0)) return t("Today");
+  if (ms >= dayStart(1)) return t("Yesterday");
+  if (ms >= dayStart(6)) return t("Previous 7 days");
+  if (ms >= dayStart(29)) return t("Previous 30 days");
+  return t("Older");
 }
 
 export function withPendingSession(list: CoreSession[], pending: CoreSession): CoreSession[] {

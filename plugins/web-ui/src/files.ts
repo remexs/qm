@@ -1,4 +1,5 @@
 import { html, nothing, render } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import { File, Image, Upload } from "lucide";
 import { api, reportSigninRequired, type SigninRequired, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
@@ -97,8 +98,8 @@ function drawFiles(loading = false): void {
     html`
       <div class="list-page-head">
         <div>
-          <h1 class="pane-title">Files</h1>
-          <div class="pane-subtitle">Files created, uploaded, or shared with you</div>
+          <h1 class="pane-title"${t("Files")}</h1>
+          <div class="pane-subtitle"${t("Files created, uploaded, or shared with you")}</div>
         </div>
         <div class="list-page-actions">
           ${scopeFilterControl(filesScope, (s) => {
@@ -107,7 +108,7 @@ function drawFiles(loading = false): void {
             filesNextCursor = null;
             void loadFiles(appState.viewRenderSeq);
           })}<button class="btn primary" type="button" ?disabled=${filesUploading} @click=${pickFiles}>
-            ${icon(Upload, 15)}<span>Upload</span>
+            ${icon(Upload, 15)}<span${t("Upload")}</span>
           </button>
         </div>
       </div>
@@ -126,11 +127,11 @@ function drawFiles(loading = false): void {
       </button>
       <div class="list-toolbar">
         <label class="list-search"
-          ><span class="sr-only">Search files</span
+          ><span class="sr-only"${t("Search files")}</span
           ><input
             type="search"
-            aria-label="Search files"
-            placeholder="Search file names and types…"
+            aria-label={t("Search files")}
+            placeholder={t("Search file names and types…")}
             .value=${filesQuery}
             @input=${(e: Event) => {
               filesQuery = (e.currentTarget as HTMLInputElement).value;
@@ -198,7 +199,7 @@ function fileRow(f: FileRow) {
     <span class="list-row-meta"
       >${scopeChip(fileScope(f))}<span class="badge">${f.kind}</span><span>${formatBytes(f.sizeBytes)}</span
       ><span>${relTime(f.createdAt)}</span
-      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer">Open</a>` : html`<span>Unavailable</span>`}</span
+      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer"${t("Open")}</a>` : html`<span${t("Unavailable")}</span>`}</span
     >
   </article>`;
 }
@@ -248,7 +249,7 @@ async function uploadFiles(files: globalThis.File[]): Promise<void> {
     filesNotice = `Uploaded ${picked.length} ${picked.length === 1 ? "file" : "files"}.`;
     await loadFiles(appState.viewRenderSeq);
   } catch (e) {
-    filesNotice = `${uploaded ? `Uploaded ${uploaded} of ${picked.length}. ` : ""}${errMessage(e, "Upload failed.")}`;
+    filesNotice = `${uploaded ? `Uploaded ${uploaded} of ${picked.length}. ` : ""}${errMessage(e, t("Upload failed."))}`;
     if (uploaded) await loadFiles(appState.viewRenderSeq);
     else drawFiles();
   } finally {
@@ -324,7 +325,7 @@ async function loadMoreFiles(): Promise<void> {
     filesNextCursor = page.nextCursor;
   } catch (e) {
     if (requestSeq !== filesRequestSeq) return;
-    filesNotice = errMessage(e, "Failed to load more files.");
+    filesNotice = errMessage(e, t("Failed to load more files."));
   }
   if (requestSeq !== filesRequestSeq) return;
   filesLoadingMore = false;
@@ -357,7 +358,7 @@ async function loadAllFiles(): Promise<void> {
     }
   } catch (e) {
     if (requestSeq !== filesRequestSeq) return;
-    filesNotice = errMessage(e, "Failed to load all matching files.");
+    filesNotice = errMessage(e, t("Failed to load all matching files."));
   }
   if (requestSeq !== filesRequestSeq) return;
   filesLoadAllQueued = false;
@@ -379,7 +380,7 @@ async function loadFiles(seq: number): Promise<void> {
     void loadAllFiles();
   } catch (e) {
     if (requestSeq !== filesRequestSeq || seq !== appState.viewRenderSeq || appState.currentView !== "files") return;
-    filesNotice = errMessage(e, "Failed to load files.");
+    filesNotice = errMessage(e, t("Failed to load files."));
   }
   drawFiles();
 }

@@ -1,4 +1,5 @@
 import { html, nothing, render } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
 import { Clock3, Pencil, RefreshCw, Search, Trash2 } from "lucide";
 import { api, ApiError } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
@@ -69,8 +70,8 @@ function drawMemory(loading = false): void {
     html`
       <div class="pane-head">
         <div>
-          <h1 class="pane-title">Memory</h1>
-          <div class="pane-subtitle">Facts the agent carries into your conversations.</div>
+          <h1 class="pane-title"${t("Memory")}</h1>
+          <div class="pane-subtitle"${t("Facts the agent carries into your conversations.")}</div>
         </div>
         <div class="pane-head-actions">
           <button
@@ -87,8 +88,8 @@ function drawMemory(loading = false): void {
           <button
             class="pane-refresh"
             type="button"
-            aria-label="Refresh memory"
-            title="Refresh memory"
+            aria-label={t("Refresh memory")}
+            title={t("Refresh memory")}
             @click=${() => void renderMemory(true)}
           >
             ${icon(RefreshCw, 17)}
@@ -117,9 +118,9 @@ function drawMemory(loading = false): void {
             : html` <label class="memory-search"
                   >${icon(Search, 16)}<input
                     data-focus-key="memory-search"
-                    aria-label="Search memory"
+                    aria-label={t("Search memory")}
                     type="search"
-                    placeholder="Search remembered facts"
+                    placeholder={t("Search remembered facts")}
                     .value=${search}
                     @input=${(e: Event) => {
                       search = (e.target as HTMLInputElement).value;
@@ -139,8 +140,8 @@ function drawMemory(loading = false): void {
                               <button
                                 class="icon-btn"
                                 type="button"
-                                aria-label="Forget this fact"
-                                title="Forget this fact"
+                                aria-label={t("Forget this fact")}
+                                title={t("Forget this fact")}
                                 @click=${() => removeFact(fact.line)}
                               >
                                 ${icon(Trash2, 15)}
@@ -167,7 +168,7 @@ function drawMemory(loading = false): void {
         ${
           historyOpen
             ? html` <section class="memory-history">
-                <h2>Revision history</h2>
+                <h2${t("Revision history")}</h2>
                 ${
                   history.length
                     ? history.map(
@@ -179,10 +180,10 @@ function drawMemory(loading = false): void {
                                 ${fmtDate(row.at)} · ${row.author || "automatic capture"} · ${row.operation}
                               </div>
                             </div>
-                            ${i ? html`<button class="btn" type="button" @click=${() => requestRestoreRevision(row)}>Restore</button>` : nothing}
+                            ${i ? html`<button class="btn" type="button" @click=${() => requestRestoreRevision(row)}${t("Restore")}</button>` : nothing}
                           </div>`,
                       )
-                    : html`<div class="empty-state">Revision history is unavailable for this memory store.</div>`
+                    : html`<div class="empty-state"${t("Revision history is unavailable for this memory store.")}</div>`
                 }
               </section>`
             : nothing
@@ -192,7 +193,7 @@ function drawMemory(loading = false): void {
             ? html` <section class="card memory-confirm" role="alertdialog" aria-labelledby="memory-confirm-title">
                 <div class="card-head">
                   <h2 class="card-title" id="memory-confirm-title">${memoryConfirmation.title}</h2>
-                  <span class="badge warn">Check impact</span>
+                  <span class="badge warn"${t("Check impact")}</span>
                 </div>
                 <p class="memory-help">${memoryConfirmation.body}</p>
                 <div class="actions">
@@ -248,7 +249,7 @@ export async function renderMemory(force = false): Promise<void> {
     memoryLoaded = true;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
-    memoryNotice = errMessage(e, "Failed to load memory.");
+    memoryNotice = errMessage(e, t("Failed to load memory."));
   }
   drawMemory();
 }
@@ -278,7 +279,7 @@ async function saveMemory(): Promise<void> {
     memoryNotice =
       e instanceof ApiError && e.status === 409
         ? "Memory changed in another conversation. Your draft is still here; copy it if needed, then refresh to merge with the latest version."
-        : errMessage(e, "Failed to save memory.");
+        : errMessage(e, t("Failed to save memory."));
   } finally {
     memorySaving = false;
     drawMemory();
@@ -296,7 +297,7 @@ async function toggleHistory(): Promise<void> {
     try {
       await loadHistory();
     } catch (e) {
-      memoryNotice = errMessage(e, "Failed to load memory history.");
+      memoryNotice = errMessage(e, t("Failed to load memory history."));
     }
   }
   drawMemory();
@@ -331,7 +332,7 @@ async function restoreRevision(row: RevisionRow): Promise<void> {
       memoryNotice = "Revision restored ✓ History could not refresh.";
     }
   } catch (e) {
-    memoryNotice = errMessage(e, "Could not restore that revision.");
+    memoryNotice = errMessage(e, t("Could not restore that revision."));
   }
   drawMemory();
 }
