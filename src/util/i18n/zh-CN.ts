@@ -37,8 +37,6 @@ export const zhCN: Record<string, string> = {
   "Approval needed before I can run {command}.": "在我运行 {command} 之前需要审批。",
   "You are replying in a thread{starter}.": "你在回复一个主题{starter}。",
   "This is a direct message.": "这是一个私信。",
-};
-
   "Strict posture blocks direct control-plane mutations": "严格姿态阻止直接的控制面修改",
   "Paste the secret here": "在此粘贴机密",
   "Sign-in didn't reach this app": "登录未到达此应用",
@@ -48,4 +46,5 @@ export const zhCN: Record<string, string> = {
   "Webhook monologue": "Webhook 独白",
   "Monitor monologue": "监视器独白",
   "Cron monologue": "定时任务独白",
+};
 registerLocale("zh-CN", zhCN);
