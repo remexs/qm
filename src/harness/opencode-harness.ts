@@ -639,7 +639,12 @@ export function createOpenCodeHarness(opts: OpenCodeHarnessOptions = {}): Harnes
           enabled_providers: ["anthropic", "openai"],
           provider: {
             anthropic: { options: { apiKey: opts.apiKey ?? "" } },
-            openai: { options: { apiKey: opts.openaiApiKey ?? "" } },
+            openai: {
+              options: {
+                apiKey: opts.openaiApiKey ?? "",
+                ...(process.env.OPENAI_BASE_URL ? { baseURL: process.env.OPENAI_BASE_URL } : {}),
+              },
+            },
           },
           tools: {
             ...enabledTools,

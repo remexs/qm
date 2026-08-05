@@ -38,6 +38,7 @@ function start(
       anthropic: Boolean(config.anthropicApiKey),
       openai: Boolean(config.openaiApiKey),
       openrouter: Boolean(config.openrouterApiKey),
+      "opencode-go": Boolean(config.opencodeGoApiKey),
     },
     admin: built.admin,
     auditLog: built.auditLog,

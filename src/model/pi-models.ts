@@ -9,7 +9,7 @@ export const THINKING_LEVELS = ["auto", "low", "medium", "high", "xhigh", "max",
 export const HARNESS_IDS = ["pi", "opencode", "codex", "claude", "mock"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 
-export const MODEL_PROVIDERS = ["anthropic", "openai", "openrouter"] as const;
+export const MODEL_PROVIDERS = ["anthropic", "openai", "openrouter", "opencode-go"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 
 export function isModelProvider(value: unknown): value is ModelProvider {
@@ -93,7 +93,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     fastMode: false,
     webui: true,
     base: true,
-    clone: { ...GPT_56_CLONE, input: 0.2, output: 0.4 },
+    clone: { template: "opencode-go/deepseek-v4-flash", input: 0.2, output: 0.4, contextWindow: 1_000_000, maxTokens: 384_000 },
   },
   {
     id: "deepseek-v4-pro",
@@ -101,7 +101,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     fastMode: false,
     webui: true,
     base: true,
-    clone: { ...GPT_56_CLONE, input: 0.8, output: 1.6 },
+    clone: { template: "opencode-go/deepseek-v4-pro", input: 0.8, output: 1.6, contextWindow: 1_000_000, maxTokens: 384_000 },
   },
   { id: "claude-opus-4-7", name: "Claude Opus 4.7", fastMode: true, webui: false, base: false },
   { id: "claude-opus-4-6", name: "Claude Opus 4.6", fastMode: true, webui: false, base: false },
@@ -120,6 +120,8 @@ export const SELECTABLE_BASE_MODELS: ReadonlyArray<{ id: string; name: string }>
 ).map((m) => ({ id: m.id, name: m.name }));
 
 function builtinModel(id: string): PiModel | undefined {
+  const slash = id.indexOf("/");
+  if (slash > 0) return getModel(id.slice(0, slash), id.slice(slash + 1));
   for (const provider of MODEL_PROVIDERS) {
     const m = getModel(provider, id);
     if (m) return m;
@@ -209,6 +211,7 @@ export interface ModelProviderAvailability {
   anthropic: boolean;
   openai: boolean;
   openrouter: boolean;
+  "opencode-go": boolean;
 }
 
 export function modelServiceable(id: string, providers: ModelProviderAvailability): boolean {
@@ -217,6 +220,7 @@ export function modelServiceable(id: string, providers: ModelProviderAvailabilit
   if (provider === "openai") return providers.openai;
   if (provider === "anthropic") return providers.anthropic;
   if (provider === "openrouter") return providers.openrouter;
+  if (provider === "opencode-go") return providers["opencode-go"];
   return true;
 }
 
@@ -224,7 +228,12 @@ export function serviceableModelIds(ids: readonly string[], providers: ModelProv
   return ids.filter((id) => modelServiceable(id, providers));
 }
 
-export const ALL_PROVIDERS_AVAILABLE: ModelProviderAvailability = { anthropic: true, openai: true, openrouter: true };
+export const ALL_PROVIDERS_AVAILABLE: ModelProviderAvailability = {
+  anthropic: true,
+  openai: true,
+  openrouter: true,
+  "opencode-go": true,
+};
 
 export function modelProviderAvailabilityFor(
   harness: string,
@@ -238,7 +247,7 @@ export function modelProviderAvailabilityFor(
 }
 
 export function onlyProvider(provider: ModelProvider): ModelProviderAvailability {
-  return { anthropic: false, openai: false, openrouter: false, [provider]: true };
+  return { anthropic: false, openai: false, openrouter: false, "opencode-go": false, [provider]: true };
 }
 
 export function defaultModelForProvider(harness: string, provider: ModelProvider): string | undefined {
