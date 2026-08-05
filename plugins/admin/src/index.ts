@@ -64,7 +64,7 @@ async function refreshBrandNow(): Promise<void> {
 }
 let shellCache: { key: string; html: string; gzip: Buffer; etag: string } | null = null;
 function brandedShell(branding: OrgBranding): { html: string; gzip: Buffer; etag: string } {
-  const locale = (process.env.ADMIN_LOCALE ?? "en").toLowerCase();
+  const locale = (process.env.QM_LOCALE ?? process.env.ADMIN_LOCALE ?? "en").toLowerCase();
   const key = JSON.stringify([branding.accent, branding.mark, branding.selfLabel, locale]);
   if (shellCache?.key === key) return shellCache;
   const html = localizeHtml(injectBranding(BASE_HTML, branding), locale.startsWith("zh") ? zhCN : {});
