@@ -273,7 +273,7 @@ function addCredentialCard(): TemplateResult {
               <strong>${t("Your one-time page is ready")}</strong><span>${t("Open it in a new tab and paste the secret there.")}</span>
             </div>
             <div class="kc-form-actions">
-              <a class="btn primary" href=${secureDropUrl} target="_blank" rel="noopener noreferrer"
+              <a class="btn primary" href=${secureDropUrl} target="_blank" rel="noopener noreferrer">
                 ${t("Open the one-time page")}</a
               ><button
                 class="btn"
