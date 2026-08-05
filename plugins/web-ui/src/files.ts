@@ -89,10 +89,10 @@ function drawFiles(loading = false): void {
   }
   const visible = visibleFiles();
   const filtered = Boolean(filesScope || filesQuery.trim() || filesType !== "all" || filesOwnership !== "all");
-  let dropLabel = "Drop files here or choose files";
-  if (filesDragActive) dropLabel = "Drop files";
-  else if (filesUploading) dropLabel = "Uploading…";
-  const status = filesNotice || (loading && !fileRows.length ? "Loading files…" : "");
+  let dropLabel = t("Drop files here or choose files");
+  if (filesDragActive) dropLabel = t("Drop files");
+  else if (filesUploading) dropLabel = t("Uploading…");
+  const status = filesNotice || (loading && !fileRows.length ? t("Loading files…") : "");
   const uploadTarget = filesScope ?? personalScopeId();
   render(
     html`
@@ -143,9 +143,9 @@ function drawFiles(loading = false): void {
           "Ownership",
           filesOwnership,
           [
-            ["all", "All files"],
-            ["owned", "Yours"],
-            ["shared", "Shared"],
+            ["all", t("All files")],
+            ["owned", t("Yours")],
+            ["shared", t("Shared")],
           ],
           (v) => {
             filesOwnership = v as typeof filesOwnership;
@@ -183,8 +183,8 @@ function drawFiles(loading = false): void {
           },
         )}
       </div>
-      ${visible.length ? html`<div class="list-rows file-list">${visible.map(fileRow)}</div>` : html`<div class="empty compact">${filtered ? "No files match these filters." : "No files yet. Upload one here or ask the agent to create one."}</div>`}
-      ${filesNextCursor ? html`<div class="list-footer"><button class="btn" type="button" ?disabled=${filesLoadingMore} @click=${() => void loadMoreFiles()}>${filesLoadingMore ? "Loading…" : "Load more"}</button></div>` : nothing}
+      ${visible.length ? html`<div class="list-rows file-list">${visible.map(fileRow)}</div>` : html`<div class="empty compact">${filtered ? t("No files match these filters.") : "No files yet. Upload one here or ask the agent to create one."}</div>`}
+      ${filesNextCursor ? html`<div class="list-footer"><button class="btn" type="button" ?disabled=${filesLoadingMore} @click=${() => void loadMoreFiles()}>${filesLoadingMore ? t("Loading…") : "Load more"}</button></div>` : nothing}
     `,
     filesHost,
   );
@@ -197,7 +197,7 @@ function fileRow(f: FileRow) {
     <span class="file-row-icon">${icon(isImage ? Image : File, 17)}</span>
     <span class="list-row-title"><span>${f.name}</span><span class="file-row-type">${f.mimetype}</span></span>
     <span class="list-row-meta"
-      >${scopeChip(fileScope(f))}<span class="badge">${f.kind}</span><span>${formatBytes(f.sizeBytes)}</span
+      >${scopeChip(fileScope(f))}<span class="badge">${t(f.kind)}</span><span>${formatBytes(f.sizeBytes)}</span
       ><span>${relTime(f.createdAt)}</span
       >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer"${t("Open")}</a>` : html`<span${t("Unavailable")}</span>`}</span
     >

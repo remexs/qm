@@ -38,9 +38,9 @@ import {
 } from "./deploy-view";
 
 const DEPLOY_TABS: Array<{ value: DeploymentTab; label: string }> = [
-  { value: "yours", label: "Yours" },
-  { value: "shared", label: "Shared" },
-  { value: "archived", label: "Archived" },
+  { value: "yours", label: t("Yours") },
+  { value: "shared", label: t("Shared") },
+  { value: "archived", label: t("Archived") },
 ];
 
 let deployList: DeploymentView[] = [];
@@ -89,10 +89,10 @@ function statusClass(d: DeploymentView): string {
 function permissionBadge(d: DeploymentView): TemplateResult {
   const manage = canManage(d);
   const title = manage
-    ? "You own this app or have permission to manage it."
+    ? t("You own this app or have permission to manage it.")
     : "This app is shared with a context you can access. You can open and clone it, but not change it.";
   return html`<span class="deploy-permission ${manage ? "manage" : "view"}" title=${title}
-    >${manage ? "Can manage" : "Can view"}</span
+    >${manage ? t("Can manage") : "Can view"}</span
   >`;
 }
 
@@ -105,7 +105,7 @@ function versionLabel(d: DeploymentView): string {
 
 function deployedLabel(d: DeploymentView): string {
   const at = deploymentLatestAt(d);
-  return at ? `Deployed ${relTime(at)}` : "Deployment time unavailable";
+  return at ? `Deployed ${relTime(at)}` : t("Deployment time unavailable");
 }
 
 function ownerLabel(d: DeploymentView): string {
@@ -280,9 +280,9 @@ function drawDeploysPage(): void {
   );
   let empty = deploymentTabEmptyMessage(deployTab);
   if (!deployList.length && deployNotices.list) empty = deployNotices.list;
-  else if (deployLoading && deployList.length === 0) empty = "Loading apps…";
-  else if (deployQuery && allForTab.length) empty = "No apps match your search.";
-  else if (deployScope) empty = "No apps in this context.";
+  else if (deployLoading && deployList.length === 0) empty = t("Loading apps…");
+  else if (deployQuery && allForTab.length) empty = t("No apps match your search.");
+  else if (deployScope) empty = t("No apps in this context.");
   const content = deployList.length
     ? [
         deployTabs(),
@@ -297,18 +297,18 @@ function drawDeploysPage(): void {
   render(
     html`
       ${listPageTpl({
-        title: "Apps",
+        title: t("Apps"),
         scope: deployScope,
         onScope: (scope) => {
           deployScope = scope;
           drawDeploysPage();
         },
         onRefresh: () => void renderDeploys(),
-        action: { label: "Deploy with Agent", onClick: deployWithAgent },
+        action: { label: t("Deploy with Agent"), onClick: deployWithAgent },
         controls: html`<label class="deploy-sort"
           ><span${t("Sort")}</span>${fieldSelect({
             compact: true,
-            ariaLabel: "Sort apps",
+            ariaLabel: t("Sort apps"),
             value: deploySort,
             onChange: (value) => {
               deploySort = value as DeploymentSort;
@@ -440,7 +440,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
                     </button>
                   </div>
                   <p class="hint">
-                    ${d.permission === "write" ? "Clone or push a new version with this short-lived authenticated URL." : "Clone source with this short-lived read-only authenticated URL."}
+                    ${d.permission === "write" ? t("Clone or push a new version with this short-lived authenticated URL.") : "Clone source with this short-lived read-only authenticated URL."}
                   </p>
                 </div>`
               : nothing
@@ -535,7 +535,7 @@ function deployEditForm(d: DeploymentView, field: "displayName" | "name"): Templ
         <span class="deploy-slug-input ${slug ? "" : "name"}"
           >${slug ? html`<span>/d/</span>` : nothing}<input
             class="deploy-edit-input"
-            aria-label=${slug ? "URL slug" : "Display name"}
+            aria-label=${slug ? t("URL slug") : "Display name"}
             ?disabled=${deploySaving}
             .value=${live(deployDraft)}
             @input=${(event: InputEvent) => {
@@ -833,7 +833,7 @@ async function openLiveEdit(d: DeploymentView, button: HTMLButtonElement): Promi
   const tab = window.open("about:blank", "_blank");
   try {
     const r = await api<{ url?: string }>(`/api/deployments/${encodeURIComponent(d.id)}/owner-url`);
-    if (!r.url) throw new Error("no live URL for this app");
+    if (!r.url) throw new Error(t("no live URL for this app"));
     if (tab) tab.location.href = r.url;
     else window.open(r.url, "_blank");
   } catch (error) {
@@ -847,7 +847,7 @@ async function openLiveEdit(d: DeploymentView, button: HTMLButtonElement): Promi
 function deployWithAgent(): void {
   const conv = mainConversation();
   conv.newChat();
-  conv.composer.state.draft = "Deploy an app for me. ";
+  conv.composer.state.draft = t("Deploy an app for me. ");
   conv.drawActiveChat(conv.state.agent);
   conv.composer.focusComposerEnd();
 }

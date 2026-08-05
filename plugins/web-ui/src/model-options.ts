@@ -1,3 +1,4 @@
+import { t } from "../../chassis/src/i18n.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getBaseModel } from "./pi-models.ts";
 
@@ -18,35 +19,35 @@ interface ModelMeta {
 
 const MODEL_CATALOG: Record<string, ModelMeta> = {
   "claude-opus-5": {
-    label: "Opus 5",
+    label: t("Opus 5"),
     buttonLabel: "Opus 5",
   },
   "claude-opus-4-8": {
-    label: "Opus 4.8",
+    label: t("Opus 4.8"),
     buttonLabel: "Opus 4.8",
   },
   "claude-sonnet-5": {
-    label: "Sonnet 5",
+    label: t("Sonnet 5"),
     buttonLabel: "Sonnet 5",
   },
   "claude-haiku-4-5": {
-    label: "Haiku 4.5",
+    label: t("Haiku 4.5"),
     buttonLabel: "Haiku 4.5",
   },
   "claude-fable-5": {
-    label: "Fable 5",
+    label: t("Fable 5"),
     buttonLabel: "Fable 5",
   },
   "gpt-5.6-sol": {
-    label: "GPT-5.6 Sol",
+    label: t("GPT-5.6 Sol"),
     buttonLabel: "5.6 Sol",
   },
   "gpt-5.6-terra": {
-    label: "GPT-5.6 Terra",
+    label: t("GPT-5.6 Terra"),
     buttonLabel: "5.6 Terra",
   },
   "gpt-5.6-luna": {
-    label: "GPT-5.6 Luna",
+    label: t("GPT-5.6 Luna"),
     buttonLabel: "5.6 Luna",
   },
 };
@@ -191,13 +192,13 @@ export function transcriptModel(scopeKey?: string | null): Model<Api> {
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultracode" | "auto";
 
 export const EFFORT_LEVELS: Array<{ value: EffortLevel; label: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-  { value: "max", label: "Max" },
-  { value: "ultracode", label: "Ultracode" },
+  { value: "auto", label: t("Auto") },
+  { value: "low", label: t("Low") },
+  { value: "medium", label: t("Medium") },
+  { value: "high", label: t("High") },
+  { value: "xhigh", label: t("XHigh") },
+  { value: "max", label: t("Max") },
+  { value: "ultracode", label: t("Ultracode") },
 ];
 
 export function effortLabel(level: EffortLevel): string {

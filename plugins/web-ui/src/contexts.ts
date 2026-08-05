@@ -197,17 +197,17 @@ function contextMeta(c: CoreContext): { title: string; sub: string; glyph: IconN
     };
   }
   if (c.kind === "personal") {
-    return { title: "Personal", sub: "Just you — your web chats and DMs with the agent live here.", glyph: User };
+    return { title: t("Personal"), sub: "Just you — your web chats and DMs with the agent live here.", glyph: User };
   }
   if (c.kind === "group") {
     return {
-      title: sharedContextLabel(c.scopeId, c.name) ?? "Group DM",
+      title: sharedContextLabel(c.scopeId, c.name) ?? t("Group DM"),
       sub: "Shared with everyone in this group conversation.",
       glyph: Users,
     };
   }
   return {
-    title: sharedContextLabel(c.scopeId, c.name) ?? "Channel",
+    title: sharedContextLabel(c.scopeId, c.name) ?? t("Channel"),
     sub: "Shared with everyone in this channel.",
     glyph: Hash,
   };
@@ -248,7 +248,7 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
   const shared = sharedContextLabel(scopeId, fallbackName ?? null);
   if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
-    return { title: "Shared personal space", glyph: User };
+    return { title: t("Shared personal space"), glyph: User };
   return { title: fallbackName?.trim() || "Personal", glyph: User };
 }
 
@@ -260,7 +260,7 @@ export function scopeChip(scopeId: string | null, fallbackName?: string | null):
 }
 
 export function scopeFilterControl(current: string | null, onSelect: (scopeId: string | null) => void): TemplateResult {
-  const label = current ? metaForScope(current).title : "All contexts";
+  const label = current ? metaForScope(current).title : t("All contexts");
   const option = (scopeId: string | null, text: string, glyph: IconNode) => {
     const active = (current ?? null) === scopeId;
     return html`
@@ -314,7 +314,7 @@ function drawContexts(): void {
 }
 
 function gridTpl(): TemplateResult {
-  const status = contextsNotice || (contextsLoading && contextsState.list.length === 0 ? "Loading projects…" : "");
+  const status = contextsNotice || (contextsLoading && contextsState.list.length === 0 ? t("Loading projects…") : "");
   const q = contextsQuery.trim().toLowerCase();
   const matches = (context: CoreContext) => {
     const meta = contextMeta(context);
@@ -336,7 +336,7 @@ function gridTpl(): TemplateResult {
   if (projects.length) projectList = html`<div class="grid project-grid">${projects.map(contextCard)}</div>`;
   else if (!contextsLoading) {
     projectList = html`<div class="empty compact project-empty">
-      ${projectsFiltered ? "No projects match your search." : "No projects yet."}
+      ${projectsFiltered ? t("No projects match your search.") : "No projects yet."}
     </div>`;
   }
   return html`
@@ -479,7 +479,7 @@ function detailTpl(c: CoreContext): TemplateResult {
                 `
           }
         </div>
-        <aside class="context-settings" aria-label=${c.project ? "Project settings" : "Context settings"}>
+        <aside class="context-settings" aria-label=${c.project ? t("Project settings") : "Context settings"}>
           ${c.project ? projectMembersSection(c) : nothing} ${contextModelSection(c.scopeId)}
           ${ambientPolicySection(c.scopeId)}
         </aside>
@@ -561,8 +561,8 @@ function memberPicker(context: CoreContext): TemplateResult {
       : `No matches for “${contextsState.memberSearchedQuery}”.`;
   }
   let memberStatus = emptyNote;
-  if (contextsState.memberSearching) memberStatus = "Searching…";
-  else if (contextsState.memberBusy) memberStatus = "Working…";
+  if (contextsState.memberSearching) memberStatus = t("Searching…");
+  else if (contextsState.memberBusy) memberStatus = t("Working…");
   return html`
     <form class="project-member-picker" @submit=${(event: SubmitEvent) => void searchProjectMembers(event, context)}>
       <label for="project-member-search"${t("Add people")}</label>
@@ -758,7 +758,7 @@ function cronRow(c: CronView, manage = false): TemplateResult {
                   ?disabled=${busy}
                   @click=${() => void manageCron(c.id, c.enabled ? "disable" : "enable")}
                 >
-                  ${c.enabled ? "Disable" : "Enable"}
+                  ${c.enabled ? t("Disable") : "Enable"}
                 </button>
                 <button
                   class="context-resource-action danger"
@@ -880,10 +880,10 @@ function createProjectDialog(): TemplateResult | typeof nothing {
         <div class="form-error" aria-live="polite">${contextsState.createError}</div>
         <div class="project-dialog-actions">
           <button class="btn" type="button" @click=${closeCreateProject}>
-            ${contextsState.createSaving ? "Close" : "Cancel"}
+            ${contextsState.createSaving ? t("Close") : "Cancel"}
           </button>
           <button class="btn primary" type="submit" ?disabled=${contextsState.createSaving}>
-            ${icon(FolderPlus, 15)}<span>${contextsState.createSaving ? "Creating…" : "Create project"}</span>
+            ${icon(FolderPlus, 15)}<span>${contextsState.createSaving ? t("Creating…") : "Create project"}</span>
           </button>
         </div>
       </form>
@@ -951,7 +951,7 @@ async function createProject(event: SubmitEvent): Promise<void> {
   if (contextsState.createSaving) return;
   const name = contextsState.createName.trim();
   if (!name) {
-    contextsState.createError = "Enter a project name.";
+    contextsState.createError = t("Enter a project name.");
     drawContexts();
     queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-name")?.focus());
     return;
@@ -963,7 +963,7 @@ async function createProject(event: SubmitEvent): Promise<void> {
   try {
     const project = projectFromResponse(await api("/api/projects", { method: "POST", body: JSON.stringify({ name }) }));
     if (resetSeq !== contextsResetSeq) return;
-    if (!project) throw new Error("Core returned an invalid project");
+    if (!project) throw new Error(t("Core returned an invalid project"));
     const loaded = contextsState.loaded;
     let context = upsertProject(project);
     if (!loaded) {
@@ -1049,7 +1049,7 @@ async function searchProjectMembers(event: SubmitEvent, context: CoreContext): P
   if (query.length < 2) {
     contextsState.memberMatches = [];
     contextsState.memberSearchedQuery = "";
-    contextsState.memberError = "Enter at least two characters.";
+    contextsState.memberError = t("Enter at least two characters.");
     drawContexts();
     return;
   }
@@ -1096,7 +1096,7 @@ async function addProjectMember(context: CoreContext, member: DirectoryMatch): P
     });
     if (resetSeq !== contextsResetSeq) return;
     const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
+    if (!project) throw new Error(t("Core returned an invalid project"));
     upsertProject(project);
     contextsState.memberQuery = "";
     contextsState.memberMatches = [];
@@ -1130,7 +1130,7 @@ async function removeProjectMember(context: CoreContext, principalId: string): P
     );
     if (resetSeq !== contextsResetSeq) return;
     const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
+    if (!project) throw new Error(t("Core returned an invalid project"));
     upsertProject(project);
   } catch (error) {
     if (resetSeq !== contextsResetSeq) return;

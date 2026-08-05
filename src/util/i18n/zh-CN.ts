@@ -46,5 +46,15 @@ export const zhCN: Record<string, string> = {
   "Webhook monologue": "Webhook 独白",
   "Monitor monologue": "监视器独白",
   "Cron monologue": "定时任务独白",
+  "Assistant": "助手",
+  "User": "用户",
+  "That approval request expired — let me know when you want to try again.": "该审批请求已过期 — 想重试时告诉我。",
+  "scopeShared owner is no longer a current scope member": "scopeShared 的所有者已不是当前范围成员",
+  "scopeFloor cron has no internal members left": "scopeFloor 定时任务已没有内部成员",
+  "to change its link previews": "以更改其链接预览",
+  "Background wake": "后台唤醒",
+  "Webhook wake": "Webhook 唤醒",
+  "Monitor wake": "监视器唤醒",
+  "Cron": "定时任务",
 };
 registerLocale("zh-CN", zhCN);

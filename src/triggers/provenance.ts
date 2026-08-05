@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import type { BackgroundWakeTrigger } from "../types.ts";
 
 const WAKE_TRIGGERS = new Set(["cron", "webhook", "monitor"]);
@@ -12,13 +13,13 @@ export interface ParsedWakeFireKey {
 export function wakeTriggerLabel(trigger: string | undefined | null): string {
   switch ((trigger ?? "").toLowerCase()) {
     case "cron":
-      return "Cron";
+      return t("Cron");
     case "monitor":
-      return "Monitor wake";
+      return t("Monitor wake");
     case "webhook":
-      return "Webhook wake";
+      return t("Webhook wake");
     default:
-      return "Background wake";
+      return t("Background wake");
   }
 }
 

@@ -235,7 +235,7 @@ export function createApprovals(deps: {
     dmMessageTs?: string,
   ): Promise<void> {
     const { text: replyBody } = cleanAgentReplyForSlack(result.reply ?? "");
-    let bodyText = "Completed.";
+    let bodyText = t("Completed.");
     if (replyBody) bodyText = toSlackMrkdwn(replyBody);
     else if (result.attachments?.length) bodyText = t("Completed; attached file(s) below.");
     const posted = `*${ctx.targetAgentLabel} → ${ctx.originAgentLabel}*\n${bodyText}`;
@@ -551,7 +551,7 @@ export function createApprovals(deps: {
           .postEphemeral({
             channel,
             user: clickerId,
-            text: "That approval request expired — let me know when you want to try again.",
+            text: t("That approval request expired — let me know when you want to try again."),
           })
           .catch(swallowAs("slack: chat.postEphemeral", undefined));
       }

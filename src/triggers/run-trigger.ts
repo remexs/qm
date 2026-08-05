@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import type {
   DeliveryProvenance,
   Destination,
@@ -144,7 +145,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       (m) => m.type === "internal" && deps.identity.classify(m.id).type === "internal",
     );
     if (internalMembers.length === 0) {
-      return { authzFailed: true, ran: false, note: "scopeFloor cron has no internal members left" };
+      return { authzFailed: true, ran: false, note: t("scopeFloor cron has no internal members left") };
     }
     if (!internalMembers.some((m) => samePerson(m.id, spec.owner))) actorId = internalMembers[0]!.id;
   } else {
@@ -153,7 +154,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return { authzFailed: true, ran: false, note: "owner is no longer an internal principal" };
     }
     if (isScopeShared && currentMembers && !currentMembers.some((member) => samePerson(member.id, spec.owner))) {
-      return { authzFailed: true, ran: false, note: "scopeShared owner is no longer a current scope member" };
+      return { authzFailed: true, ran: false, note: t("scopeShared owner is no longer a current scope member") };
     }
   }
 

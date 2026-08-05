@@ -18,37 +18,37 @@ interface ConnectorProvider {
 
 const CONNECTOR_LABELS: Record<string, { name: string; hosts: string; desc?: string }> = {
   google: {
-    name: "Google Workspace",
+    name: t("Google Workspace"),
     hosts: "Gmail, Calendar, Drive, Sheets",
     desc: "Lets the agent read and act in your Gmail, Calendar, and Sheets on your behalf, and read your Drive (it can save new files there, but not edit your existing ones).",
   },
   slack: {
-    name: "Slack",
+    name: t("Slack"),
     hosts: "Channels & messages",
     desc: "Lets the agent act in Slack as you — read your channels and post messages on your behalf. (To chat with the agent in Slack, just DM it — you don't need this.)",
   },
   notion: {
-    name: "Notion",
+    name: t("Notion"),
     hosts: "Pages & databases",
     desc: "Lets the agent read the Notion pages and databases you share with it (and edit them if you grant that access).",
   },
   linear: {
-    name: "Linear",
+    name: t("Linear"),
     hosts: "Issues & projects",
     desc: "Lets the agent read and update your Linear issues on your behalf.",
   },
   github: {
-    name: "GitHub",
+    name: t("GitHub"),
     hosts: "Repos, issues & PRs",
     desc: "Lets the agent read and update your GitHub repos, issues, and PRs on your behalf.",
   },
   dropbox: {
-    name: "Dropbox",
+    name: t("Dropbox"),
     hosts: "Files & folders",
     desc: "Lets the agent browse, download, and upload files in your Dropbox on your behalf, and manage shared links.",
   },
   x: {
-    name: "X (Twitter)",
+    name: t("X (Twitter)"),
     hosts: "Posts & profile",
     desc: "Lets the agent read X and post, like, and follow as you — used when an action should come from your account rather than the org's.",
   },
@@ -74,7 +74,7 @@ function connectorLogo(id: string): TemplateResult {
   const path = CONNECTOR_LOGOS[id];
   if (!path) return html`<span class="connector-logo">${icon(Plug, 18)}</span>`;
   return html`<span class="connector-logo"
-    ><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+    ><svg width="18" height="18" viewBox="0 0 24 24" fill=t("currentColor") aria-hidden="true" focusable="false">
       <path d=${path}></path></svg
   ></span>`;
 }
@@ -170,7 +170,7 @@ function credentialCard(c: KeychainCredential): TemplateResult {
   const grants = keychainGrants.filter((grant) => grant.credentialId === c.id && isActiveGrant(grant, c));
   const asks = keychainAsks.filter((ask) => ask.credentialId === c.id);
   const lastUse = keychainUsage.find((usage) => usage.credentialId === c.id);
-  let added = "Encrypted at rest";
+  let added = t("Encrypted at rest");
   if (c.kind !== "file" && c.expiresAt) added = `Expires ${fmtDate(c.expiresAt)}`;
   else if (c.createdAt) added = `Added ${fmtDate(c.createdAt)}`;
   return html`
@@ -294,7 +294,7 @@ function addCredentialCard(): TemplateResult {
                 ><span${t("Service")}</span
                 ><input
                   class="skill-desc-input"
-                  placeholder="Stripe"
+                  placeholder={t("Stripe")}
                   autocomplete="off"
                   ?disabled=${keychainOperations.dropInFlight}
                   .value=${draft.service}
@@ -345,7 +345,7 @@ function addCredentialCard(): TemplateResult {
                 ?disabled=${keychainOperations.dropInFlight}
                 @click=${() => void createDrop()}
               >
-                ${keychainOperations.dropInFlight ? "Preparing…" : "Continue"}
+                ${keychainOperations.dropInFlight ? t("Preparing…") : "Continue"}
               </button>
             </div>
           `
@@ -473,7 +473,7 @@ function drawConnectors(loading = false): void {
             : ""
         }
         <div class="kc-resource-actions">
-          ${available ? html`<button class="btn" type="button" @click=${() => void startConnector(id)}>${connected || needsReconnect ? "Reconnect" : "Connect account"}</button>` : ""}
+          ${available ? html`<button class="btn" type="button" @click=${() => void startConnector(id)}>${connected || needsReconnect ? t("Reconnect") : "Connect account"}</button>` : ""}
           ${connected || needsReconnect ? html`<button class="kc-text-action danger" type="button" data-confirm-key=${`disconnect:${id}`} ?disabled=${keychainOperations.mutationInFlight} @click=${() => void revokeConnector(id)}${t("Disconnect")}</button>` : ""}
         </div>
       </article>
@@ -527,7 +527,7 @@ function drawConnectors(loading = false): void {
             <span>${loading ? "—" : summary.attention}</span><small${t("Need attention")}</small>
           </div>
         </div>
-        ${connectorNotice || loading ? html`<div class="kc-notice" role="status">${loading ? "Loading your keychain…" : connectorNotice}</div>` : ""}
+        ${connectorNotice || loading ? html`<div class="kc-notice" role="status">${loading ? t("Loading your keychain…") : connectorNotice}</div>` : ""}
         ${addingCredential ? addCredentialCard() : ""}
         <section class="kc-section" aria-labelledby="kc-accounts-title">
           <div class="kc-section-head">
@@ -669,7 +669,7 @@ function beginKeychainMutation() {
   if (operation) return operation;
   confirmation = null;
   confirmationOpener = null;
-  connectorNotice = "Another keychain change is still in progress.";
+  connectorNotice = t("Another keychain change is still in progress.");
   drawConnectors();
   return null;
 }
@@ -709,7 +709,7 @@ async function revokeGrant(grant: KeychainGrant): Promise<void> {
 async function performRevokeGrant(id: string, stateEpoch: number): Promise<void> {
   try {
     await api(`/api/keychain/grants/${encodeURIComponent(id)}/revoke`, { method: "POST", body: "{}" });
-    if (keychainOperations.isCurrentEpoch(stateEpoch)) connectorNotice = "Access revoked ✓";
+    if (keychainOperations.isCurrentEpoch(stateEpoch)) connectorNotice = t("Access revoked ✓");
   } catch (e) {
     if (keychainOperations.isCurrentEpoch(stateEpoch)) connectorNotice = errMessage(e, t("Could not revoke access."));
   }
@@ -719,7 +719,7 @@ async function performRevokeGrant(id: string, stateEpoch: number): Promise<void>
 async function createDrop(): Promise<void> {
   if (keychainOperations.dropInFlight) return;
   if (!addingCredential?.service.trim() || !addingCredential.purpose.trim()) {
-    connectorNotice = "Service and purpose are required.";
+    connectorNotice = t("Service and purpose are required.");
     return drawConnectors();
   }
   const submittedDraft = { ...addingCredential };
@@ -732,9 +732,9 @@ async function createDrop(): Promise<void> {
       body: JSON.stringify(submittedDraft),
     });
     if (!keychainOperations.isCurrentEpoch(stateEpoch)) return;
-    if (!result.url) throw new Error("No one-time page URL was returned.");
+    if (!result.url) throw new Error(t("No one-time page URL was returned."));
     secureDropUrl = result.url;
-    connectorNotice = "Your one-time page is ready.";
+    connectorNotice = t("Your one-time page is ready.");
   } catch (e) {
     if (!keychainOperations.isCurrentEpoch(stateEpoch)) return;
     connectorNotice = errMessage(e, t("Could not create the one-time page."));
@@ -758,7 +758,7 @@ async function startConnector(provider: string): Promise<void> {
       location.href = r.authorizeUrl;
       return;
     }
-    connectorNotice = "No authorization URL was returned.";
+    connectorNotice = t("No authorization URL was returned.");
   } catch (e) {
     if (!keychainOperations.isCurrentEpoch(stateEpoch)) return;
     connectorNotice = errMessage(e, t("Could not start the connector."));

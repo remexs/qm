@@ -1,3 +1,4 @@
+import { t } from "../../util/i18n.ts";
 import type {
   CandidateDestination,
   CommandApprovalGrant,
@@ -175,7 +176,7 @@ export function renderTitleTranscript(entries: SessionEntry[]): string {
     if (!raw) continue;
     const text = e.type === "user" ? stripTurnBoilerplate(raw) : raw;
     if (!text) continue;
-    lines.push(`${e.type === "user" ? "User" : "Assistant"}:\n${text}`);
+    lines.push(`${e.type === "user" ? t("User") : t("Assistant")}:\n${text}`);
     if (lines.length >= 6) break;
   }
   return lines.join("\n\n");

@@ -123,7 +123,7 @@ async function save(): Promise<void> {
     }));
     ambientPolicyState.baseUpdatedAt = r.policy.updatedAt;
     ambientPolicyState.dirty = false;
-    ambientPolicyState.notice = "Saved.";
+    ambientPolicyState.notice = t("Saved.");
     ambientPolicyState.noticeKind = "saved";
   } catch (e) {
     ambientPolicyState.notice = errMessage(e, t("Couldn't save — try again."));
@@ -313,7 +313,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
           ?disabled=${!ambientPolicyState.dirty || ambientPolicyState.saving}
           @click=${() => void save()}
         >
-          ${ambientPolicyState.saving ? "Saving…" : "Save"}
+          ${ambientPolicyState.saving ? t("Saving…") : "Save"}
         </button>
         ${
           ambientPolicyState.notice

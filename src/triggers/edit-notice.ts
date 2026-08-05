@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import type { Cron, CronSchedule, Destination } from "../types.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { personKeys } from "../directory/person.ts";
@@ -58,7 +59,7 @@ export function composeCronEditNotice(args: {
       toClauses.push(
         args.detail?.destinationLabel ? `to post to ${args.detail.destinationLabel}` : "to post somewhere new",
       );
-    else if (key === "unfurlLinks") toClauses.push("to change its link previews");
+    else if (key === "unfurlLinks") toClauses.push(t("to change its link previews"));
     else if (key === "mode") toClauses.push("to run in a different mode");
   }
   const clauses = [

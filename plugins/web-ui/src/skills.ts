@@ -82,7 +82,7 @@ async function startEdit(s: SkillItem): Promise<void> {
   editing = null;
   editingTarget = s;
   editError = "";
-  skillsNotice = "Loading skill instructions…";
+  skillsNotice = t("Loading skill instructions…");
   drawSkills();
   queueMicrotask(() => skillsPageHost?.querySelector<HTMLElement>(".context-back")?.focus());
   try {
@@ -169,12 +169,12 @@ function skillMeta(s: SkillItem): string {
 function skillVariant(s: SkillItem, hasScopeVariants: boolean): TemplateResult {
   const actions = skillActions(s);
   const archived = isArchivedSkill(s);
-  let state = "Active";
-  if (archived) state = "Archived";
-  else if (hasScopeVariants) state = "Scope variant";
-  let archiveLabel = "Archive";
-  if (deleting === s.id) archiveLabel = "Working…";
-  else if (archived) archiveLabel = "Restore";
+  let state = t("Active");
+  if (archived) state = t("Archived");
+  else if (hasScopeVariants) state = t("Scope variant");
+  let archiveLabel = t("Archive");
+  if (deleting === s.id) archiveLabel = t("Working…");
+  else if (archived) archiveLabel = t("Restore");
   return html`
     <div class="skill-variant ${archived ? "archived" : ""}">
       <span class="skill-variant-icon">${icon(Box, 16)}</span>
@@ -241,16 +241,16 @@ function editorPane() {
       <div class="skill-form-heading">
         <div>
           <h1 class="pane-title">Edit /${editingTarget?.name ?? "skill"}</h1>
-          <p>${editError ? "Instructions unavailable." : "Loading instructions…"}</p>
+          <p>${editError ? t("Instructions unavailable.") : "Loading instructions…"}</p>
         </div>
       </div>
       ${editError ? html`<div class="form-error" role="alert">${editError}</div>` : nothing}
     </section>`;
   }
   const reviewed = reviewMatches(e.review, e.description, e.body);
-  let saveLabel = "Save";
-  if (saving) saveLabel = "Saving…";
-  else if (reviewed) saveLabel = "Publish change";
+  let saveLabel = t("Save");
+  if (saving) saveLabel = t("Saving…");
+  else if (reviewed) saveLabel = t("Publish change");
   return html`
     <form
       class="skill-form-page"
@@ -345,9 +345,9 @@ function creatorPane() {
   const c = creating!;
   const ready = c.name.trim() !== "" && c.description.trim() !== "" && c.body.trim() !== "";
   const reviewed = createReviewMatches(c.review, c.name.trim(), c.description.trim(), c.body.trim(), c.scopeId);
-  let createLabel = "Create skill";
-  if (creatingSaving) createLabel = "Saving…";
-  else if (reviewed) createLabel = "Publish skill";
+  let createLabel = t("Create skill");
+  if (creatingSaving) createLabel = t("Saving…");
+  else if (reviewed) createLabel = t("Publish skill");
   return html`
     <form
       class="skill-form-page"
@@ -490,20 +490,20 @@ function drawSkills(loading = false): void {
     drawSkills();
   };
   const emptyState = skillEmptyState(skillRows.length, filtered.length, loading);
-  let empty: string | TemplateResult = "No skills available yet.";
+  let empty: string | TemplateResult = t("No skills available yet.");
   if (emptyState === "filtered") {
     empty = html`<div class="skill-empty">
       <span${t("No skills match these filters.")}</span
       ><button class="btn" type="button" @click=${clearFilters}${t("Clear filters")}</button>
     </div>`;
   } else if (emptyState === "loading") {
-    empty = "Loading skills…";
+    empty = t("Loading skills…");
   }
   render(
     html`${listPageTpl({
-      title: "Skills",
+      title: t("Skills"),
       onRefresh: () => void renderSkills(),
-      action: { label: "New skill", onClick: startCreate },
+      action: { label: t("New skill"), onClick: startCreate },
       search: {
         value: skillSearch,
         placeholder: t("Search skills…"),
@@ -575,7 +575,7 @@ function drawSkills(loading = false): void {
           </div>
         </div>
         <div class="skill-result-count" aria-live="polite">
-          ${loading ? "Loading…" : `${filtered.length} skill${filtered.length === 1 ? "" : "s"} in ${groups.length} ${groups.length === 1 ? "group" : "groups"}`}
+          ${loading ? t("Loading…") : `${filtered.length} skill${filtered.length === 1 ? "" : "s"} in ${groups.length} ${groups.length === 1 ? "group" : "groups"}`}
         </div>
         ${skillsNotice ? html`<div class="status">${skillsNotice}</div>` : nothing}`,
       rows,
@@ -645,7 +645,7 @@ function archiveDialog(skill: SkillItem): TemplateResult {
           ?disabled=${deleting === skill.id}
           @click=${() => void performArchive(skill)}
         >
-          ${deleting === skill.id ? "Archiving…" : "Archive skill"}
+          ${deleting === skill.id ? t("Archiving…") : "Archive skill"}
         </button>
       </div>
     </div>
@@ -693,7 +693,7 @@ async function saveCreate(): Promise<void> {
   const description = creating.description.trim();
   const body = creating.body.trim();
   if (!name || !description || !body) {
-    createError = "Name, description, and instructions are all required.";
+    createError = t("Name, description, and instructions are all required.");
     drawSkills();
     return;
   }
@@ -814,7 +814,7 @@ export async function renderSkills(): Promise<void> {
     skillRows = (r.skills ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
     const personal = appState.me ? `personal:${appState.me.user}` : "";
     createScopes = [
-      { scopeId: personal, name: "Personal — only you" },
+      { scopeId: personal, name: t("Personal — only you") },
       ...(contexts.contexts ?? [])
         .filter(
           (context) =>

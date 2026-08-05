@@ -48,9 +48,9 @@ interface CronRunView {
 
 type CronTab = "yours" | "shared" | "archived";
 const CRON_TABS: Array<{ value: CronTab; label: string }> = [
-  { value: "yours", label: "Yours" },
-  { value: "shared", label: "Shared" },
-  { value: "archived", label: "Archived" },
+  { value: "yours", label: t("Yours") },
+  { value: "shared", label: t("Shared") },
+  { value: "archived", label: t("Archived") },
 ];
 
 let cronList: CronView[] = [];
@@ -198,7 +198,7 @@ export async function renderCronsPage(): Promise<void> {
     ? (cronList.find((c) => c.id === wanted) ?? visibleCronList.find((c) => c.id === wanted))
     : undefined;
   if (wanted && !cron) {
-    cronActionNotice = "That cron wasn't found, or you don't have access to it.";
+    cronActionNotice = t("That cron wasn't found, or you don't have access to it.");
   }
   if (cron) openCron(cron);
   else drawCronsPage();
@@ -238,7 +238,7 @@ function drawCronsPage(): void {
   if (cronTab === "yours") {
     rows.push(...yoursEnabled.map(({ c }) => cronPageRow(c, true)));
     if (all.length && !yoursEnabled.length)
-      rows.push(cronEmptyRow(ownsAny ? "No active crons." : "None of your own crons yet."));
+      rows.push(cronEmptyRow(ownsAny ? t("No active crons.") : "None of your own crons yet."));
     if (yoursDisabled.length) {
       rows.push(cronDisabledToggle(yoursDisabled.length));
       if (showDisabledCrons) rows.push(...yoursDisabled.map(({ c }) => cronPageRow(c, true)));
@@ -250,13 +250,13 @@ function drawCronsPage(): void {
     rows.push(...archived.map(({ c, mine }) => cronPageRow(c, mine)));
     if (!archived.length) rows.push(cronEmptyRow("Nothing archived."));
   }
-  let empty = "No crons yet.";
+  let empty = t("No crons yet.");
   if (cronsNotice) empty = cronsNotice;
-  else if (cronsLoading && cronList.length === 0 && visibleCronList.length === 0) empty = "Loading crons…";
-  else if (cronsScope) empty = "No crons in this context.";
+  else if (cronsLoading && cronList.length === 0 && visibleCronList.length === 0) empty = t("Loading crons…");
+  else if (cronsScope) empty = t("No crons in this context.");
   render(
     listPageTpl({
-      title: "Crons",
+      title: t("Crons"),
       scope: cronsScope,
       onScope: (s) => {
         cronsScope = s;
@@ -266,7 +266,7 @@ function drawCronsPage(): void {
         cronRuns.clear();
         void renderCronsPage();
       },
-      action: { label: "New cron", onClick: showNewCron },
+      action: { label: t("New cron"), onClick: showNewCron },
       search: {
         value: cronsSearch,
         placeholder: t("Search crons"),
@@ -321,7 +321,7 @@ function cronTabs(counts: Record<CronTab, number>): TemplateResult {
 function cronDisabledToggle(count: number): TemplateResult {
   return html`
     <button class="archived-toggle cron-disabled-toggle" type="button" @click=${toggleDisabledCrons}>
-      <span>${showDisabledCrons ? "Hide disabled" : "Show disabled"}</span>
+      <span>${showDisabledCrons ? t("Hide disabled") : "Show disabled"}</span>
       <span class="archived-count">${count}</span>
     </button>
   `;
@@ -479,7 +479,7 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
             : nothing
         }
         <div class="field">
-          <label>${c.message !== undefined ? "Message" : "Task"}</label>
+          <label>${c.message !== undefined ? t("Message") : "Task"}</label>
           <div class="value pre">${cronText(c)}</div>
         </div>
         <div class="field">
@@ -627,7 +627,7 @@ function runCronNow(id: string): Promise<void> {
   return cronMutate(async () => {
     try {
       await api(`/api/crons/${encodeURIComponent(id)}/run`, { method: "POST" });
-      cronActionNotice = "Run started. Refresh recent runs after it completes.";
+      cronActionNotice = t("Run started. Refresh recent runs after it completes.");
     } catch (e) {
       cronActionNotice = errMessage(e, "run failed");
     }
@@ -712,7 +712,7 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
       }
       <p class="hint">
         To change
-        ${c.message === undefined ? "the schedule, timezone, destination, or run mode" : "the message, schedule, timezone, destination, or run mode"},
+        ${c.message === undefined ? t("the schedule, timezone, destination, or run mode") : "the message, schedule, timezone, destination, or run mode"},
         use the agent so it can validate the resulting behavior and permissions.
       </p>
       <div class="form-error"></div>
@@ -733,13 +733,13 @@ async function saveCronEdit(event: SubmitEvent, c: CronView): Promise<void> {
   const task = taskControl?.value.trim();
   const error = form.querySelector<HTMLElement>(".form-error");
   if (!title || (taskControl && !task)) {
-    if (error) error.textContent = taskControl ? "Title and task are required." : "Title is required.";
+    if (error) error.textContent = taskControl ? t("Title and task are required.") : "Title is required.";
     return;
   }
   const ok = await patchCron(c.id, { title, ...(task ? { task } : {}) }, "edit failed");
   if (!ok) return;
   cronDialog = null;
-  cronActionNotice = "Cron updated.";
+  cronActionNotice = t("Cron updated.");
   await reopenCron(c.id);
 }
 

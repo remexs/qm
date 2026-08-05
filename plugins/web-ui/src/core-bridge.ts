@@ -367,7 +367,7 @@ export class ApiError extends Error {
   body: unknown;
   constructor(message: string, status: number, body?: unknown) {
     super(message);
-    this.name = "ApiError";
+    this.name = t("ApiError");
     this.status = status;
     this.body = body;
   }
@@ -459,7 +459,7 @@ export type SignalOutcome = { ok: true } | { ok: false; reason: string; replayed
 
 export async function signalLiveRun(slot: RunSlot, kind: "abort" | "steer", text?: string): Promise<SignalOutcome> {
   const run = slot.runId !== null ? { runId: slot.runId } : null;
-  if (!run) throw new Error("No active run to signal.");
+  if (!run) throw new Error(t("No active run to signal."));
   try {
     await api(runPath(run.runId, "/signal"), {
       method: "POST",
@@ -795,7 +795,7 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
-    fail(stream, partial, res?.reason ?? "The agent run failed.");
+    fail(stream, partial, res?.reason ?? t("The agent run failed."));
     return "terminal";
   }
   finish(stream, partial, st, st.acc);
@@ -1035,7 +1035,7 @@ function approvalDeniedMessage(reason?: string): string | null {
   const trimmed = reason?.trim();
   if (!trimmed) return null;
   if (trimmed === "approval denied") return t("Denied.");
-  return trimmed.startsWith("approval denied for ") ? "Denied." : null;
+  return trimmed.startsWith("approval denied for ") ? t("Denied.") : null;
 }
 
 function sleep(ms: number): Promise<void> {

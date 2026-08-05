@@ -480,7 +480,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                             kind: "effort",
                             glyph: Brain,
                             label: effortLabel(composerState.effortLevel),
-                            title: "Effort",
+                            title: t("Effort"),
                             selected: composerState.effortLevel,
                             options: EFFORT_LEVELS,
                             disabled: inputBlocked,
@@ -545,7 +545,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                     ${menuControl({
                       kind: "model",
                       label: selectedModel.buttonLabel,
-                      title: "Model",
+                      title: t("Model"),
                       selected: selectedModel.value,
                       align: "right",
                       options: getModelOptionsForHarness(selectedModel.harnessId, scopeKey()).map((option) => ({
@@ -558,7 +558,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                     ${menuControl({
                       kind: "harness",
                       label: selectedModel.harnessLabel,
-                      title: "Harness",
+                      title: t("Harness"),
                       selected: selectedModel.harnessId,
                       align: "right",
                       options: getHarnessOptions(scopeKey()),

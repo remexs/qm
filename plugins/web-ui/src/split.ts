@@ -236,7 +236,7 @@ function addPane(
     id: uid(),
     component: "pane",
     tabComponent: "pane",
-    title: params.sessionId ? "Conversation" : "New session",
+    title: params.sessionId ? t("Conversation") : "New session",
     params: { ...params },
     ...(position ? { position } : {}),
   });
@@ -880,7 +880,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const maximized = props.api.isMaximized();
     const buttons: { label: string; glyph: TemplateResult | SVGElement; cls?: string; run: () => void }[] = [
       {
-        label: "Split this pane with a new session",
+        label: t("Split this pane with a new session"),
         glyph: icon(Plus, 15),
         run: () => {
           const p = activePanel();
@@ -888,12 +888,12 @@ class GroupActions implements IHeaderActionsRenderer {
         },
       },
       {
-        label: maximized ? "Restore to grid (Esc)" : "Focus this pane over the grid",
+        label: maximized ? t("Restore to grid (Esc)") : "Focus this pane over the grid",
         glyph: icon(maximized ? Shrink : Expand, 14),
         run: () => (maximized ? props.api.exitMaximized() : props.api.maximize()),
       },
       {
-        label: "Open full screen",
+        label: t("Open full screen"),
         glyph: icon(Maximize2, 14),
         run: () => {
           const p = activePanel();
@@ -901,7 +901,7 @@ class GroupActions implements IHeaderActionsRenderer {
         },
       },
       {
-        label: "Close pane",
+        label: t("Close pane"),
         glyph: icon(X, 15),
         cls: " split-group-close",
         run: () => {

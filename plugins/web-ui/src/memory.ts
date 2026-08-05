@@ -82,7 +82,7 @@ function drawMemory(loading = false): void {
               drawMemory();
             }}
           >
-            ${icon(Pencil, 15)} ${rawEditing ? "Facts view" : "Edit notebook"}
+            ${icon(Pencil, 15)} ${rawEditing ? t("Facts view") : "Edit notebook"}
           </button>
           <button class="btn" type="button" @click=${() => void toggleHistory()}>${icon(Clock3, 15)} History</button>
           <button
@@ -149,7 +149,7 @@ function drawMemory(loading = false): void {
                             </div>`,
                         )
                       : html`<div class="empty-state">
-                          ${search ? "No remembered facts match this search." : "The agent hasn’t noted any facts yet."}
+                          ${search ? t("No remembered facts match this search.") : "The agent hasn’t noted any facts yet."}
                         </div>`
                   }
                 </div>`
@@ -161,9 +161,9 @@ function drawMemory(loading = false): void {
             ?disabled=${loading || memorySaving || !dirty}
             @click=${() => void saveMemory()}
           >
-            ${memorySaving ? "Saving…" : "Save changes"}
+            ${memorySaving ? t("Saving…") : "Save changes"}
           </button>
-          <span class="memory-hint">${dirty && !memorySaving ? "Unsaved changes" : ""}</span>
+          <span class="memory-hint">${dirty && !memorySaving ? t("Unsaved changes") : ""}</span>
         </div>
         ${
           historyOpen
@@ -175,7 +175,7 @@ function drawMemory(loading = false): void {
                         (row, i) =>
                           html` <div class="memory-revision">
                             <div>
-                              <strong>${i === 0 ? "Current" : `Revision ${row.revision}`}</strong>
+                              <strong>${i === 0 ? t("Current") : `Revision ${row.revision}`}</strong>
                               <div class="card-meta">
                                 ${fmtDate(row.at)} · ${row.author || "automatic capture"} · ${row.operation}
                               </div>
@@ -226,7 +226,7 @@ export async function renderMemory(force = false): Promise<void> {
   if (dirty && !force) return void drawMemory();
   if (dirty && force) {
     memoryConfirmation = {
-      title: "Discard unsaved memory changes?",
+      title: t("Discard unsaved memory changes?"),
       body: "Refreshing will replace this draft with the latest memory. Copy anything you want to keep before continuing.",
       action: "Discard and refresh",
       run: async () => {
@@ -267,12 +267,12 @@ async function saveMemory(): Promise<void> {
     memorySaved = r.content ?? memoryDraft;
     memoryDraft = memorySaved;
     memoryRevision = r.revision ?? memoryRevision;
-    memoryNotice = "Saved ✓";
+    memoryNotice = t("Saved ✓");
     if (historyOpen) {
       try {
         await loadHistory();
       } catch {
-        memoryNotice = "Saved ✓ History could not refresh.";
+        memoryNotice = t("Saved ✓ History could not refresh.");
       }
     }
   } catch (e) {
@@ -325,11 +325,11 @@ async function restoreRevision(row: RevisionRow): Promise<void> {
     memorySaved = r.content ?? "";
     memoryDraft = memorySaved;
     memoryRevision = r.revision ?? memoryRevision;
-    memoryNotice = "Revision restored ✓";
+    memoryNotice = t("Revision restored ✓");
     try {
       await loadHistory();
     } catch {
-      memoryNotice = "Revision restored ✓ History could not refresh.";
+      memoryNotice = t("Revision restored ✓ History could not refresh.");
     }
   } catch (e) {
     memoryNotice = errMessage(e, t("Could not restore that revision."));
