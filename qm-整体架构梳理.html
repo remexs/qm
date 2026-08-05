@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>多部门协同智能治理平台 · 新项目立项汇报</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f3f6fa; color: #1e293b; line-height: 1.75; padding: 2rem 1rem; }
+  .container { max-width: 1080px; margin: 0 auto; background: #fff; border-radius: 20px; box-shadow: 0 24px 48px -16px rgba(0,0,0,.12); padding: 3rem 3.2rem; }
+  h1 { font-size: 1.85rem; font-weight: 700; color: #0f172a; letter-spacing: -.01em; }
+  .meta { font-size: .88rem; color: #94a3b8; margin: .3rem 0 1.8rem; padding-bottom: 1.2rem; border-bottom: 1px solid #e9eef3; }
+  h2 { font-size: 1.35rem; font-weight: 700; margin: 2.6rem 0 .7rem; color: #0f172a; padding-left: .8rem; border-left: 4px solid #2563eb; }
+  h3 { font-size: 1.02rem; font-weight: 700; margin: 1.5rem 0 .4rem; color: #1e293b; }
+  p { color: #334155; margin: .45rem 0; }
+  ul, ol { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin: .25rem 0; }
+  strong { color: #0f172a; }
+  .summary { background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #e2e8f0; border-radius: 16px; padding: 1.8rem 2.2rem; margin: 1.4rem 0; }
+  .summary h3 { color: #93c5fd; margin-top: 0; }
+  .summary p, .summary li { color: #cbd5e1; }
+  .summary strong { color: #fff; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .8rem; margin: 1.2rem 0; }
+  .kv .k { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: .9rem 1.1rem; text-align: center; }
+  .kv .k .n { font-size: 1.3rem; font-weight: 800; color: #2563eb; }
+  .kv .k .d { font-size: .82rem; color: #64748b; margin-top: .15rem; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .9rem; }
+  th { background: #f1f5f9; text-align: left; padding: .65rem 1rem; font-weight: 600; color: #0f172a; border-bottom: 2px solid #d1d9e6; }
+  td { padding: .65rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  .flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 1rem 0; }
+  .box { background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 10px; padding: .55rem .85rem; font-size: .84rem; text-align: center; color: #1e40af; font-weight: 600; flex: 1; min-width: 104px; }
+  .box.dk { background: #0f172a; border-color: #0f172a; color: #fff; }
+  .box.gy { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+  .box.gn { background: #dcfce7; border-color: #86efac; color: #166534; }
+  .box.rd { background: #fee2e2; border-color: #fca5a5; color: #991b1b; }
+  .arrow { color: #94a3b8; font-weight: 700; }
+  .note { font-size: .85rem; color: #64748b; }
+  .decide { background: #fffbeb; border: 1.5px solid #fcd34d; border-radius: 14px; padding: 1.2rem 1.5rem; margin: 1.2rem 0; }
+  .decide ol { margin: .4rem 0; }
+  .phase { border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 1.1rem 1.4rem; margin: 1rem 0; background: #fafcff; }
+  .phase .ph { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+  .phase .ph .no { flex: 0 0 1.9rem; height: 1.9rem; border-radius: 50%; background: #2563eb; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: .9rem; }
+  .phase .ph .t { font-weight: 700; font-size: 1rem; color: #0f172a; }
+  .phase .ph .time { font-size: .78rem; background: #dbeafe; color: #1e4f8a; border-radius: 999px; padding: .12rem .6rem; font-weight: 600; }
+  .phase ul { margin-top: .4rem; }
+  .foot { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #e9eef3; font-size: .82rem; color: #94a3b8; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>多部门协同智能治理平台 · 新项目立项汇报</h1>
+<div class="meta">增长型新业务立项 · 从"建筑垃圾治理"切入的 AI 原生协同治理平台 · 2026</div>
+
+<!-- ============ 执行摘要 ============ -->
+<h2>一、执行摘要</h2>
+<div class="summary">
+  <h3>一句话</h3>
+  <p>打造一款 <strong>"多部门协同智能治理平台"</strong>：以 AI 智能体为核心，让跨部门任务自动流转、审批一键完成、全程可审计；先以建筑垃圾治理为落地行业，再复制到其他多部门协同场景 —— <strong>这是一个可产品化、可复制、有持续增长空间的新业务，而非内部工具改造</strong>。</p>
+  <h3 style="margin-top:1.1rem">为什么是增长点</h3>
+  <ul>
+    <li><strong>政策强驱动</strong>：城市治理、生态环保等领域持续强监管，多部门协同治理是刚需，预算在增长；</li>
+    <li><strong>老系统是记录系统，不是治理系统</strong>：现有业务系统管"数据登记"，管不了"跨部门流程 + 智能判断"——市场存在明确的能力空档；</li>
+    <li><strong>AI 原生是差异化</strong>：传统厂商做"流程软件"，我们做"会干活、会判断、会交接的智能体"，是代际差异；</li>
+    <li><strong>架构可复制</strong>：平台能力（隔离、流转、审批、对接、AI 编排）一次建设，换行业只换"知识包"，边际成本递减。</li>
+  </ul>
+  <h3 style="margin-top:1.1rem">关键数字</h3>
+  <p>首个行业 2-3 周出演示 → 3-6 个月形成可复制行业模板 → 平台 + 模板模式持续扩展新行业。</p>
+</div>
+
+<div class="kv">
+  <div class="k"><div class="n">AI 原生</div><div class="d">智能体协同而非流程软件</div></div>
+  <div class="k"><div class="n">1 → N</div><div class="d">一个行业切入，模板复制</div></div>
+  <div class="k"><div class="n">0</div><div class="d">业务系统代码改动</div></div>
+  <div class="k"><div class="n">SaaS/私有化</div><div class="d">两种交付模式</div></div>
+</div>
+
+<!-- ============ 市场机会 ============ -->
+<h2>二、市场机会与切入点</h2>
+<h3>行业痛点（建筑垃圾治理为例）</h3>
+<ul>
+  <li><strong>流程割裂</strong>：资质审核、联单流转、执法处置、资源化推广分属 5 个部门，跨系统、跨部门靠人工接力，节点不可见、责任难追溯；</li>
+  <li><strong>数据孤岛</strong>：部门数据各自存放，无法实时共享，统计决策靠人工汇总；</li>
+  <li><strong>重复劳动</strong>：预审、巡查、报告等重复性工作全靠人工，标准不一、效率低；</li>
+  <li><strong>系统老化</strong>：现有系统只做数据登记，接口频繁变动，改动牵一发动全身。</li>
+</ul>
+<h3>为什么是我们能切入</h3>
+<ul>
+  <li>已具备可运行的平台底座（QM：作用域隔离、任务流转、审计、AI 编排全部现成）；</li>
+  <li>多部门协同治理是<b>跨行业的通用需求</b>：生态环境、市场监管、应急管理、园区治理……同一套平台 + 不同行业知识包；</li>
+  <li>老系统对接走"适配层"，<b>不替换、不入侵</b>，客户接受度高、上线快。</li>
+</ul>
+
+<!-- ============ 产品方案 ============ -->
+<h2>三、产品方案</h2>
+<h3>产品定位</h3>
+<p><strong>"AI 原生 + 流程编排 + 数据治理"三位一体的多部门协同治理平台</strong>。与传统业务系统的关系不是竞争替代，而是<b>能力升级</b>：老系统继续管数据，平台负责跨部门流程、智能判断与决策支持，并随客户信任度提升逐步接管。</p>
+
+<h3>产品架构（平台能力一次建设，行业知识按需加载）</h3>
+<div class="flow-row">
+  <div class="box dk">接入层<br><small>Web · 飞书/Slack · Portal 登录</small></div>
+  <div class="arrow">⇄</div>
+  <div class="box dk">平台核心<br><small>作用域隔离 · 任务流转 · 审批 · 审计 · AI 编排</small></div>
+  <div class="arrow">⇄</div>
+  <div class="box dk">行业知识包<br><small>部门技能 · 业务工具 · 数据同步 · 本体模型</small></div>
+  <div class="arrow">⇄</div>
+  <div class="box gy">客户业务系统<br><small>仅接口对接 · 零改动</small></div>
+</div>
+
+<p><strong>平台核心 = 不变的部分</strong>（隔离、流转、审批、审计、AI 编排、权限），一次建设、全行业复用。<strong>行业知识包 = 变化的部分</strong>（部门职责、业务流程、业务工具、数据模型、法规知识），每进一个行业只开发知识包。</p>
+
+<table>
+  <tr><th>行业知识包</th><th>内容</th><th>示例（建筑垃圾）</th></tr>
+  <tr><td>部门与流程</td><td>部门空间、任务流转单、审批链</td><td>5 部门、资质审核→联单→执法→汇总→推广</td></tr>
+  <tr><td>业务工具</td><td>对接业务系统的能力封装</td><td>联单查询、资质校验、GPS 数据接入</td></tr>
+  <tr><td>智能技能</td><td>各部门 AI 角色与工作方法</td><td>审批预审员、执法线索分析、周报生成</td></tr>
+  <tr><td>本体模型</td><td>行业概念与数据关系</td><td>工地↔申请↔联单↔审批↔处置记录</td></tr>
+</table>
+
+<h3>典型业务场景（首个行业演示）</h3>
+<div class="flow-row" style="justify-content:center">
+  <div class="box">行政审批</div><div class="arrow">→</div>
+  <div class="box">运输管理</div><div class="arrow">→</div>
+  <div class="box">执法监管</div><div class="arrow">→</div>
+  <div class="box">主管部门</div><div class="arrow">→</div>
+  <div class="box gn">资源化利用</div>
+</div>
+<p class="note" style="text-align:center">跨部门任务自动接力：处置申请 → 路线与联单审核 → 合规核查 → 决策汇总 → 推广反馈；AI 预审 + 人工审批 + 全程留痕</p>
+
+<!-- ============ 差异化与壁垒 ============ -->
+<h2>四、差异化与竞争壁垒</h2>
+<table>
+  <tr><th>对比维度</th><th>传统业务系统/流程软件</th><th>本平台</th></tr>
+  <tr><td>核心能力</td><td>数据登记 + 审批表单</td><td>AI 智能体：会判断、会干活、会交接</td></tr>
+  <tr><td>跨部门协作</td><td>人工传递 + 表单流转</td><td>任务自动流转 + 上下文自动继承</td></tr>
+  <tr><td>与老系统关系</td><td>——</td><td>适配层对接，不替换不入侵，客户无痛升级</td></tr>
+  <tr><td>扩展新行业</td><td>重新开发</td><td>平台不变，换行业知识包</td></tr>
+  <tr><td>审计与合规</td><td>部分留痕</td><td>全量审计，AI 行为同样可追溯</td></tr>
+</table>
+<p><strong>壁垒构成</strong>：① 行业知识包的积累（每个行业都是数据/流程/法规知识的沉淀）；② AI 编排与规则确定化结合的方法论；③ 先发行业的标杆案例。</p>
+
+<!-- ============ 商业路径 ============ -->
+<h2>五、商业与增长路径</h2>
+<div class="flow-row">
+  <div class="box gn">内部试点<br><small>建筑垃圾治理</small></div><div class="arrow">→</div>
+  <div class="box">标杆案例<br><small>首个客户落地 + 演示</small></div><div class="arrow">→</div>
+  <div class="box">行业模板<br><small>知识包产品化</small></div><div class="arrow">→</div>
+  <div class="box rd">多行业复制<br><small>生态/环保/应急/园区…</small></div>
+</div>
+<ul>
+  <li><strong>交付模式</strong>：私有化部署（政务客户为主）+ SaaS 订阅（中小企业/园区），实施服务 + 年度订阅双收入；</li>
+  <li><strong>复制逻辑</strong>：平台能力一次投入，行业知识包边际成本递减——第 1 个行业最贵，第 N 个行业是模板套用；</li>
+  <li><strong>增长节奏</strong>：以建筑垃圾治理为样板间，验证"平台 + 知识包"模式，再横向扩展。</li>
+</ul>
+
+<!-- ============ 实施路线 ============ -->
+<h2>六、实施路线与投入</h2>
+<div class="phase">
+  <div class="ph"><span class="no">1</span><span class="t">平台演示：建筑垃圾多部门协同跑通</span><span class="time">约 2-3 周</span></div>
+  <ul>
+    <li>五个部门共享空间 + 个人空间 + 项目空间，任务流转闭环</li>
+    <li>产出：可演示的"跨部门任务自动流转"产品原型</li>
+  </ul>
+</div>
+<div class="phase">
+  <div class="ph"><span class="no">2</span><span class="t">业务对接：接入现有系统</span><span class="time">约 2-4 周</span></div>
+  <ul>
+    <li>业务接口封装 + 数据同步 + 回写（老系统零改动）</li>
+    <li>产出：AI 能查、能办、能回写的真实业务闭环</li>
+  </ul>
+</div>
+<div class="phase">
+  <div class="ph"><span class="no">3</span><span class="t">标杆打磨：审批流完备 + 智能规则</span><span class="time">1-2 月</span></div>
+  <ul>
+    <li>审批流完备化、关键规则程序化、新老并行验证</li>
+    <li>产出：可交付的标杆案例 + 演示环境</li>
+  </ul>
+</div>
+<div class="phase">
+  <div class="ph"><span class="no">4</span><span class="t">产品化：行业知识包沉淀</span><span class="time">持续推进</span></div>
+  <ul>
+    <li>把建筑垃圾行业的部门技能、工具、本体沉淀为可复用模板</li>
+    <li>产出：第二个行业的"套壳"成本显著低于第一个</li>
+  </ul>
+</div>
+
+<!-- ============ 风险 ============ -->
+<h2>七、主要风险与管控</h2>
+<table>
+  <tr><th>风险</th><th>等级</th><th>管控</th></tr>
+  <tr><td>首个行业落地不及预期</td><td>中</td><td>先做 2-3 周演示原型验证，小步快跑</td></tr>
+  <tr><td>客户业务系统配合度</td><td>中</td><td>仅需接口文档与只读测试环境，适配层隔离</td></tr>
+  <tr><td>AI 判断正确性</td><td>中</td><td>关键规则程序化 + 人工审批闸门 + 全量审计</td></tr>
+  <tr><td>行业复制不及预期</td><td>中</td><td>先验证"平台+知识包"模式，再决定扩展节奏</td></tr>
+  <tr><td>全面接管老系统（远期）</td><td>高</td><td>作为独立决策点，专项评估后再立项</td></tr>
+</table>
+
+<!-- ============ 决策事项 ============ -->
+<h2>八、需要决策的事项</h2>
+<div class="decide">
+  <ol>
+    <li><strong>是否立项</strong>：按"新业务增长点"立项，配置产品 + 实施小团队，先交付 2-3 周演示原型；</li>
+    <li><strong>切入点确认</strong>：以建筑垃圾治理为首个行业（可换成更优先的行业，平台不受影响）；</li>
+    <li><strong>资源投入</strong>：确认人力与预算盘子（平台底座已具备，主要投入在行业知识包与交付）；</li>
+    <li><strong>对外口径</strong>：产品以"多部门协同智能治理平台"对外，与老系统定位区分，避免被误读为内部工具。</li>
+  </ol>
+</div>
+
+<div class="foot">
+新项目立项汇报 · 平台底座基于 QM 智能体平台 · 技术架构（分层设计/关键决策/并发与存储）另附技术文档 · 数据与时间可据实调整
+</div>
+
+</div>
+</body>
+</html>
