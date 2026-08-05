@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import { button } from "./approval-cards.ts";
 import { extractDirectives } from "./directives.ts";
 
@@ -52,8 +53,8 @@ export function agentRequestMessage(req: SlackAgentRequest): SlackAgentRequestMe
         type: "actions",
         block_id: `${AGENT_REQUEST_BLOCK_PREFIX}${req.requestId}`.slice(0, 255),
         elements: [
-          button("Run with my setup", "agent_request_run", req.requestId, "primary"),
-          button("Decline", "agent_request_deny", req.requestId, "danger"),
+          button(t("Run with my setup"), "agent_request_run", req.requestId, "primary"),
+          button(t("Decline"), "agent_request_deny", req.requestId, "danger"),
         ],
       },
     ],

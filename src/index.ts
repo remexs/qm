@@ -2,10 +2,14 @@ import { baseModelProviders, configuredModelForHarness, loadConfig, providerKeys
 import { buildApp, stopWithBackstop } from "./wiring.ts";
 import { createServer } from "./api/server.ts";
 import { errMessage } from "./util/errors.ts";
+import { setLocale, localeFromEnv } from "./util/i18n.ts";
+import "./util/i18n/zh-CN.ts";
 import { defaultModelForHarness, modelProviderAvailabilityFor } from "./model/pi-models.ts";
 import { effectiveEgressEnforcement } from "./sandbox/sandbox.ts";
 import { slackPluginConfigFromEnv, startSlackPlugin } from "./slack/index.ts";
 import { createSlackRuntimeReconciler } from "./surfaces/slack-runtime.ts";
+
+setLocale(localeFromEnv(process.env));
 
 const config = loadConfig();
 

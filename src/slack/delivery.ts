@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import { errMessage } from "../util/errors.ts";
 import { sleep } from "./util.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
@@ -84,7 +85,7 @@ export function surfaceHeaderText(
   const agent = (facts.agentLabel ?? "").trim();
   const model = (facts.modelName ?? "").trim();
   const url = (projectUrl ?? "").trim();
-  const modelText = model ? `${agent ? `${agent} is using` : "Using"} ${model} here.` : "";
+  const modelText = model ? `${agent ? `${agent} ${t("is using")}` : t("Using")} ${model} here.` : "";
   const link = url ? `<${url}|More settings>` : "";
   return [modelText, link].filter(Boolean).join(" ") || undefined;
 }

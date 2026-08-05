@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import { clip, inlineCode } from "./util.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
 import type { AgentRequestActionId } from "./agent-requests.ts";
@@ -53,17 +54,17 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
   const text = items
     .map((p) =>
       p.purpose
-        ? `Approval needed: ${clip(p.purpose, 400)}`
-        : `Approval needed before I can run ${inlineCode(p.command)}.`,
+        ? t("Approval needed: {purpose}", { purpose: clip(p.purpose, 400) })
+        : t("Approval needed before I can run {command}.", { command: inlineCode(p.command) }),
     )
     .join("\n");
   const blocks: Array<Record<string, unknown>> = [];
   for (const p of items) {
-    const lines = [":lock: *Approval needed.*"];
+    const lines = [":lock: *" + t("Approval needed.") + "*"];
     if (p.summary) lines.push(clip(p.summary, 400));
-    if (p.purpose) lines.push(`*Why:* ${clip(p.purpose, 400)}`);
-    lines.push(`*Command:* ${inlineCode(p.command)}`);
-    lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
+    if (p.purpose) lines.push(`*${t("Why")}:* ${clip(p.purpose, 400)}`);
+    lines.push(`*${t("Command")}:* ${inlineCode(p.command)}`);
+    lines.push(`*${t("Flagged as")}:* ${clip(p.reason, 200)}`);
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
@@ -72,10 +73,10 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
       elements: [
-        button("Allow once", "hilo_allow_once", p.requestId, "primary"),
-        ...(p.grantModes?.session === false ? [] : [button("Allow session", "hilo_allow_session", p.requestId)]),
-        ...(p.grantModes?.always === false ? [] : [button("Allow always", "hilo_allow_always", p.requestId)]),
-        button("Deny", "hilo_deny", p.requestId, "danger"),
+        button(t("Allow once"), "hilo_allow_once", p.requestId, "primary"),
+        ...(p.grantModes?.session === false ? [] : [button(t("Allow session"), "hilo_allow_session", p.requestId)]),
+        ...(p.grantModes?.always === false ? [] : [button(t("Allow always"), "hilo_allow_always", p.requestId)]),
+        button(t("Deny"), "hilo_deny", p.requestId, "danger"),
       ],
     });
   }

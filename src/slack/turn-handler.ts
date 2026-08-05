@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import { performance } from "node:perf_hooks";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import {
@@ -749,7 +750,7 @@ export function createTurnHandler(deps: {
               ...(membership.slackIdsByPrincipal ? { slackIdsByPrincipal: membership.slackIdsByPrincipal } : {}),
             };
           }
-          const reactorName = reactor.displayName || "Someone";
+          const reactorName = reactor.displayName || t("Someone");
 
           const msg = await getReactedMessage(client, channel, messageTs, added);
           let authorName: string | undefined;

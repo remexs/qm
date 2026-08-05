@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import { swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
 import {
@@ -236,7 +237,7 @@ export function createApprovals(deps: {
     const { text: replyBody } = cleanAgentReplyForSlack(result.reply ?? "");
     let bodyText = "Completed.";
     if (replyBody) bodyText = toSlackMrkdwn(replyBody);
-    else if (result.attachments?.length) bodyText = "Completed; attached file(s) below.";
+    else if (result.attachments?.length) bodyText = t("Completed; attached file(s) below.");
     const posted = `*${ctx.targetAgentLabel} → ${ctx.originAgentLabel}*\n${bodyText}`;
     if (!(await tryUpdateSlackMessage(client, ctx.originChannel, ctx.originStatusTs, posted))) {
       await client.chat.postMessage(
@@ -479,7 +480,7 @@ export function createApprovals(deps: {
       ctx.originChannel,
     );
     return [
-      "[Agent-to-agent request]",
+      t("[Agent-to-agent request]"),
       `${ctx.originAgentLabel} asked ${ctx.targetAgentLabel} to help with a task that may require this user's personal setup.`,
       "",
       "Task:",
@@ -565,7 +566,7 @@ export function createApprovals(deps: {
         .postEphemeral({
           channel,
           user: clickerId,
-          text: "Only the person who requested this command can approve or deny it.",
+          text: t("Only the person who requested this command can approve or deny it."),
         })
         .catch(swallowAs("slack: chat.postEphemeral", undefined));
       return;
@@ -577,7 +578,7 @@ export function createApprovals(deps: {
         .postEphemeral({
           channel,
           user: clickerId,
-          text: "Still working on your previous click — give it a moment.",
+          text: t("Still working on your previous click — give it a moment."),
         })
         .catch(swallowAs("slack: chat.postEphemeral", undefined));
       return;
@@ -770,14 +771,14 @@ export function createApprovals(deps: {
           client,
           channel,
           messageTs,
-          "_That agent request expired — ask the channel agent to send it again._",
+          "_" + t("That agent request expired — ask the channel agent to send it again.") + "_",
         ).catch(swallowAs("slack: update agent-request message", undefined));
       } else if (channel && clickerId) {
         await client.chat
           .postEphemeral({
             channel,
             user: clickerId,
-            text: "That agent request expired — ask the channel agent to send it again.",
+            text: t("That agent request expired — ask the channel agent to send it again."),
           })
           .catch(swallowAs("slack: chat.postEphemeral", undefined));
       }

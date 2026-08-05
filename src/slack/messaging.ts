@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import {
   type ActorAssertion,
   type AgentRequestDirective,
@@ -97,7 +98,7 @@ export async function applyAndLogReactions(
 
 function possessive(name: string): string {
   const trimmed = name.trim();
-  if (!trimmed) return "Their";
+  if (!trimmed) return t("Their");
   return trimmed.endsWith("s") || trimmed.endsWith("S") ? `${trimmed}'` : `${trimmed}'s`;
 }
 
