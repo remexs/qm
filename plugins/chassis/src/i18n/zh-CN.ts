@@ -743,5 +743,8 @@ export const zhCN: Record<string, string> = {
   "Hide non-web conversations": "隐藏非网页会话",
   "Continue": "继续",
   "Browse": "浏览",
+  "Want to get set up? Tell me your name and what you're working on, and I'll take it from there — or just ask me anything to dive straight in.": "想要开始？告诉我你的名字和正在做的事，剩下的交给我 — 或者直接问我任何问题，马上开始。",
+  "I run tasks on a computer of my own and work across your connected tools — Slack, Google Workspace, GitHub, Linear, and the open web — and I remember what we work on together.\n\n": "我在自己的电脑上运行任务，并连接你的各项工具 — Slack、Google Workspace、GitHub、Linear 以及开放的互联网 — 我会记住我们一起做过的事。\n\n",
+  "Hi — I'm your AI teammate 👋\n\n": "嗨 — 我是你的 AI 队友 👋\n\n",
 };
 registerLocale("zh-CN", zhCN);
