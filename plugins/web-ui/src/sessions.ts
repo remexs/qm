@@ -294,7 +294,7 @@ export function renderList(): void {
       ${
         !sessionsLoading && !sessionsNotice && visible.length === 0
           ? html`<div class="empty" style="padding:16px">
-              ${sessionsState.list.length ? t("Slack conversations hidden.") : "No conversations yet."}
+              ${sessionsState.list.length ? t("Slack conversations hidden.") : t("No conversations yet.")}
             </div>`
           : ""
       }

@@ -242,7 +242,7 @@ function impersonationBanner(by: string) {
 function devBanner(user: string) {
   return html`
     <div class="top-banner dev" role="status">
-      <span><b>${t("Dev mode")}</b> — no identity provider, signed in as ${user}</span>
+      <span><b>${t("Dev mode")}</b> ${t("— no identity provider, signed in as {user}", { user })}</span>
       <button class="top-banner-action" type="button" @click=${signOut}>${t("Sign out")}</button>
     </div>
   `;

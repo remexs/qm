@@ -1333,5 +1333,16 @@ export const zhCN: Record<string, string> = {
   "Allow external Slack audiences?": "允许外部 Slack 受众？",
   "Add Google, GitHub, Notion, or other OAuth clients to make those connectors available.": "添加 Google、GitHub、Notion 或其他 OAuth 客户端，使这些连接器可用。",
   "A secret is required before saving.": "保存前需要机密。",
+  "Personal-DM onboarding state — reset to re-trigger the flow on this person's next DM, or wipe their DMs to replay the full new-user experience.": "个人私信引导状态 — 重置以在该用户的下一次私信时重新触发流程，或彻底清除私信。",
+  "Open the assistant Web UI as any principal — for support, debugging, or onboarding tests. Time-boxed and audited.": "以任意主体身份打开助手 Web 界面 — 用于支持、调试或引导测试。限时会话。",
+  "Choose target scopes, then import. Eligible skills are added to every selected scope; excluded skills show why. They appear on the Skills page once imported.": "选择目标范围，然后导入。符合条件的技能会添加到每个所选范围；被排除的技能不会导入。",
+  "Pull the pack's latest commit and refresh already-imported skills (update changed, archive removed). Does NOT add new skills — use Browse for that.": "拉取技能包的最新提交并刷新已导入的技能（更新变更、归档移除）。",
+  "Agent replies and anything read in a mixed Slack room can be visible to guests or Slack Connect participants. External users still cannot drive the agent.": "混合 Slack 房间中的 Agent 回复和读取的内容可能对访客或 Slack Connect 用户可见。",
+  "Evaluating with the server’s command scanner…": "正在使用服务器命令扫描器评估…",
+  "Connected using deployment environment secrets. Saving here replaces them with admin-managed encrypted tokens.": "当前使用部署环境机密连接。在此保存将用管理员管理的环境值替换它们。",
+  "Credential changed, but the latest revision could not be loaded. Your draft is preserved; refresh the page before retrying.": "凭据已更改，但无法加载最新版本。你的草稿已保留；请刷新页面重试。",
+  "Credential changed, but the latest state could not be loaded. Refresh the page before deleting.": "凭据已更改，但无法加载最新状态。删除前请刷新页面。",
+  "Deletion immediately revokes every grant and removes the stored secret. Existing agent work that depends on “": "删除会立即撤销所有授权并移除存储的机密。使用它的现有 Agent 工作将停止。",
+  "— no identity provider, signed in as {user}": "— 未配置身份提供方，以 {user} 登录",
 };
 registerLocale("zh-CN", zhCN);
