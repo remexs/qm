@@ -1,6 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { LRUCache } from "lru-cache";
+import { t, setLocale } from "../../chassis/src/i18n.ts";
+import "../../chassis/src/i18n/zh-CN.ts";
+
+const PORTAL_LOCALE = (process.env.QM_LOCALE ?? process.env.PORTAL_LOCALE ?? "en").toLowerCase();
+if (PORTAL_LOCALE.startsWith("zh")) setLocale("zh-CN");
 import {
   deriveKey,
   seal,
@@ -438,58 +443,58 @@ ${CARD_STYLE}
 
 export function signInErrorHtml(detail: string): string {
   return cardPage({
-    title: "Sign-in failed",
-    heading: "We couldn't sign you in",
-    msg: "Your sign-in didn't complete. This is usually temporary — trying again resolves most cases.",
+    title: t("Sign-in failed"),
+    heading: t("We couldn't sign you in"),
+    msg: t("Your sign-in didn't complete. This is usually temporary — trying again resolves most cases."),
     icon: ALERT_ICON,
     warn: true,
-    extra: `<p class="reason"><strong>Details</strong>${escapeHtml(detail)}</p>`,
-    actions: `<a class="btn primary" href="/auth/login">Try signing in again</a>
-        <a class="btn ghost" href="/">Back to start</a>`,
-    help: "Still stuck? Make sure you're a member of the approved workspace, then contact your admin.",
+    extra: `<p class="reason"><strong>${t("Details")}</strong>${escapeHtml(detail)}</p>`,
+    actions: `<a class="btn primary" href="/auth/login">${t("Try signing in again")}</a>
+        <a class="btn ghost" href="/">${t("Back to start")}</a>`,
+    help: t("Still stuck? Make sure you're a member of the approved workspace, then contact your admin."),
   });
 }
 
 export function nonAdminDeniedHtml(o: { sub: string; org: string }): string {
   return cardPage({
-    title: "No admin access",
-    heading: "You don't have admin access",
-    msg: "The Admin area is limited to governance admins. Your account is signed in and verified — it just isn't granted admin rights.",
+    title: t("No admin access"),
+    heading: t("You don't have admin access"),
+    msg: t("The Admin area is limited to governance admins. Your account is signed in and verified — it just isn't granted admin rights."),
     icon: LOCK_ICON,
     wide: true,
     extra: `<div class="note">
-        <span class="who">Signed in as <b>${escapeHtml(o.sub)}</b> &middot; ${escapeHtml(o.org)}</span>
-        <p>Admin rights come from your organization's admin grants. If you need access, ask an existing admin to grant it.</p>
+        <span class="who">${t("Signed in as")} <b>${escapeHtml(o.sub)}</b> &middot; ${escapeHtml(o.org)}</span>
+        <p>${t("Admin rights come from your organization's admin grants. If you need access, ask an existing admin to grant it.")}</p>
       </div>`,
-    actions: `<a class="btn primary" href="/">Back to your surfaces</a>
-        <a class="btn ghost" href="/admin/">Try again</a>
-        <a class="btn ghost" href="/">Open the assistant instead</a>`,
-    help: "You can keep using every surface available to your account.",
+    actions: `<a class="btn primary" href="/">${t("Back to your surfaces")}</a>
+        <a class="btn ghost" href="/admin/">${t("Try again")}</a>
+        <a class="btn ghost" href="/">${t("Open the assistant instead")}</a>`,
+    help: t("You can keep using every surface available to your account."),
   });
 }
 
 export function notConfiguredHtml(): string {
   return cardPage({
-    title: "Not set up yet",
-    heading: "This deployment isn't set up yet",
-    msg: "An admin still needs to finish setup by adding a model API key. Until then the assistant can't answer.",
+    title: t("Not set up yet"),
+    heading: t("This deployment isn't set up yet"),
+    msg: t("An admin still needs to finish setup by adding a model API key. Until then the assistant can't answer."),
     icon: ALERT_ICON,
     warn: true,
-    actions: `<a class="btn primary" href="/">Try again</a>`,
-    help: "Ask your admin to complete onboarding in the Admin area.",
+    actions: `<a class="btn primary" href="/">${t("Try again")}</a>`,
+    help: t("Ask your admin to complete onboarding in the Admin area."),
   });
 }
 
 export function adminUnavailableHtml(): string {
   return cardPage({
-    title: "Admin temporarily unavailable",
-    heading: "Admin is temporarily unavailable",
-    msg: "We couldn't check your admin access right now. This is usually temporary — trying again resolves most cases.",
+    title: t("Admin temporarily unavailable"),
+    heading: t("Admin is temporarily unavailable"),
+    msg: t("We couldn't check your admin access right now. This is usually temporary — trying again resolves most cases."),
     icon: ALERT_ICON,
     warn: true,
-    actions: `<a class="btn primary" href="/admin/">Try again</a>
-        <a class="btn ghost" href="/">Back to your surfaces</a>`,
-    help: "If this keeps happening, the admin service may be down — contact your admin.",
+    actions: `<a class="btn primary" href="/admin/">${t("Try again")}</a>
+        <a class="btn ghost" href="/">${t("Back to your surfaces")}</a>`,
+    help: t("If this keeps happening, the admin service may be down — contact your admin."),
   });
 }
 
@@ -518,7 +523,7 @@ function providerLabel(provider: string): string {
 }
 
 export function connectErrorHtml(detail: string): string {
-  return connectPage({ title: "Can't connect", body: detail });
+  return connectPage({ title: t("Can't connect"), body: detail });
 }
 
 export function connectWrongRecipientHtml(o: { provider: string; alreadyConnected: boolean }): string {
@@ -531,9 +536,9 @@ export function connectWrongRecipientHtml(o: { provider: string; alreadyConnecte
     });
   }
   return connectPage({
-    title: "This link was for someone else",
-    body: `This connect link was created for a different teammate. Want to connect your own ${prov} instead?`,
-    action: `<a class="btn" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
+    title: t("This link was for someone else"),
+    body: t("This connect link was created for a different teammate. Want to connect your own {prov} instead?", { prov }),
+    action: `<a class="btn" href="/connect/${encodeURIComponent(o.provider)}/self-connect">${t("Connect my {prov}", { prov: escapeHtml(prov) })}</a>`,
   });
 }
 
@@ -561,7 +566,7 @@ async function handleConsentRedeem(
   switch (data.status) {
     case "authorize":
       if (!data.authorizeUrl)
-        return sendHtml(res, 502, connectErrorHtml("The connection service returned an unexpected response."));
+        return sendHtml(res, 502, connectErrorHtml(t("The connection service returned an unexpected response.")));
       res.writeHead(302, { location: data.authorizeUrl, "cache-control": "no-store" });
       return void res.end();
     case "wrong_recipient":
@@ -571,7 +576,7 @@ async function handleConsentRedeem(
         connectWrongRecipientHtml({ provider: data.provider ?? "", alreadyConnected: !!data.clickerConnected }),
       );
     case "expired":
-      return sendHtml(res, 200, connectErrorHtml("This connect link has expired — ask the agent for a fresh one."));
+      return sendHtml(res, 200, connectErrorHtml(t("This connect link has expired — ask the agent for a fresh one.")));
     default:
       return sendHtml(
         res,
@@ -629,7 +634,7 @@ async function handleSecretDrop(
     if (isPost)
       return json(res, 502, {
         error: "unreachable",
-        message: "couldn't reach the credential service — try again in a moment",
+        message: t("couldn't reach the credential service — try again in a moment"),
       });
     return sendHtml(
       res,
@@ -660,7 +665,7 @@ async function handleSelfConnect(res: ServerResponse, o: { provider: string; ses
     return sendHtml(
       res,
       200,
-      connectErrorHtml(data.message ?? "We couldn't start the connection. This app may not be configured."),
+      connectErrorHtml(data.message ?? t("We couldn't start the connection. This app may not be configured.")),
     );
   } catch {
     return sendHtml(
@@ -742,23 +747,23 @@ export function mintBucketOf(ip: string): string {
 
 export function playgroundBusyHtml(): string {
   return cardPage({
-    title: "Playground is busy",
-    heading: "The playground is busy",
-    msg: "We couldn't start a fresh playground session for you right now. Waiting a little while and reloading resolves most cases.",
+    title: t("Playground is busy"),
+    heading: t("The playground is busy"),
+    msg: t("We couldn't start a fresh playground session for you right now. Waiting a little while and reloading resolves most cases."),
     icon: ALERT_ICON,
     warn: true,
-    actions: `<a class="btn primary" href="/">Try again</a>`,
-    help: "Playground sessions are limited per visitor to keep the demo responsive for everyone.",
+    actions: `<a class="btn primary" href="/">${t("Try again")}</a>`,
+    help: t("Playground sessions are limited per visitor to keep the demo responsive for everyone."),
   });
 }
 
 export function playgroundRestrictedHtml(): string {
   return cardPage({
-    title: "Not available in the playground",
-    heading: "Not available in the playground",
-    msg: "Connecting accounts and dropping secrets are disabled for anonymous playground sessions — clearing your cookie would orphan real credentials.",
+    title: t("Not available in the playground"),
+    heading: t("Not available in the playground"),
+    msg: t("Connecting accounts and dropping secrets are disabled for anonymous playground sessions — clearing your cookie would orphan real credentials."),
     icon: LOCK_ICON,
-    actions: `<a class="btn primary" href="/">Back to the playground</a>`,
+    actions: `<a class="btn primary" href="/">${t("Back to the playground")}</a>`,
     help: "Sign in with a real account at /auth/login to use this link.",
   });
 }
@@ -962,7 +967,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!session)
       return json(res, 401, {
         error: "sign in",
-        message: "your session expired — re-open the link, sign in, and paste again",
+        message: t("your session expired — re-open the link, sign in, and paste again"),
       });
     if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden", message: "cross-origin request refused" });
     if (session.anon)
@@ -1121,9 +1126,9 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   const stateParam = url.searchParams.get("state") ?? "";
 
   const tmp = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now());
-  if (!tmp) return fail("login session expired — please try again");
-  if (!code || !stateParam || !safeEqual(stateParam, tmp.state)) return fail("invalid login state");
-  if (!consumeState(tmp.state)) return fail("login already used — please try again");
+  if (!tmp) return fail(t("login session expired — please try again"));
+  if (!code || !stateParam || !safeEqual(stateParam, tmp.state)) return fail(t("invalid login state"));
+  if (!consumeState(tmp.state)) return fail(t("login already used — please try again"));
 
   let sub: string;
   let name = "";

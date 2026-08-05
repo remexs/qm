@@ -2,10 +2,15 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { json } from "../../chassis/src/http.ts";
 import { portFromEnv } from "../../chassis/src/env.ts";
+import { setLocale } from "../../chassis/src/i18n.ts";
+import "../../chassis/src/i18n/zh-CN.ts";
 import { bootProblems, readConfig } from "./config.ts";
 import { coreClaimStore } from "../../chassis/src/claims.ts";
 import { mailerFor } from "./email.ts";
 import { loadSigningKey } from "./keys.ts";
+
+const AUTH_LOCALE = (process.env.QM_LOCALE ?? process.env.AUTH_LOCALE ?? "en").toLowerCase();
+if (AUTH_LOCALE.startsWith("zh")) setLocale("zh-CN");
 import { TokenSigner } from "./tokens.ts";
 import { createAuthHandler } from "./server.ts";
 

@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { signedRequestHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { json, readBody, cookie } from "../../chassis/src/http.ts";
 import { createBrandingCache, injectBranding, type OrgBranding } from "../../chassis/src/branding.ts";
+import { localizeHtml } from "../../chassis/src/i18n/html.ts";
+import { zhCN } from "../../chassis/src/i18n/zh-CN.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import {
   CORE_API_URL as CORE,
@@ -62,9 +64,10 @@ async function refreshBrandNow(): Promise<void> {
 }
 let shellCache: { key: string; html: string; gzip: Buffer; etag: string } | null = null;
 function brandedShell(branding: OrgBranding): { html: string; gzip: Buffer; etag: string } {
-  const key = JSON.stringify([branding.accent, branding.mark, branding.selfLabel]);
+  const locale = (process.env.ADMIN_LOCALE ?? "en").toLowerCase();
+  const key = JSON.stringify([branding.accent, branding.mark, branding.selfLabel, locale]);
   if (shellCache?.key === key) return shellCache;
-  const html = injectBranding(BASE_HTML, branding);
+  const html = localizeHtml(injectBranding(BASE_HTML, branding), locale.startsWith("zh") ? zhCN : {});
   shellCache = {
     key,
     html,

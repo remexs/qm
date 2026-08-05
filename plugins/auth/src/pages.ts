@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { escapeHtml } from "../../chassis/src/http.ts";
+import { t } from "../../chassis/src/i18n.ts";
 
 const CONFIRM_SCRIPT = `(function () {
   var key = "qm.signin.token";
@@ -120,49 +121,49 @@ export function emailFormPage(o: {
   problem?: string;
 }): string {
   return page({
-    title: "Sign in",
+    title: t("Sign in"),
     brandName: o.brandName,
     icon: MAIL_ICON,
-    heading: `Sign in to ${o.brandName}`,
-    msg: "Enter your work email and we'll send you a one-time sign-in link.",
-    body: `${o.problem ? `<p class="reason"><strong>Try again</strong>${escapeHtml(o.problem)}</p>` : ""}<form method="post" action="${escapeHtml(o.action)}">
+    heading: t("Sign in to {brand}", { brand: o.brandName }),
+    msg: t("Enter your work email and we'll send you a one-time sign-in link."),
+    body: `${o.problem ? `<p class="reason"><strong>${t("Try again")}</strong>${escapeHtml(o.problem)}</p>` : ""}<form method="post" action="${escapeHtml(o.action)}">
         <input type="hidden" name="request" value="${escapeHtml(o.requestToken)}">
-        <label for="email">Email address</label>
+        <label for="email">${t("Email address")}</label>
         <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required autofocus
           spellcheck="false" maxlength="254" placeholder="you@example.com" value="${escapeHtml(o.email ?? "")}">
-        <button class="btn" type="submit">Email me a sign-in link</button>
+        <button class="btn" type="submit">${t("Email me a sign-in link")}</button>
       </form>`,
-    help: "Only addresses your administrator has allowed can sign in.",
+    help: t("Only addresses your administrator has allowed can sign in."),
   });
 }
 
 export function linkSentPage(o: { brandName: string; email: string; ttlMinutes: number }): string {
   return page({
-    title: "Check your email",
+    title: t("Check your email"),
     brandName: o.brandName,
     icon: SENT_ICON,
-    heading: "Check your email",
-    msg: `If that address can sign in, a one-time link is on its way. Open it in this browser — it works once and expires in ${o.ttlMinutes} minutes.`,
+    heading: t("Check your email"),
+    msg: t("If that address can sign in, a one-time link is on its way. Open it in this browser — it works once and expires in {n} minutes.", { n: o.ttlMinutes }),
     body: `<p class="who">${escapeHtml(o.email)}</p>`,
-    help: "Nothing after a minute or two? Check spam, then ask your administrator whether the address is allowed.",
+    help: t("Nothing after a minute or two? Check spam, then ask your administrator whether the address is allowed."),
   });
 }
 
 export function confirmSignInPage(o: { brandName: string; action: string }): string {
   return page({
-    title: "Finish signing in",
+    title: t("Finish signing in"),
     brandName: o.brandName,
     icon: LOCK_ICON,
-    heading: `Finish signing in to ${o.brandName}`,
-    msg: "Confirm below to complete sign-in. Your link is spent the moment you confirm, so do it in the browser you want to be signed in to.",
-    body: `<p class="reason" id="no-token" hidden><strong>Nothing to confirm</strong>This page did not receive a sign-in link. Open the link from your email directly, in a browser with JavaScript enabled, or ask for a fresh one.</p>
-      <noscript><p class="reason"><strong>JavaScript required</strong>The last step of sign-in reads your link out of the page address so it never reaches a server log. Enable JavaScript for this page, then reopen the link.</p></noscript>
+    heading: t("Finish signing in to {brand}", { brand: o.brandName }),
+    msg: t("Confirm below to complete sign-in. Your link is spent the moment you confirm, so do it in the browser you want to be signed in to."),
+    body: `<p class="reason" id="no-token" hidden><strong>${t("Nothing to confirm")}</strong>${t("This page did not receive a sign-in link. Open the link from your email directly, in a browser with JavaScript enabled, or ask for a fresh one.")}</p>
+      <noscript><p class="reason"><strong>${t("JavaScript required")}</strong>${t("The last step of sign-in reads your link out of the page address so it never reaches a server log. Enable JavaScript for this page, then reopen the link.")}</p></noscript>
       <form method="post" action="${escapeHtml(o.action)}">
         <input type="hidden" name="token" id="token" value="">
-        <button class="btn" type="submit" id="confirm">Sign in</button>
+        <button class="btn" type="submit" id="confirm">${t("Sign in")}</button>
       </form>
       <script>${CONFIRM_SCRIPT}</script>`,
-    help: "Didn't ask to sign in? Close this page — nothing happens until you confirm.",
+    help: t("Didn't ask to sign in? Close this page — nothing happens until you confirm."),
   });
 }
 
@@ -177,13 +178,13 @@ export function problemPage(o: {
   const retry = o.retryUrl ? `<a class="btn" href="${escapeHtml(o.retryUrl)}">Request a new sign-in link</a>` : "";
   const body = `${detail}${retry}`;
   return page({
-    title: "Sign-in problem",
+    title: t("Sign-in problem"),
     brandName: o.brandName,
     icon: ALERT_ICON,
     warn: true,
     heading: o.heading,
     msg: o.msg,
     ...(body ? { body } : {}),
-    help: "If this keeps happening, contact your administrator.",
+    help: t("If this keeps happening, contact your administrator."),
   });
 }
