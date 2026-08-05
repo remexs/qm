@@ -1,3 +1,4 @@
+import { t } from "../../util/i18n.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import {
   authorizeUrl,
@@ -130,7 +131,7 @@ async function oauthCallback(ctx: BaseCtx): Promise<void> {
       secret: oauthStateSecret(deps, secret),
       maxAgeMs: OAUTH_STATE_MAX_AGE_MS,
     });
-    if (state.provider !== oauthRoute.provider) throw new Error("OAuth provider mismatch");
+    if (state.provider !== oauthRoute.provider) throw new Error(t("OAuth provider mismatch"));
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
     }

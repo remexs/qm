@@ -39,4 +39,13 @@ export const zhCN: Record<string, string> = {
   "This is a direct message.": "这是一个私信。",
 };
 
+  "Strict posture blocks direct control-plane mutations": "严格姿态阻止直接的控制面修改",
+  "Paste the secret here": "在此粘贴机密",
+  "Sign-in didn't reach this app": "登录未到达此应用",
+  "This app hasn't been shared with you": "此应用未分享给你",
+  "OAuth provider mismatch": "OAuth 服务商不匹配",
+  "Background monologue": "后台独白",
+  "Webhook monologue": "Webhook 独白",
+  "Monitor monologue": "监视器独白",
+  "Cron monologue": "定时任务独白",
 registerLocale("zh-CN", zhCN);

@@ -1,3 +1,4 @@
+import { t } from "../../../util/i18n.ts";
 import type { App } from "../../app.ts";
 import { parseScopeId, type Cron, type Delivery, type Session } from "../../../types.ts";
 import type { SessionSummary } from "../../../sessions/session-store.ts";
@@ -94,13 +95,13 @@ function wakeSessionLabel(trigger: string, monologue?: boolean): string {
   if (!monologue) return wakeTriggerLabel(trigger);
   switch (trigger) {
     case "cron":
-      return "Cron monologue";
+      return t("Cron monologue");
     case "monitor":
-      return "Monitor monologue";
+      return t("Monitor monologue");
     case "webhook":
-      return "Webhook monologue";
+      return t("Webhook monologue");
     default:
-      return "Background monologue";
+      return t("Background monologue");
   }
 }
 

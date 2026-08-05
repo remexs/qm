@@ -1,3 +1,4 @@
+import { t } from "../../util/i18n.ts";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import {
@@ -817,7 +818,7 @@ const REQUEST_ACCESS_PATH = "/__claw__/request-access";
 
 function notSharedHtml(sub: string): string {
   return gateCardHtml(
-    "This app hasn't been shared with you",
+    t("This app hasn't been shared with you"),
     `<p>You're signed in as <b>${escapeHtml(sub)}</b>, but this app's owner hasn't shared it with you.</p>
 <p>Ask the owner for access, or for the app's share link.</p>
 <p><button id="req" style="margin-top:12px;padding:8px 18px;border-radius:8px;border:1px solid #3f3f3f;
@@ -832,7 +833,7 @@ catch(e){b.textContent="Couldn't send \u2014 try again";b.disabled=false;}});</s
 
 function signInFailedHtml(signIn: string): string {
   return gateCardHtml(
-    "Sign-in didn't reach this app",
+    t("Sign-in didn't reach this app"),
     `<p>You signed in, but this app never received your session. This usually means the app gateway is misconfigured — tell whoever runs it.</p>
 <p><a href="${escapeHtml(signIn)}">Try signing in again</a></p>`,
   );

@@ -1,3 +1,4 @@
+import { t } from "../util/i18n.ts";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -242,7 +243,7 @@ async function gate(
     deps.config &&
     (await deps.config.getSecurityPostureDurable(capability.scopeId)) === "strict"
   ) {
-    sendJson(res, 403, { error: "forbidden", message: "Strict posture blocks direct control-plane mutations" });
+    sendJson(res, 403, { error: "forbidden", message: t("Strict posture blocks direct control-plane mutations") });
     return null;
   }
 

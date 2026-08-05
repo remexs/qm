@@ -1,3 +1,4 @@
+import { t } from "../../util/i18n.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import { mintCapabilityToken, verifyCapabilityToken, SECRET_DROP_AUD } from "../../auth/capability-token.ts";
 import { KeychainError, type GrantMode } from "../../credentials/keychain.ts";
@@ -35,7 +36,7 @@ function parseDropFields(raw: unknown): SecretDropField[] | undefined | "invalid
 
 function formFields(fields?: SecretDropField[]): Array<{ key: string | null; label: string; secret: boolean }> {
   if (fields?.length) return fields.map((f) => ({ key: f.key, label: f.label ?? f.key, secret: f.secret !== false }));
-  return [{ key: null, label: "Paste the secret here", secret: true }];
+  return [{ key: null, label: t("Paste the secret here"), secret: true }];
 }
 
 function dropNotYoursHtml(): string {
