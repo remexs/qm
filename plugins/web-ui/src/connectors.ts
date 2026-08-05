@@ -180,7 +180,7 @@ function credentialCard(c: KeychainCredential): TemplateResult {
         <div class="kc-resource-copy">
           <div class="kc-resource-title-row">
             <h3>${c.service}</h3>
-            ${expired ? html`<span class="kc-state warning"${t("Expired")}</span>` : ""}
+            ${expired ? html`<span class="kc-state warning">${t("Expired")}</span>` : ""}
           </div>
           ${subtitle ? html`<div class="kc-resource-meta">${subtitle}</div>` : ""}
           <div class="kc-credential-facts">
@@ -203,7 +203,7 @@ function credentialCard(c: KeychainCredential): TemplateResult {
       ${
         asks.length
           ? html`<div class="kc-access-block pending">
-              <div class="kc-access-label"${t("Pending requests")}</div>
+              <div class="kc-access-label">${t("Pending requests")}</div>
               ${asks.map(
                 (ask) =>
                   html`<div class="kc-access-row">
@@ -257,8 +257,8 @@ function addCredentialCard(): TemplateResult {
   return html`<section class="kc-add-card" aria-labelledby="kc-add-title">
     <div class="kc-panel-head">
       <div>
-        <span class="kc-eyebrow"${t("New credential")}</span>
-        <h2 id="kc-add-title"${t("Add a credential")}</h2>
+        <span class="kc-eyebrow">${t("New credential")}</span>
+        <h2 id="kc-add-title">${t("Add a credential")}</h2>
         <p>
           Describe the credential here, then paste the secret itself on a private one-time page. It goes straight to
           your encrypted keychain — it is never shown in chat or stored on this page.
@@ -367,7 +367,7 @@ function confirmationCard(): TemplateResult {
       aria-describedby="kc-confirm-body"
       @keydown=${(event: KeyboardEvent) => trapDialogFocus(event, closeConfirmation)}
     >
-      <span class="kc-eyebrow danger"${t("Check impact")}</span>
+      <span class="kc-eyebrow danger">${t("Check impact")}</span>
       <h2 id="kc-confirm-title">${pending.title}</h2>
       <p id="kc-confirm-body">${pending.body}</p>
       <div class="kc-form-actions">
@@ -430,8 +430,8 @@ function drawConnectors(loading = false): void {
       credentials.map((credential) => [credential.credentialId, { id: credential.credentialId, kind: "connector" }]),
     );
     const grants = keychainGrants.filter((grant) => isActiveGrant(grant, credentialsById.get(grant.credentialId)));
-    let connectionState: TemplateResult | string = html`<span class="kc-state neutral"${t("Not connected")}</span>`;
-    if (needsReconnect) connectionState = html`<span class="kc-state warning"${t("Reconnect needed")}</span>`;
+    let connectionState: TemplateResult | string = html`<span class="kc-state neutral">${t("Not connected")}</span>`;
+    if (needsReconnect) connectionState = html`<span class="kc-state warning">${t("Reconnect needed")}</span>`;
     else if (connected) connectionState = "";
     return html`
       <article class="kc-resource kc-account">
@@ -532,7 +532,7 @@ function drawConnectors(loading = false): void {
         <section class="kc-section" aria-labelledby="kc-accounts-title">
           <div class="kc-section-head">
             <div class="kc-section-title">
-              <h2 id="kc-accounts-title"${t("Linked accounts")}</h2>
+              <h2 id="kc-accounts-title">${t("Linked accounts")}</h2>
               <span>${entries.length}</span>
             </div>
             <p${t("Provider APIs the agent can use as you.")}</p>
@@ -554,7 +554,7 @@ function drawConnectors(loading = false): void {
         <section class="kc-section" aria-labelledby="kc-credentials-title">
           <div class="kc-section-head">
             <div class="kc-section-title">
-              <h2 id="kc-credentials-title"${t("Stored credentials")}</h2>
+              <h2 id="kc-credentials-title">${t("Stored credentials")}</h2>
               <span>${keychainCredentials.length}</span>
             </div>
             <p${t("API keys, tokens, and files you added through the one-time page.")}</p>

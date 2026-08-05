@@ -254,7 +254,7 @@ function gateShell(body: unknown) {
       <div class="signin-panel">
         <div class="signin-brand">
           ${brandMark()}<span>${brandName()}</span>
-          ${authMode === "dev" ? html`<span class="dev-chip"${t("DEV")}</span>` : nothing}
+          ${authMode === "dev" ? html`<span class="dev-chip">${t("DEV")}</span>` : nothing}
         </div>
         ${body}
       </div>
@@ -333,9 +333,9 @@ function retryBoot(): void {
 function unreachableGate() {
   return gateShell(html`
     <h1${t("We couldn't reach the assistant")}</h1>
-    <p class="signin-body"${t("The service didn't respond. This is usually temporary.")}</p>
+    <p class="signin-body">${t("The service didn't respond. This is usually temporary.")}</p>
     <button class="btn primary" type="button" @click=${retryBoot}${t("Try again")}</button>
-    <div class="hint"${t("If this keeps happening, the core service may be down.")}</div>
+    <div class="hint">${t("If this keeps happening, the core service may be down.")}</div>
   `);
 }
 
@@ -366,7 +366,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         No identity provider is configured, so this instance trusts a local cookie. Set
         <b${t("CORE_SIGNING_SECRET")}</b> and run the portal to use real sign-in.
       </p>
-      <label for="dev-principal"${t("Principal")}</label>
+      <label for="dev-principal">${t("Principal")}</label>
       <input
         id="dev-principal"
         name="principal"
@@ -466,7 +466,7 @@ export function mountShell(): void {
           @dblclick=${resetSidebarWidth}
         ></div>
         <section class="main" id="main" tabindex="-1">
-          <div class="empty"${t("Pick a conversation, or start a new chat.")}</div>
+          <div class="empty">${t("Pick a conversation, or start a new chat.")}</div>
         </section>
       </div>
     `,

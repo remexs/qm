@@ -70,8 +70,8 @@ function drawMemory(loading = false): void {
     html`
       <div class="pane-head">
         <div>
-          <h1 class="pane-title"${t("Memory")}</h1>
-          <div class="pane-subtitle"${t("Facts the agent carries into your conversations.")}</div>
+          <h1 class="pane-title">${t("Memory")}</h1>
+          <div class="pane-subtitle">${t("Facts the agent carries into your conversations.")}</div>
         </div>
         <div class="pane-head-actions">
           <button
@@ -183,7 +183,7 @@ function drawMemory(loading = false): void {
                             ${i ? html`<button class="btn" type="button" @click=${() => requestRestoreRevision(row)}${t("Restore")}</button>` : nothing}
                           </div>`,
                       )
-                    : html`<div class="empty-state"${t("Revision history is unavailable for this memory store.")}</div>`
+                    : html`<div class="empty-state">${t("Revision history is unavailable for this memory store.")}</div>`
                 }
               </section>`
             : nothing
@@ -193,7 +193,7 @@ function drawMemory(loading = false): void {
             ? html` <section class="card memory-confirm" role="alertdialog" aria-labelledby="memory-confirm-title">
                 <div class="card-head">
                   <h2 class="card-title" id="memory-confirm-title">${memoryConfirmation.title}</h2>
-                  <span class="badge warn"${t("Check impact")}</span>
+                  <span class="badge warn">${t("Check impact")}</span>
                 </div>
                 <p class="memory-help">${memoryConfirmation.body}</p>
                 <div class="actions">

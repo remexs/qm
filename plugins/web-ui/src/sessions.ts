@@ -290,7 +290,7 @@ export function renderList(): void {
           : nothing
       }
       ${sessionsNotice ? html`<div class="empty" style="padding:16px">${sessionsNotice}</div>` : ""}
-      ${sessionsLoading && visible.length === 0 ? html`<div class="empty" style="padding:16px"${t("Loading conversations...")}</div>` : ""}
+      ${sessionsLoading && visible.length === 0 ? html`<div class="empty" style="padding:16px">${t("Loading conversations...")}</div>` : ""}
       ${
         !sessionsLoading && !sessionsNotice && visible.length === 0
           ? html`<div class="empty" style="padding:16px">
@@ -523,9 +523,9 @@ export function drawChatsPage(): void {
               drawChatsPage();
             },
             options: [
-              html`<option value="all"${t("All surfaces")}</option>`,
-              html`<option value="web"${t("Web")}</option>`,
-              html`<option value="slack"${t("Slack")}</option>`,
+              html`<option value="all">${t("All surfaces")}</option>`,
+              html`<option value="web">${t("Web")}</option>`,
+              html`<option value="slack">${t("Slack")}</option>`,
             ],
           })}</label
         >

@@ -223,19 +223,19 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
   if (ambientPolicyState.scope !== scopeId) return nothing;
   if (ambientPolicyState.loading)
     return html`<section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <h2 class="context-panel-title" id="ambient-policy-title"${t("Agent behavior")}</h2>
-      <div class="context-panel-loading"${t("Loading…")}</div>
+      <h2 class="context-panel-title" id="ambient-policy-title">${t("Agent behavior")}</h2>
+      <div class="context-panel-loading">${t("Loading…")}</div>
     </section>`;
   return html`
     <section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
       <div class="context-panel-heading">
         <div>
-          <h2 class="context-panel-title" id="ambient-policy-title"${t("Agent behavior")}</h2>
-          <p class="context-panel-copy"${t("Choose what this project should notice and act on.")}</p>
+          <h2 class="context-panel-title" id="ambient-policy-title">${t("Agent behavior")}</h2>
+          <p class="context-panel-copy">${t("Choose what this project should notice and act on.")}</p>
         </div>
       </div>
       <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-enabled"${t("Ambient behavior")}</label>
+        <label class="ambient-field-label" for="ambient-enabled">${t("Ambient behavior")}</label>
         ${fieldSelect({
           id: "ambient-enabled",
           className: "ambient-enabled-select",
@@ -248,9 +248,9 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
             markDirty();
           },
           options: [
-            html`<option value="default"${t("Default (on when standing orders are set)")}</option>`,
+            html`<option value="default">${t("Default (on when standing orders are set)")}</option>`,
             html`<option value="on">On</option>`,
-            html`<option value="off"${t("Off")}</option>`,
+            html`<option value="off">${t("Off")}</option>`,
           ],
         })}
         <p class="ambient-policy-hint" id="ambient-enabled-hint">
@@ -259,7 +259,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
         </p>
       </div>
       <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-orders"${t("Standing orders")}</label>
+        <label class="ambient-field-label" for="ambient-orders">${t("Standing orders")}</label>
         <textarea
           id="ambient-orders"
           data-focus-key="ambient-orders"
@@ -279,9 +279,9 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
         </p>
       </div>
       <div class="ambient-group">
-        <h3 class="ambient-field-label"${t("Automated posters")}</h3>
-        <p class="ambient-policy-hint"${t("Control how messages from bots and integrations wake the agent.")}</p>
-        ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact"${t("No bots added. All bot posts are treated as activity.")}</div>`}
+        <h3 class="ambient-field-label">${t("Automated posters")}</h3>
+        <p class="ambient-policy-hint">${t("Control how messages from bots and integrations wake the agent.")}</p>
+        ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact">${t("No bots added. All bot posts are treated as activity.")}</div>`}
         <form
           class="ambient-bot-add"
           @submit=${(e: SubmitEvent) => {

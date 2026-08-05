@@ -286,7 +286,7 @@ export function scopeFilterControl(current: string | null, onSelect: (scopeId: s
         ${icon(ListFilter, 14)}<span class="menu-label">Filter by: ${label}</span>${icon(ChevronDown, 14)}
       </button>
       <div class="menu-popover" role="menu" hidden>
-        <div class="menu-title"${t("Filter by context")}</div>
+        <div class="menu-title">${t("Filter by context")}</div>
         ${option(null, "All contexts", Boxes)}
         ${contextsState.list.map((c) => option(c.scopeId, contextMeta(c).title, contextMeta(c).glyph))}
       </div>
@@ -342,7 +342,7 @@ function gridTpl(): TemplateResult {
   return html`
     <div class="project-grid-content">
       <div class="pane-head">
-        <h1 class="pane-title"${t("Projects")}</h1>
+        <h1 class="pane-title">${t("Projects")}</h1>
         <div class="project-head-actions">
           <button
             class="pane-refresh"
@@ -366,7 +366,7 @@ function gridTpl(): TemplateResult {
       </div>
       <div class="list-toolbar project-toolbar">
         <label class="list-search"
-          ><span class="sr-only"${t("Search projects")}</span
+          ><span class="sr-only">${t("Search projects")}</span
           ><input
             data-focus-key="contexts-search"
             type="search"
@@ -386,7 +386,7 @@ function gridTpl(): TemplateResult {
               contextsWorkspaceFilter = value as typeof contextsWorkspaceFilter;
               drawContexts();
             },
-            options: [html`<option value="active"${t("Active only")}</option>`, html`<option value="all"${t("Everything")}</option>`],
+            options: [html`<option value="active">${t("Active only")}</option>`, html`<option value="all">${t("Everything")}</option>`],
           })}</label
         >
       </div>
@@ -466,13 +466,13 @@ function detailTpl(c: CoreContext): TemplateResult {
               : html`
                   <section class="context-panel context-conversations" aria-labelledby="context-conversations-title">
                     <div class="context-panel-heading">
-                      <h2 class="context-panel-title" id="context-conversations-title"${t("Conversations")}</h2>
+                      <h2 class="context-panel-title" id="context-conversations-title">${t("Conversations")}</h2>
                       ${sessions.length ? html`<span class="context-panel-count">${sessions.length}</span>` : nothing}
                     </div>
                     ${
                       sessions.length
                         ? html`<div class="context-session-list">${sessions.map((s) => contextSessionRow(s))}</div>`
-                        : html`<div class="context-inline-empty"${t("No conversations yet.")}</div>`
+                        : html`<div class="context-inline-empty">${t("No conversations yet.")}</div>`
                     }
                   </section>
                   ${resourceSections(c.scopeId)}
@@ -515,7 +515,7 @@ function projectMembersSection(context: CoreContext): TemplateResult {
   return html`
     <section class="context-panel project-members" aria-labelledby="project-people-title">
       <div class="context-panel-heading">
-        <h2 class="context-panel-title" id="project-people-title"${t("People")}</h2>
+        <h2 class="context-panel-title" id="project-people-title">${t("People")}</h2>
         <span class="context-panel-count">${projectPeople(context).length}</span>
       </div>
       <div class="project-member-list">
@@ -525,7 +525,7 @@ function projectMembersSection(context: CoreContext): TemplateResult {
             <div class="project-member-row">
               <span class="project-member-avatar" aria-hidden="true">${initials(label)}</span>
               <span class="project-member-name">${label}</span>
-              ${principalId === project.ownerId ? html`<span class="badge"${t("Owner")}</span>` : nothing}
+              ${principalId === project.ownerId ? html`<span class="badge">${t("Owner")}</span>` : nothing}
               ${
                 isProjectOwner(context) && principalId !== project.ownerId
                   ? html`<button
@@ -565,7 +565,7 @@ function memberPicker(context: CoreContext): TemplateResult {
   else if (contextsState.memberBusy) memberStatus = t("Working…");
   return html`
     <form class="project-member-picker" @submit=${(event: SubmitEvent) => void searchProjectMembers(event, context)}>
-      <label for="project-member-search"${t("Add people")}</label>
+      <label for="project-member-search">${t("Add people")}</label>
       <div class="project-member-search-row">
         ${icon(Search, 16)}
         <input
@@ -630,7 +630,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
   const r = contextsState.resources;
   if (!r) {
     return contextsState.resourcesLoading
-      ? html`<div class="empty compact"${t("Loading this context's files, crons, apps and skills…")}</div>`
+      ? html`<div class="empty compact">${t("Loading this context's files, crons, apps and skills…")}</div>`
       : html``;
   }
   if (r.files.length === 0 && r.crons.length === 0 && r.deployments.length === 0 && r.skills.length === 0) {
@@ -849,7 +849,7 @@ function createProjectDialog(): TemplateResult | typeof nothing {
       <form @submit=${(event: SubmitEvent) => void createProject(event)}>
         <div class="project-dialog-head">
           <span class="context-glyph large">${icon(FolderPlus, 21)}</span>
-          <div><h2 id="project-dialog-title"${t("New project")}</h2></div>
+          <div><h2 id="project-dialog-title">${t("New project")}</h2></div>
           <button
             class="project-icon-button"
             type="button"

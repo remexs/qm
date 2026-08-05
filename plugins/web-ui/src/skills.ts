@@ -227,7 +227,7 @@ function skillGroup(name: string, skills: SkillItem[]): TemplateResult {
       <h2 class="skill-group-name">
         <code>/${name}</code>${skills.length > 1 ? html`<span>${skills.length} variants</span>` : nothing}
       </h2>
-      ${hasScopeVariants ? html`<span class="skill-precedence"${t("Narrower scope takes precedence where both apply")}</span>` : nothing}
+      ${hasScopeVariants ? html`<span class="skill-precedence">${t("Narrower scope takes precedence where both apply")}</span>` : nothing}
     </div>
     ${skills.map((skill) => skillVariant(skill, hasScopeVariants))}
   </section>`;
@@ -265,7 +265,7 @@ function editorPane() {
           <h1 class="pane-title">Edit /${e.name}</h1>
           <p>Available to ${e.scopeId?.startsWith("personal:") ? "only you" : (e.scopeId ?? "this context")}</p>
         </div>
-        <span class="badge"${t("Editing")}</span>
+        <span class="badge">${t("Editing")}</span>
       </div>
       <label class="skill-field">
         <span${t("Description")}</span>
@@ -359,10 +359,10 @@ function creatorPane() {
       ${listBackLink("Back to skills", closeFocusedFlow)}
       <div class="skill-form-heading">
         <div>
-          <h1 class="pane-title"${t("New skill")}</h1>
+          <h1 class="pane-title">${t("New skill")}</h1>
           <p${t("Create a reusable procedure for yourself or a shared context.")}</p>
         </div>
-        <span class="badge"${t("New")}</span>
+        <span class="badge">${t("New")}</span>
       </div>
       <label class="skill-field">
         <span${t("Name")}</span>
@@ -393,7 +393,7 @@ function creatorPane() {
           },
           options: createScopes.map((scope) => html`<option value=${scope.scopeId}>${scope.name}</option>`),
         })}
-        <small class="card-meta"${t("Everyone in a shared context can invoke and edit this skill.")}</small>
+        <small class="card-meta">${t("Everyone in a shared context can invoke and edit this skill.")}</small>
       </label>
       <label class="skill-field">
         <span${t("Description")}</span>
@@ -430,7 +430,7 @@ function creatorPane() {
         reviewed
           ? html`<div class="skill-impact" role="alert">
               <strong>Publish /${c.name.trim()} to ${c.scopeId}?</strong>
-              <div class="card-meta"${t("Everyone in this context can invoke and edit these instructions.")}</div>
+              <div class="card-meta">${t("Everyone in this context can invoke and edit these instructions.")}</div>
             </div>`
           : nothing
       }
@@ -546,12 +546,12 @@ function drawSkills(loading = false): void {
                   drawSkills();
                 },
                 options: [
-                  html`<option value="all"${t("All scopes")}</option>`,
-                  html`<option value="personal"${t("Personal")}</option>`,
-                  html`<option value="channel"${t("Channel")}</option>`,
-                  html`<option value="group"${t("Project / group")}</option>`,
-                  html`<option value="team"${t("Team")}</option>`,
-                  html`<option value="org"${t("Organization")}</option>`,
+                  html`<option value="all">${t("All scopes")}</option>`,
+                  html`<option value="personal">${t("Personal")}</option>`,
+                  html`<option value="channel">${t("Channel")}</option>`,
+                  html`<option value="group">${t("Project / group")}</option>`,
+                  html`<option value="team">${t("Team")}</option>`,
+                  html`<option value="org">${t("Organization")}</option>`,
                 ],
               })}</label
             >
@@ -565,10 +565,10 @@ function drawSkills(loading = false): void {
                   drawSkills();
                 },
                 options: [
-                  html`<option value="all"${t("All sources")}</option>`,
-                  html`<option value="native"${t("Created here")}</option>`,
-                  html`<option value="pack"${t("Skill packs")}</option>`,
-                  html`<option value="overrides"${t("Overrides")}</option>`,
+                  html`<option value="all">${t("All sources")}</option>`,
+                  html`<option value="native">${t("Created here")}</option>`,
+                  html`<option value="pack">${t("Skill packs")}</option>`,
+                  html`<option value="overrides">${t("Overrides")}</option>`,
                 ],
               })}</label
             >

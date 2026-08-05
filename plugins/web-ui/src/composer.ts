@@ -348,7 +348,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
     else if (agent.state.isStreaming) placeholder = t("Steer the running task…");
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
-      composerNotice = html`<div class="composer-note"${t("Preparing files...")}</div>`;
+      composerNotice = html`<div class="composer-note">${t("Preparing files...")}</div>`;
     } else if (!approvalPauses.length && runtimePending) {
       composerNotice = composerState.error
         ? html`<div class="composer-error">
@@ -357,7 +357,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
               Retry
             </button>
           </div>`
-        : html`<div class="composer-note"${t("Loading runtime settings…")}</div>`;
+        : html`<div class="composer-note">${t("Loading runtime settings…")}</div>`;
     } else if (composerState.error) {
       composerNotice = html`<div class="composer-error">${composerState.error}</div>`;
     }
@@ -501,7 +501,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                             @click=${() => toggleFastMode(agent)}
                           >
                             ${icon(Zap, 15)}
-                            <span class="fast-label"${t("Fast")}</span>
+                            <span class="fast-label">${t("Fast")}</span>
                           </button>`
                         : nothing
                     }
@@ -587,7 +587,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
       >
         <div class="project-dialog paste-dialog" role="dialog" aria-modal="true" aria-labelledby="paste-dialog-title">
           <div class="project-dialog-head">
-            <div><h2 id="paste-dialog-title"${t("Pasted text")}</h2></div>
+            <div><h2 id="paste-dialog-title">${t("Pasted text")}</h2></div>
             <button class="chip-x" type="button" aria-label={t("Close")} title={t("Close")} @click=${() => closePasteView(agent)}>
               ${icon(X, 16)}
             </button>
@@ -758,7 +758,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                   role="menu"
                   @click=${(e: Event) => e.stopPropagation()}
                 >
-                  <div class="menu-title"${t("Model")}</div>
+                  <div class="menu-title">${t("Model")}</div>
                   ${getModelOptionsForHarness(selected.harnessId, scopeKey()).map(
                     (option) => html`
                       <button
@@ -775,7 +775,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                       </button>
                     `,
                   )}
-                  <div class="menu-title"${t("Harness")}</div>
+                  <div class="menu-title">${t("Harness")}</div>
                   <div class="settings-seg" role="group" aria-label={t("Harness")}>
                     ${getHarnessOptions(scopeKey()).map(
                       (option) => html`
@@ -793,7 +793,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                   ${
                     harnessSupportsEffort(selected.harnessId)
                       ? html`
-                          <div class="menu-title"${t("Effort")}</div>
+                          <div class="menu-title">${t("Effort")}</div>
                           <div class="settings-seg" role="group" aria-label={t("Effort")}>
                             ${EFFORT_LEVELS.map(
                               (option) => html`
@@ -977,14 +977,14 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
     if (!slash.open) return nothing;
     if (slash.loading && slash.matches.length === 0) {
       return html`<div class="slash-popover">
-        <div class="menu-title"${t("Skills")}</div>
-        <div class="slash-empty"${t("Loading skills…")}</div>
+        <div class="menu-title">${t("Skills")}</div>
+        <div class="slash-empty">${t("Loading skills…")}</div>
       </div>`;
     }
     const active = clampedActive(slash.matches.length);
     return html`
       <div class="slash-popover" role="listbox" aria-label={t("Skills")}>
-        <div class="menu-title"${t("Skills")}</div>
+        <div class="menu-title">${t("Skills")}</div>
         ${slash.matches.map((m, i) => slashRow(m, i === active, agent))}
       </div>
     `;

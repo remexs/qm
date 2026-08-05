@@ -827,7 +827,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
     }
     return html`
       <section class="pane-card" aria-live="polite">
-        ${now ? html`<div class="pane-card-now"><span class="pane-card-now-label"${t("Now")}</span><span class="pane-card-now-text">${now}</span></div>` : nothing}
+        ${now ? html`<div class="pane-card-now"><span class="pane-card-now-label">${t("Now")}</span><span class="pane-card-now-text">${now}</span></div>` : nothing}
         ${snippet ? html`<div class="pane-card-last">${snippet}</div>` : nothing}
       </section>
     `;
@@ -1494,8 +1494,8 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
     const empty = d && d.jobs.length === 0 && d.watches.length === 0;
     return html`<div class="bg-panel" role="region" aria-label={t("Background activity")}>
       ${bgPanel.error ? html`<div class="bg-panel-note">${bgPanel.error}</div>` : nothing}
-      ${!d && bgPanel.loading ? html`<div class="bg-panel-note"${t("Loading…")}</div>` : nothing}
-      ${empty && !bgPanel.error ? html`<div class="bg-panel-note"${t("Nothing running here anymore.")}</div>` : nothing}
+      ${!d && bgPanel.loading ? html`<div class="bg-panel-note">${t("Loading…")}</div>` : nothing}
+      ${empty && !bgPanel.error ? html`<div class="bg-panel-note">${t("Nothing running here anymore.")}</div>` : nothing}
       ${d ? d.jobs.map((j) => backgroundJobRow(j)) : nothing}
       ${d ? d.watches.map((w) => backgroundWatchRow(w)) : nothing}
     </div>`;
@@ -1699,11 +1699,11 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
     const truncated = a.command.includes("\n") || a.command.length > 80;
     return html`
       <div class="approval-head">
-        <span class="approval-title"${t("Approval needed")}</span>
+        <span class="approval-title">${t("Approval needed")}</span>
         ${a.reason ? html`<span class="approval-reason-badge">${a.reason}</span>` : nothing}
       </div>
       ${a.summary ? html`<div class="approval-summary-line">${a.summary}</div>` : nothing}
-      ${a.purpose ? html`<div class="approval-why"><span class="approval-why-label"${t("Why")}</span>${a.purpose}</div>` : nothing}
+      ${a.purpose ? html`<div class="approval-why"><span class="approval-why-label">${t("Why")}</span>${a.purpose}</div>` : nothing}
       ${
         expanded
           ? html`<code class="approval-cmd approval-cmd-full">${a.command}</code>`
@@ -1712,7 +1712,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
       ${
         a.matched
           ? html`<div class="approval-match">
-              <span class="approval-match-label"${t("Triggered by")}</span
+              <span class="approval-match-label">${t("Triggered by")}</span
               ><code class="approval-match-snippet">${a.matched}</code>
             </div>`
           : nothing

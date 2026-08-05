@@ -98,8 +98,8 @@ function drawFiles(loading = false): void {
     html`
       <div class="list-page-head">
         <div>
-          <h1 class="pane-title"${t("Files")}</h1>
-          <div class="pane-subtitle"${t("Files created, uploaded, or shared with you")}</div>
+          <h1 class="pane-title">${t("Files")}</h1>
+          <div class="pane-subtitle">${t("Files created, uploaded, or shared with you")}</div>
         </div>
         <div class="list-page-actions">
           ${scopeFilterControl(filesScope, (s) => {
@@ -127,7 +127,7 @@ function drawFiles(loading = false): void {
       </button>
       <div class="list-toolbar">
         <label class="list-search"
-          ><span class="sr-only"${t("Search files")}</span
+          ><span class="sr-only">${t("Search files")}</span
           ><input
             type="search"
             aria-label={t("Search files")}
@@ -199,7 +199,7 @@ function fileRow(f: FileRow) {
     <span class="list-row-meta"
       >${scopeChip(fileScope(f))}<span class="badge">${t(f.kind)}</span><span>${formatBytes(f.sizeBytes)}</span
       ><span>${relTime(f.createdAt)}</span
-      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer"${t("Open")}</a>` : html`<span${t("Unavailable")}</span>`}</span
+      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer">${t("Open")}</a>` : html`<span${t("Unavailable")}</span>`}</span
     >
   </article>`;
 }

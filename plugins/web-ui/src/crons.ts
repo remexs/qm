@@ -555,12 +555,12 @@ function cronRunHistory(c: CronView): TemplateResult {
   if (!runs)
     return html`<div class="field">
       ${heading}
-      <div class="hint"${t("Loading…")}</div>
+      <div class="hint">${t("Loading…")}</div>
     </div>`;
   if (!runs.length)
     return html`<div class="field">
       ${heading}
-      <div class="hint"${t("No runs yet.")}</div>
+      <div class="hint">${t("No runs yet.")}</div>
     </div>`;
   return html` <div class="field">
     ${heading}
@@ -699,7 +699,7 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
       @submit=${(event: SubmitEvent) => void saveCronEdit(event, c)}
     >
       <div class="project-dialog-head">
-        <div><h2 id="cron-edit-title"${t("Edit cron")}</h2></div>
+        <div><h2 id="cron-edit-title">${t("Edit cron")}</h2></div>
       </div>
       <label>Title<input name="title" maxlength="80" value=${c.title ?? cronTitle(c)} required /></label>
       ${
@@ -719,7 +719,7 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
       <div class="project-dialog-actions">
         <button class="btn" type="button" @click=${() => editCronWithAgent(c)}${t("Edit behavior with agent")}</button>
         <button class="btn" type="button" @click=${() => closeCronDialog(c)}${t("Cancel")}</button>
-        <button class="btn primary" type="submit"${t("Save")}</button>
+        <button class="btn primary" type="submit">${t("Save")}</button>
       </div>
     </form>
   </div>`;
@@ -810,7 +810,7 @@ function cronForm() {
         ></textarea>
       </label>
       <div class="form-error"></div>
-      <div class="actions"><button class="btn primary" type="submit"${t("Ask the agent to set it up")}</button></div>
+      <div class="actions"><button class="btn primary" type="submit">${t("Ask the agent to set it up")}</button></div>
     </form>
   `;
 }

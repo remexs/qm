@@ -315,9 +315,9 @@ function drawDeploysPage(): void {
               drawDeploysPage();
             },
             options: [
-              html`<option value="newest"${t("Newest")}</option>`,
-              html`<option value="name"${t("Name")}</option>`,
-              html`<option value="status"${t("Status")}</option>`,
+              html`<option value="newest">${t("Newest")}</option>`,
+              html`<option value="name">${t("Name")}</option>`,
+              html`<option value="status">${t("Status")}</option>`,
             ],
           })}</label
         >`,
@@ -384,7 +384,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
             ${d.webUrl ? html`<button class="btn" type="button" @click=${(event: Event) => void copyText(new URL(withBase(d.webUrl!), window.location.href).href, event.currentTarget as HTMLButtonElement)}>${icon(Copy, 14)}<span${t("Copy URL")}</span></button>` : nothing}
           </div>
         </div>
-        ${loading ? html`<div class="hint"${t("Loading authoritative app details…")}</div>` : nothing}
+        ${loading ? html`<div class="hint">${t("Loading authoritative app details…")}</div>` : nothing}
         ${deployNotices.detail?.id === d.id ? html`<div class="status">${deployNotices.detail.text}</div>` : nothing}
 
         <section class="deploy-detail-section">
@@ -492,7 +492,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
                       <div class="deploy-version-row">
                         <div>
                           <strong>v${version.version}</strong
-                          >${version.version === d.appliedVersion ? html`<span class="badge ok"${t("Live")}</span>` : nothing}${version.version === d.currentVersion && version.version !== d.appliedVersion ? html`<span class="badge"${t("Latest")}</span>` : nothing}
+                          >${version.version === d.appliedVersion ? html`<span class="badge ok">${t("Live")}</span>` : nothing}${version.version === d.currentVersion && version.version !== d.appliedVersion ? html`<span class="badge">${t("Latest")}</span>` : nothing}
                         </div>
                         <div>
                           <span>${new Date(version.createdAt).toLocaleString()}</span
@@ -502,7 +502,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
                     `,
                   )}
                 </div>`
-              : html`<div class="empty compact"${t("No version history available.")}</div>`
+              : html`<div class="empty compact">${t("No version history available.")}</div>`
           }
         </section>
       </div>
