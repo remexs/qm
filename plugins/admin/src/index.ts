@@ -31,17 +31,6 @@ const BASE_HTML = readFileSync(
   "utf8",
 ).replaceAll("__ADMIN_BASE__", () => ADMIN_BASE_PATH);
 const ADMIN_SCRIPT = BASE_HTML.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
-const ADMIN_CSP = [
-  "default-src 'self'",
-  `script-src 'sha256-${createHash("sha256").update(ADMIN_SCRIPT).digest("base64")}'`,
-  "style-src 'unsafe-inline'",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "object-src 'none'",
-].join("; ");
 
 async function fetchBrand(): Promise<OrgBranding> {
   const corePath = withSourceAuthNonce("/v1/surface-config", CORE_SIGNING_SECRET);
@@ -62,17 +51,30 @@ async function refreshBrandNow(): Promise<void> {
   await brandCache.refreshNow();
   shellCache = null;
 }
-let shellCache: { key: string; html: string; gzip: Buffer; etag: string } | null = null;
-function brandedShell(branding: OrgBranding): { html: string; gzip: Buffer; etag: string } {
+let shellCache: { key: string; html: string; gzip: Buffer; etag: string; csp: string } | null = null;
+function brandedShell(branding: OrgBranding): { html: string; gzip: Buffer; etag: string; csp: string } {
   const locale = (process.env.QM_LOCALE ?? process.env.ADMIN_LOCALE ?? "en").toLowerCase();
   const key = JSON.stringify([branding.accent, branding.mark, branding.selfLabel, locale]);
   if (shellCache?.key === key) return shellCache;
   const html = localizeHtml(injectBranding(BASE_HTML, branding), locale.startsWith("zh") ? zhCN : {});
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
+  const csp = [
+    "default-src 'self'",
+    `script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+    "style-src 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "object-src 'none'",
+  ].join("; ");
   shellCache = {
     key,
     html,
     gzip: gzipSync(html),
     etag: `"${createHash("sha256").update(html).digest("hex").slice(0, 16)}"`,
+    csp,
   };
   return shellCache;
 }
@@ -312,13 +314,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   res.setHeader("referrer-policy", "no-referrer");
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("x-frame-options", "DENY");
-  res.setHeader("content-security-policy", ADMIN_CSP);
   const url = new URL(req.url ?? "/", "http://localhost");
   const { pathname } = url;
   const method = req.method ?? "GET";
 
   const serveShell = async (): Promise<void> => {
     const shell = brandedShell(await brandCache.forRender());
+    res.setHeader("content-security-policy", shell.csp);
     if (req.headers["if-none-match"] === shell.etag) {
       res.writeHead(304, { etag: shell.etag, "cache-control": "no-cache" });
       return void res.end();

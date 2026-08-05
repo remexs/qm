@@ -60,7 +60,7 @@ async function brandIndexHtml(html: string): Promise<string> {
   const label = branding.selfLabel?.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const locale = (process.env.QM_LOCALE ?? process.env.WEB_UI_LOCALE ?? "en").replace(/</g, "").replace(/>/g, "");
   const withLocale = branded.includes("</head>")
-    ? branded.replace("</head>", () => `<script>window.QM_LOCALE=${JSON.stringify(locale)}</script></head>`)
+    ? branded.replace("</head>", () => `<meta name="qm-locale" content="${locale}"></head>`)
     : branded;
   return label
     ? withLocale.replace(/<title>[^<]*<\/title>/, () => `<title>${label} · Web</title>`)

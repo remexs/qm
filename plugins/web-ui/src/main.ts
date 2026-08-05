@@ -3,7 +3,7 @@ import "./shell.css";
 import { setLocale, pickLocale } from "../../chassis/src/i18n.ts";
 import "../../chassis/src/i18n/zh-CN.ts";
 
-const qmLocale = (window as { QM_LOCALE?: string }).QM_LOCALE;
+const qmLocale = document.querySelector<HTMLMetaElement>('meta[name="qm-locale"]')?.content;
 setLocale(pickLocale([new URLSearchParams(location.search).get("locale"), qmLocale]));
 import { bootSafely } from "./shell";
 import { closeFormMenus } from "./ui";
