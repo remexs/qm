@@ -381,7 +381,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         ?disabled=${gate.pending === true}
       />
       <button class="btn primary" type="submit" ?disabled=${gate.pending === true}>
-        ${gate.pending ? t("Signing in…") : "Continue"}
+        ${gate.pending ? t("Signing in…") : t("Continue")}
       </button>
       ${gate.error ? html`<div class="hint error" role="alert">${gate.error}</div>` : nothing}
     </form>
@@ -512,25 +512,25 @@ export function renderSidebarTop(): void {
     html`
       <button
         class="new-chat"
-        title=${splitState.active ? t("New session") : "New chat"}
+        title=${splitState.active ? t("New session") : t("New chat")}
         @click=${() => {
           closeSidebarOnNarrowView();
           if (!addBlankPane()) mainConversation().newChat();
         }}
       >
-        ${icon(ICON.newChat, 17)}<span>${splitState.active ? t("New session") : "New chat"}</span>
+        ${icon(ICON.newChat, 17)}<span>${splitState.active ? t("New session") : t("New chat")}</span>
       </button>
       <nav class="nav" @click=${onNavClick}>
         ${navGroup(
           "nav-workspace",
-          "Browse",
+          t("Browse"),
           navWorkspaceOpen,
           toggleNavWorkspace,
           html`
             ${navRow("contexts", ICON.contexts, t("Projects"))} ${navRow("chats", ICON.chats, t("Chats"))}
             ${navRow("files", ICON.files, t("Files"))} ${navRow("crons", ICON.crons, t("Crons"))}
             ${navRow("keychain", ICON.keychain, t("Keychain"))} ${navRow("deploys", ICON.deploys, t("Apps"))}
-            ${navRow("memory", ICON.memory, "Memory")} ${navRow("skills", ICON.skills, "Skills")}
+            ${navRow("memory", ICON.memory, t("Memory"))} ${navRow("skills", ICON.skills, t("Skills"))}
           `,
         )}
       </nav>
@@ -544,7 +544,7 @@ export function renderSidebarTop(): void {
                   type="button"
                   role="switch"
                   aria-checked=${sessionsState.webOnly ? "true" : "false"}
-                  title=${sessionsState.webOnly ? t("Showing web chats only") : "Hide non-web conversations"}
+                  title=${sessionsState.webOnly ? t("Showing web chats only") : t("Hide non-web conversations")}
                   @click=${toggleWebOnly}
                 >
                   <span>${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
@@ -860,7 +860,7 @@ export async function boot(): Promise<void> {
       openAppEditChat(slug);
       return;
     }
-    showMainEmpty("This edit link is missing a valid app name.");
+    showMainEmpty(t("This edit link is missing a valid app name."));
     return;
   }
 
@@ -886,7 +886,7 @@ export async function boot(): Promise<void> {
       canvasToast("That conversation wasn't found, or you don't have access to it.");
       syncUrlFromState();
     } else {
-      showMainEmpty("That conversation wasn't found, or you don't have access to it.");
+      showMainEmpty(t("That conversation wasn't found, or you don't have access to it."));
       renderList();
     }
   } else if (connectedProvider && sessionsState.list.length) {

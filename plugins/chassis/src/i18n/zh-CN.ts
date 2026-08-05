@@ -738,5 +738,10 @@ export const zhCN: Record<string, string> = {
   "Save changes": "保存更改",
   "The agent hasn’t noted any facts yet.": "Agent 还没有记录任何事实。",
   "Edit notebook": "编辑笔记",
+  "That conversation wasn't found, or you don't have access to it.": "未找到该会话，或你无权访问它。",
+  "This edit link is missing a valid app name.": "此编辑链接缺少有效的应用名称。",
+  "Hide non-web conversations": "隐藏非网页会话",
+  "Continue": "继续",
+  "Browse": "浏览",
 };
 registerLocale("zh-CN", zhCN);
