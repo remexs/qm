@@ -270,7 +270,7 @@ function addCredentialCard(): TemplateResult {
       secureDropUrl
         ? html`
             <div class="kc-success" role="status">
-              <strong${t("Your one-time page is ready")}</strong><span${t("Open it in a new tab and paste the secret there.")}</span>
+              <strong>${t("Your one-time page is ready")}</strong><span>${t("Open it in a new tab and paste the secret there.")}</span>
             </div>
             <div class="kc-form-actions">
               <a class="btn primary" href=${secureDropUrl} target="_blank" rel="noopener noreferrer"
@@ -291,7 +291,7 @@ function addCredentialCard(): TemplateResult {
         : html`
             <div class="kc-form-grid">
               <label class="skill-field"
-                ><span${t("Service")}</span
+                ><span>${t("Service")}</span
                 ><input
                   class="skill-desc-input"
                   placeholder={t("Stripe")}
@@ -316,7 +316,7 @@ function addCredentialCard(): TemplateResult {
                   }}
               /></label>
               <label class="skill-field kc-purpose-field"
-                ><span${t("Purpose")}</span
+                ><span>${t("Purpose")}</span
                 ><input
                   class="skill-desc-input"
                   placeholder={t("What may the agent use this credential for?")}
@@ -371,7 +371,7 @@ function confirmationCard(): TemplateResult {
       <h2 id="kc-confirm-title">${pending.title}</h2>
       <p id="kc-confirm-body">${pending.body}</p>
       <div class="kc-form-actions">
-        <button class="btn" type="button" data-dialog-cancel @click=${closeConfirmation}${t("Cancel")}</button
+        <button class="btn" type="button" data-dialog-cancel @click=${closeConfirmation}>${t("Cancel")}</button
         ><button class="btn danger" type="button" @click=${() => void pending.run()}>${pending.action}</button>
       </div>
     </article>
@@ -474,7 +474,7 @@ function drawConnectors(loading = false): void {
         }
         <div class="kc-resource-actions">
           ${available ? html`<button class="btn" type="button" @click=${() => void startConnector(id)}>${connected || needsReconnect ? t("Reconnect") : "Connect account"}</button>` : ""}
-          ${connected || needsReconnect ? html`<button class="kc-text-action danger" type="button" data-confirm-key=${`disconnect:${id}`} ?disabled=${keychainOperations.mutationInFlight} @click=${() => void revokeConnector(id)}${t("Disconnect")}</button>` : ""}
+          ${connected || needsReconnect ? html`<button class="kc-text-action danger" type="button" data-confirm-key=${`disconnect:${id}`} ?disabled=${keychainOperations.mutationInFlight} @click=${() => void revokeConnector(id)}>${t("Disconnect")}</button>` : ""}
         </div>
       </article>
     `;
@@ -487,10 +487,10 @@ function drawConnectors(loading = false): void {
       <div class="kc-page-content" ?inert=${Boolean(confirmation)}>
         <header class="kc-hero">
           <div class="kc-hero-copy">
-            <h1${t("Keychain")}</h1>
-            <p${t("Accounts and credentials your agent may use on your behalf.")}</p>
+            <h1>${t("Keychain")}</h1>
+            <p>${t("Accounts and credentials your agent may use on your behalf.")}</p>
             <div class="kc-trust-note">
-              ${icon(ShieldCheck, 14)}<span${t("Secrets stay encrypted and every use or shared grant is audited.")}</span>
+              ${icon(ShieldCheck, 14)}<span>${t("Secrets stay encrypted and every use or shared grant is audited.")}</span>
             </div>
           </div>
           <div class="kc-hero-actions">
@@ -520,11 +520,11 @@ function drawConnectors(loading = false): void {
           </div>
         </header>
         <div class="kc-summary" aria-label={t("Keychain summary")}>
-          <div><span>${loading ? "—" : summary.connected}</span><small${t("Connected accounts")}</small></div>
-          <div><span>${loading ? "—" : keychainCredentials.length}</span><small${t("Stored credentials")}</small></div>
-          <div><span>${loading ? "—" : summary.activeGrants}</span><small${t("Active grants")}</small></div>
+          <div><span>${loading ? "—" : summary.connected}</span><small>${t("Connected accounts")}</small></div>
+          <div><span>${loading ? "—" : keychainCredentials.length}</span><small>${t("Stored credentials")}</small></div>
+          <div><span>${loading ? "—" : summary.activeGrants}</span><small>${t("Active grants")}</small></div>
           <div class=${summary.attention ? "needs-attention" : ""}>
-            <span>${loading ? "—" : summary.attention}</span><small${t("Need attention")}</small>
+            <span>${loading ? "—" : summary.attention}</span><small>${t("Need attention")}</small>
           </div>
         </div>
         ${connectorNotice || loading ? html`<div class="kc-notice" role="status">${loading ? t("Loading your keychain…") : connectorNotice}</div>` : ""}
@@ -535,7 +535,7 @@ function drawConnectors(loading = false): void {
               <h2 id="kc-accounts-title">${t("Linked accounts")}</h2>
               <span>${entries.length}</span>
             </div>
-            <p${t("Provider APIs the agent can use as you.")}</p>
+            <p>${t("Provider APIs the agent can use as you.")}</p>
           </div>
           <div class="kc-resource-list">
             ${
@@ -544,8 +544,8 @@ function drawConnectors(loading = false): void {
                 : html`<div class="kc-empty">
                     ${icon(Link, 20)}
                     <div>
-                      <strong${t("No accounts available")}</strong
-                      ><span${t("Your workspace has not configured any account providers yet.")}</span>
+                      <strong>${t("No accounts available")}</strong
+                      ><span>${t("Your workspace has not configured any account providers yet.")}</span>
                     </div>
                   </div>`
             }
@@ -557,7 +557,7 @@ function drawConnectors(loading = false): void {
               <h2 id="kc-credentials-title">${t("Stored credentials")}</h2>
               <span>${keychainCredentials.length}</span>
             </div>
-            <p${t("API keys, tokens, and files you added through the one-time page.")}</p>
+            <p>${t("API keys, tokens, and files you added through the one-time page.")}</p>
           </div>
           <div class="kc-resource-list">
             ${
@@ -566,7 +566,7 @@ function drawConnectors(loading = false): void {
                 : html`<div class="kc-empty">
                     ${icon(KeyRound, 20)}
                     <div>
-                      <strong${t("No stored credentials")}</strong><span${t("Add one without pasting a secret into chat.")}</span>
+                      <strong>${t("No stored credentials")}</strong><span>${t("Add one without pasting a secret into chat.")}</span>
                     </div>
                     <button
                       class="btn"

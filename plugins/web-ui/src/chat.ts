@@ -872,7 +872,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
           ${
             ctx.composer.state.dragging
               ? html`<div class="drop-overlay">
-                  <div class="drop-overlay-card">${icon(Files, 30)}<span${t("Drop files or folders to attach")}</span></div>
+                  <div class="drop-overlay-card">${icon(Files, 30)}<span>${t("Drop files or folders to attach")}</span></div>
                 </div>`
               : nothing
           }
@@ -1066,7 +1066,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
             ${showWork ? workBlock(work, isStreaming) : nothing} ${assistantContent(msg, isStreaming, showWork)}
             ${assistantFileList(deliveredFiles)}
             ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
-            ${msg.stopReason === "aborted" ? html`<div class="stopped-note">${icon(Ban, 13)}<span${t("Stopped")}</span></div>` : nothing}
+            ${msg.stopReason === "aborted" ? html`<div class="stopped-note">${icon(Ban, 13)}<span>${t("Stopped")}</span></div>` : nothing}
             ${isStreaming ? nothing : messageMeta(msg, index)}
           </div>
         </article>
@@ -1186,14 +1186,14 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
       return html`<div class="connector-widget connected" role="status">
         <span class="connector-widget-icon">${icon(Check, 18)}</span>
         <span class="connector-widget-text"
-          ><strong>Connected ${name}</strong><small${t("Authorized — its tools work here now")}</small></span
+          ><strong>Connected ${name}</strong><small>${t("Authorized — its tools work here now")}</small></span
         >
       </div>`;
     }
     return html`<a class="connector-widget" href=${withReturnTo(link.url)} target="_blank" rel="noreferrer">
       <span class="connector-widget-icon">${icon(Plug, 18)}</span>
       <span class="connector-widget-text"
-        ><strong>Connect ${name}</strong><small${t("Authorize access in a new tab")}</small></span
+        ><strong>Connect ${name}</strong><small>${t("Authorize access in a new tab")}</small></span
       >
       ${icon(ChevronRight, 16)}
     </a>`;
@@ -1720,7 +1720,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
       ${
         !expanded && truncated
           ? html`<details class="approval-full">
-              <summary${t("Show full command")}</summary>
+              <summary>${t("Show full command")}</summary>
               <code class="approval-cmd">${a.command}</code>
             </details>`
           : nothing

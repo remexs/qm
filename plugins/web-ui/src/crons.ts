@@ -439,20 +439,20 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
   cronActionNotice = "";
   const next = cronNextFire(c);
   let stateActions = html`
-    <button class="btn" @click=${() => void setCronEnabled(c.id, true)}>${icon(Play, 15)}<span${t("Enable")}</span></button>
-    <button class="btn" @click=${() => void archiveCron(c.id, true)}>${icon(Archive, 15)}<span${t("Archive")}</span></button>
+    <button class="btn" @click=${() => void setCronEnabled(c.id, true)}>${icon(Play, 15)}<span>${t("Enable")}</span></button>
+    <button class="btn" @click=${() => void archiveCron(c.id, true)}>${icon(Archive, 15)}<span>${t("Archive")}</span></button>
   `;
   if (c.archived) {
     stateActions = html`<button class="btn" @click=${() => void archiveCron(c.id, false)}>
-      ${icon(RotateCcw, 15)}<span${t("Unarchive")}</span>
+      ${icon(RotateCcw, 15)}<span>${t("Unarchive")}</span>
     </button>`;
   } else if (c.enabled) {
     stateActions = html`
-      <button class="btn" @click=${() => void runCronNow(c.id)}>${icon(Play, 15)}<span${t("Run now")}</span></button>
+      <button class="btn" @click=${() => void runCronNow(c.id)}>${icon(Play, 15)}<span>${t("Run now")}</span></button>
       <button class="btn" @click=${() => void setCronEnabled(c.id, false)}>
-        ${icon(Pause, 15)}<span${t("Disable")}</span>
+        ${icon(Pause, 15)}<span>${t("Disable")}</span>
       </button>
-      <button class="btn" @click=${() => void archiveCron(c.id, true)}>${icon(Archive, 15)}<span${t("Archive")}</span></button>
+      <button class="btn" @click=${() => void archiveCron(c.id, true)}>${icon(Archive, 15)}<span>${t("Archive")}</span></button>
     `;
   }
   const host = document.createElement("div");
@@ -463,17 +463,17 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
         ${listBackLink("Crons", drawCronsPage)}
         <div class="resource-heading">
           <h2>${cronTitle(c)}</h2>
-          <button class="btn" @click=${showNewCron}>${icon(Plus, 15)}<span${t("New cron")}</span></button>
+          <button class="btn" @click=${showNewCron}>${icon(Plus, 15)}<span>${t("New cron")}</span></button>
         </div>
         ${notice ? html`<div class="hint">${notice}</div>` : ""}
         <div class="field">
-          <label${t("Context")}</label>
+          <label>${t("Context")}</label>
           <div class="value">${scopeChip(c.ownerScopeId, c.scopeName ?? null)}</div>
         </div>
         ${
           c.title
             ? html`<div class="field">
-                <label${t("Title")}</label>
+                <label>${t("Title")}</label>
                 <div class="value">${c.title}</div>
               </div>`
             : nothing
@@ -483,14 +483,14 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
           <div class="value pre">${cronText(c)}</div>
         </div>
         <div class="field">
-          <label${t("Schedule")}</label>
+          <label>${t("Schedule")}</label>
           <div class="value">${cronScheduleDetail(c)}</div>
         </div>
         ${
           mine
             ? ""
             : html`<div class="field">
-                <label${t("Owner")}</label>
+                <label>${t("Owner")}</label>
                 <div class="value">${c.owner}</div>
               </div>`
         }
@@ -498,28 +498,28 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
           mine
             ? ""
             : html`<div class="field">
-                <label${t("Scope")}</label>
+                <label>${t("Scope")}</label>
                 <div class="value">${cronScopeLabel(c)}</div>
               </div>`
         }
         <div class="field">
-          <label${t("Status")}</label>
+          <label>${t("Status")}</label>
           <div class="value">${cronStatusText(c)}</div>
         </div>
         ${
           c.destination
             ? html`<div class="field">
-                <label${t("Destination")}</label>
+                <label>${t("Destination")}</label>
                 <div class="value">${c.destination.type} → ${c.destination.target}</div>
               </div>`
             : ""
         }
         <div class="field">
-          <label${t("Next run")}</label>
+          <label>${t("Next run")}</label>
           <div class="value">${next != null ? new Date(next).toLocaleString() : "—"}</div>
         </div>
         <div class="field">
-          <label${t("Last fired")}</label>
+          <label>${t("Last fired")}</label>
           <div class="value">${c.lastFiredAt ? new Date(c.lastFiredAt).toLocaleString() : "Never"}</div>
         </div>
         ${manageable ? cronRunHistory(c) : nothing}
@@ -528,11 +528,11 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
             ? html`
                 <div class="actions">
                   <button class="btn" @click=${() => showCronDialog("rename", c)}>
-                    ${icon(Pencil, 15)}<span${t("Edit")}</span>
+                    ${icon(Pencil, 15)}<span>${t("Edit")}</span>
                   </button>
                   ${stateActions}
                   <button class="btn danger" @click=${() => showCronDialog("delete", c)}>
-                    ${icon(Trash2, 15)}<span${t("Delete")}</span>
+                    ${icon(Trash2, 15)}<span>${t("Delete")}</span>
                   </button>
                 </div>
               `
@@ -550,7 +550,7 @@ function openCron(c: CronView, opts: { push?: boolean } = {}): void {
 function cronRunHistory(c: CronView): TemplateResult {
   const runs = cronRuns.get(c.id);
   const heading = html`<div class="cron-run-heading">
-    <label${t("Recent runs")}</label><button class="btn" type="button" @click=${() => refreshCronRuns(c.id)}${t("Refresh")}</button>
+    <label>${t("Recent runs")}</label><button class="btn" type="button" @click=${() => refreshCronRuns(c.id)}>${t("Refresh")}</button>
   </div>`;
   if (!runs)
     return html`<div class="field">
@@ -575,7 +575,7 @@ function cronRunHistory(c: CronView): TemplateResult {
           </span>
           ${
             run.sessionId
-              ? html`<a class="cron-run-link" href=${deepLinkPath(UI_BASE, "chats", run.sessionId)}${t("Worklog")}</a>`
+              ? html`<a class="cron-run-link" href=${deepLinkPath(UI_BASE, "chats", run.sessionId)}>${t("Worklog")}</a>`
               : nothing
           }
         </div>`;
@@ -679,7 +679,7 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
           later.
         </p>
         <div class="project-dialog-actions">
-          <button class="btn" type="button" @click=${() => closeCronDialog(c)}${t("Cancel")}</button>
+          <button class="btn" type="button" @click=${() => closeCronDialog(c)}>${t("Cancel")}</button>
           <button class="btn danger" type="button" @click=${() => void confirmDeleteCron(c.id)}>
             Delete permanently
           </button>
@@ -706,7 +706,7 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
         c.message === undefined
           ? html`<label>Task<textarea name="task" rows="5" required>${cronText(c)}</textarea></label>`
           : html`<div class="field">
-              <label${t("Message")}</label>
+              <label>${t("Message")}</label>
               <div class="value pre">${c.message}</div>
             </div>`
       }
@@ -717,8 +717,8 @@ function cronDialogTpl(dialog: { kind: "rename" | "delete"; cron: CronView }): T
       </p>
       <div class="form-error"></div>
       <div class="project-dialog-actions">
-        <button class="btn" type="button" @click=${() => editCronWithAgent(c)}${t("Edit behavior with agent")}</button>
-        <button class="btn" type="button" @click=${() => closeCronDialog(c)}${t("Cancel")}</button>
+        <button class="btn" type="button" @click=${() => editCronWithAgent(c)}>${t("Edit behavior with agent")}</button>
+        <button class="btn" type="button" @click=${() => closeCronDialog(c)}>${t("Cancel")}</button>
         <button class="btn primary" type="submit">${t("Save")}</button>
       </div>
     </form>
@@ -795,11 +795,11 @@ function cronForm() {
   return html`
     <form class="resource-form cron-form" @submit=${onCreateCron}>
       ${listBackLink("Crons", drawCronsPage)}
-      <h2${t("New cron")}</h2>
+      <h2>${t("New cron")}</h2>
       <p class="hint">
         Describe what you want scheduled — what to do, how often, and where the result should go. The agent sets it up
         and confirms in chat; it will ask if anything is unclear. It should give the cron a short, distinctive title
-        naming what it is for, like <code${t("Gmail unread digest")}</code> or <code${t("GitLab CI watch")}</code>.
+        naming what it is for, like <code>${t("Gmail unread digest")}</code> or <code>${t("GitLab CI watch")}</code>.
       </p>
       <label>
         <textarea

@@ -303,7 +303,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
               redraw();
             }}
           />
-          <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}${t("Add bot")}</button>
+          <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>${t("Add bot")}</button>
         </form>
       </div>
       <div class="ambient-policy-actions">

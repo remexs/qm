@@ -82,7 +82,7 @@ function drawMemory(loading = false): void {
               drawMemory();
             }}
           >
-            ${icon(Pencil, 15)} ${rawEditing ? t("Facts view") : "Edit notebook"}
+            ${icon(Pencil, 15)} ${rawEditing ? t("Facts view") : t("Edit notebook")}
           </button>
           <button class="btn" type="button" @click=${() => void toggleHistory()}>${icon(Clock3, 15)} History</button>
           <button
@@ -96,7 +96,7 @@ function drawMemory(loading = false): void {
           </button>
         </div>
       </div>
-      ${memoryNotice || loading ? html`<div class="status">${memoryNotice || "Loading…"}</div>` : nothing}
+      ${memoryNotice || loading ? html`<div class="status">${memoryNotice || t("Loading…")}</div>` : nothing}
       <div class="memory-editor">
         <p class="memory-help">
           Edit the notebook directly. Switch to Facts view to search or remove individual facts. Saves are protected if
@@ -149,7 +149,7 @@ function drawMemory(loading = false): void {
                             </div>`,
                         )
                       : html`<div class="empty-state">
-                          ${search ? t("No remembered facts match this search.") : "The agent hasn’t noted any facts yet."}
+                          ${search ? t("No remembered facts match this search.") : t("The agent hasn’t noted any facts yet.")}
                         </div>`
                   }
                 </div>`
@@ -161,26 +161,26 @@ function drawMemory(loading = false): void {
             ?disabled=${loading || memorySaving || !dirty}
             @click=${() => void saveMemory()}
           >
-            ${memorySaving ? t("Saving…") : "Save changes"}
+            ${memorySaving ? t("Saving…") : t("Save changes")}
           </button>
           <span class="memory-hint">${dirty && !memorySaving ? t("Unsaved changes") : ""}</span>
         </div>
         ${
           historyOpen
             ? html` <section class="memory-history">
-                <h2${t("Revision history")}</h2>
+                <h2>${t("Revision history")}</h2>
                 ${
                   history.length
                     ? history.map(
                         (row, i) =>
                           html` <div class="memory-revision">
                             <div>
-                              <strong>${i === 0 ? t("Current") : `Revision ${row.revision}`}</strong>
+                              <strong>${i === 0 ? t("Current") : t("Revision {n}", { n: row.revision })}</strong>
                               <div class="card-meta">
                                 ${fmtDate(row.at)} · ${row.author || "automatic capture"} · ${row.operation}
                               </div>
                             </div>
-                            ${i ? html`<button class="btn" type="button" @click=${() => requestRestoreRevision(row)}${t("Restore")}</button>` : nothing}
+                            ${i ? html`<button class="btn" type="button" @click=${() => requestRestoreRevision(row)}>${t("Restore")}</button>` : nothing}
                           </div>`,
                       )
                     : html`<div class="empty-state">${t("Revision history is unavailable for this memory store.")}</div>`
@@ -228,7 +228,7 @@ export async function renderMemory(force = false): Promise<void> {
     memoryConfirmation = {
       title: t("Discard unsaved memory changes?"),
       body: "Refreshing will replace this draft with the latest memory. Copy anything you want to keep before continuing.",
-      action: "Discard and refresh",
+      action: t("Discard and refresh"),
       run: async () => {
         memoryConfirmation = null;
         memoryDraft = memorySaved;
@@ -307,7 +307,7 @@ function requestRestoreRevision(row: RevisionRow): void {
   memoryConfirmation = {
     title: `Restore memory from ${fmtDate(row.at)}?`,
     body: "The selected notebook will become current. The version you have now remains available in history.",
-    action: "Restore revision",
+    action: t("Restore revision"),
     run: async () => {
       memoryConfirmation = null;
       await restoreRevision(row);

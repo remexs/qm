@@ -360,7 +360,7 @@ function gridTpl(): TemplateResult {
             title={t("New project")}
             @click=${openCreateProject}
           >
-            ${icon(FolderPlus, 15)}<span${t("New project")}</span>
+            ${icon(FolderPlus, 15)}<span>${t("New project")}</span>
           </button>
         </div>
       </div>
@@ -379,7 +379,7 @@ function gridTpl(): TemplateResult {
             }}
         /></label>
         <label class="list-select"
-          ><span${t("Show")}</span>${fieldSelect({
+          ><span>${t("Show")}</span>${fieldSelect({
             compact: true,
             value: contextsWorkspaceFilter,
             onChange: (value) => {
@@ -423,7 +423,7 @@ function detailTpl(c: CoreContext): TemplateResult {
   return html`
     <div class="context-detail">
       <button class="context-back" type="button" @click=${() => selectContext(null)}>
-        ${icon(ArrowLeft, 15)}<span${t("Projects")}</span>
+        ${icon(ArrowLeft, 15)}<span>${t("Projects")}</span>
       </button>
       <div class="context-detail-head">
         <span class="context-glyph large">${icon(glyph, 22)}</span>
@@ -440,12 +440,12 @@ function detailTpl(c: CoreContext): TemplateResult {
           ${
             c.project
               ? html`<button class="btn context-add-member" type="button" @click=${() => toggleMemberPicker(c)}>
-                  ${icon(UserPlus, 15)}<span${t("Add people")}</span>
+                  ${icon(UserPlus, 15)}<span>${t("Add people")}</span>
                 </button>`
               : nothing
           }
           <button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
-            ${icon(Plus, 15)}<span${t("New chat")}</span>
+            ${icon(Plus, 15)}<span>${t("New chat")}</span>
           </button>
         </div>
       </div>
@@ -456,7 +456,7 @@ function detailTpl(c: CoreContext): TemplateResult {
               ? html`
                   <section class="context-panel context-project-empty">
                     <span class="context-glyph large" aria-hidden="true">${icon(glyph, 22)}</span>
-                    <h2${t("This project is ready for work")}</h2>
+                    <h2>${t("This project is ready for work")}</h2>
                     <p>
                       Start a conversation with New chat. Files, automations, and other work created there will stay
                       scoped to this project.
@@ -707,7 +707,7 @@ function resourceGroup(label: string, rows: TemplateResult[]): TemplateResult {
     <section class="context-panel context-resource-group">
       <div class="context-panel-heading context-resource-heading">
         <h2 class="context-panel-title">${label}</h2>
-        <a href=${href}${t("View all")}</a>
+        <a href=${href}>${t("View all")}</a>
       </div>
       <div class="context-session-list">${rows}</div>
     </section>
@@ -861,7 +861,7 @@ function createProjectDialog(): TemplateResult | typeof nothing {
           </button>
         </div>
         <label class="project-name-field" for="project-name">
-          <span${t("Name")}</span>
+          <span>${t("Name")}</span>
           <input
             id="project-name"
             data-focus-key="project-name"

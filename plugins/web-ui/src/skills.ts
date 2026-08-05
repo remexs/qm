@@ -162,7 +162,7 @@ function startCreate(): void {
 }
 
 function skillMeta(s: SkillItem): string {
-  const source = s.source === "pack" ? `Pack ${s.pack?.upstreamName ?? "source"}` : "Created here";
+  const source = s.source === "pack" ? t("Pack {name}", { name: s.pack?.upstreamName ?? t("source") }) : t("Created here");
   return `${scopeLabel(s.scope)} · v${s.version ?? 1} · ${source}`;
 }
 
@@ -184,15 +184,15 @@ function skillVariant(s: SkillItem, hasScopeVariants: boolean): TemplateResult {
           ${skillMeta(s)}${s.assetCount ? ` · ${s.assetCount} asset${s.assetCount === 1 ? "" : "s"}` : ""}
         </div>
         <details class="skill-variant-details">
-          <summary${t("Details")}</summary>
+          <summary>${t("Details")}</summary>
           <p>${s.description}</p>
           <dl>
             <div>
-              <dt${t("Scope")}</dt>
+              <dt>${t("Scope")}</dt>
               <dd>${s.scopeId ?? scopeLabel(s.scope)}</dd>
             </div>
             <div>
-              <dt${t("Capabilities")}</dt>
+              <dt>${t("Capabilities")}</dt>
               <dd>${s.requiredCapabilities?.length ? s.requiredCapabilities.join(", ") : "None required"}</dd>
             </div>
           </dl>
@@ -200,7 +200,7 @@ function skillVariant(s: SkillItem, hasScopeVariants: boolean): TemplateResult {
       </div>
       <div class="skill-variant-state">
         <span class="badge ${archived ? "" : "skill-active"}">${state}</span>
-        ${actions.edit && !archived ? html`<button class="btn skill-edit-trigger" data-skill-id=${s.id ?? ""} type="button" ?disabled=${deleting === s.id} @click=${() => void startEdit(s)}${t("Edit")}</button>` : nothing}
+        ${actions.edit && !archived ? html`<button class="btn skill-edit-trigger" data-skill-id=${s.id ?? ""} type="button" ?disabled=${deleting === s.id} @click=${() => void startEdit(s)}>${t("Edit")}</button>` : nothing}
         ${
           actions.delete
             ? html`<button
@@ -237,11 +237,11 @@ function editorPane() {
   const e = editing;
   if (!e) {
     return html`<section class="skill-form-page">
-      ${listBackLink("Back to skills", closeFocusedFlow)}
+      ${listBackLink(t("Back to skills"), closeFocusedFlow)}
       <div class="skill-form-heading">
         <div>
           <h1 class="pane-title">Edit /${editingTarget?.name ?? "skill"}</h1>
-          <p>${editError ? t("Instructions unavailable.") : "Loading instructions…"}</p>
+          <p>${editError ? t("Instructions unavailable.") : t("Loading instructions…")}</p>
         </div>
       </div>
       ${editError ? html`<div class="form-error" role="alert">${editError}</div>` : nothing}
@@ -259,7 +259,7 @@ function editorPane() {
         void saveEdit();
       }}
     >
-      ${listBackLink("Back to skills", closeFocusedFlow)}
+      ${listBackLink(t("Back to skills"), closeFocusedFlow)}
       <div class="skill-form-heading">
         <div>
           <h1 class="pane-title">Edit /${e.name}</h1>
@@ -268,7 +268,7 @@ function editorPane() {
         <span class="badge">${t("Editing")}</span>
       </div>
       <label class="skill-field">
-        <span${t("Description")}</span>
+        <span>${t("Description")}</span>
         <input
           id="skill-edit-description"
           class="skill-desc-input"
@@ -283,7 +283,7 @@ function editorPane() {
         />
       </label>
       <label class="skill-field">
-        <span${t("Instructions")}</span>
+        <span>${t("Instructions")}</span>
         <textarea
           class="skill-body-input"
           spellcheck="false"
@@ -335,7 +335,7 @@ function editorPane() {
               </button>`
             : nothing
         }
-        <button class="btn" type="button" ?disabled=${saving} @click=${closeFocusedFlow}${t("Cancel")}</button>
+        <button class="btn" type="button" ?disabled=${saving} @click=${closeFocusedFlow}>${t("Cancel")}</button>
       </div>
     </form>
   `;
@@ -356,16 +356,16 @@ function creatorPane() {
         void saveCreate();
       }}
     >
-      ${listBackLink("Back to skills", closeFocusedFlow)}
+      ${listBackLink(t("Back to skills"), closeFocusedFlow)}
       <div class="skill-form-heading">
         <div>
           <h1 class="pane-title">${t("New skill")}</h1>
-          <p${t("Create a reusable procedure for yourself or a shared context.")}</p>
+          <p>${t("Create a reusable procedure for yourself or a shared context.")}</p>
         </div>
         <span class="badge">${t("New")}</span>
       </div>
       <label class="skill-field">
-        <span${t("Name")}</span>
+        <span>${t("Name")}</span>
         <input
           id="skill-create-name"
           class="skill-desc-input"
@@ -381,7 +381,7 @@ function creatorPane() {
         />
       </label>
       <label class="skill-field">
-        <span${t("Available to")}</span>
+        <span>${t("Available to")}</span>
         ${fieldSelect({
           className: "skill-scope-select",
           value: c.scopeId,
@@ -396,7 +396,7 @@ function creatorPane() {
         <small class="card-meta">${t("Everyone in a shared context can invoke and edit this skill.")}</small>
       </label>
       <label class="skill-field">
-        <span${t("Description")}</span>
+        <span>${t("Description")}</span>
         <input
           class="skill-desc-input"
           type="text"
@@ -411,7 +411,7 @@ function creatorPane() {
         />
       </label>
       <label class="skill-field">
-        <span${t("Instructions")}</span>
+        <span>${t("Instructions")}</span>
         <textarea
           class="skill-body-input"
           spellcheck="false"
@@ -460,7 +460,7 @@ function creatorPane() {
               </button>`
             : nothing
         }
-        <button class="btn" type="button" ?disabled=${creatingSaving} @click=${closeFocusedFlow}${t("Cancel")}</button>
+        <button class="btn" type="button" ?disabled=${creatingSaving} @click=${closeFocusedFlow}>${t("Cancel")}</button>
       </div>
     </form>
   `;
@@ -493,8 +493,8 @@ function drawSkills(loading = false): void {
   let empty: string | TemplateResult = t("No skills available yet.");
   if (emptyState === "filtered") {
     empty = html`<div class="skill-empty">
-      <span${t("No skills match these filters.")}</span
-      ><button class="btn" type="button" @click=${clearFilters}${t("Clear filters")}</button>
+      <span>${t("No skills match these filters.")}</span
+      ><button class="btn" type="button" @click=${clearFilters}>${t("Clear filters")}</button>
     </div>`;
   } else if (emptyState === "loading") {
     empty = t("Loading skills…");
@@ -516,9 +516,9 @@ function drawSkills(loading = false): void {
           <div class="resource-tabs" role="group" aria-label={t("Filter by skill status")}>
             ${(
               [
-                ["active", "Active", counts.active],
-                ["archived", "Archived", counts.archived],
-                ["all", "All", counts.all],
+                ["active", t("Active"), counts.active],
+                ["archived", t("Archived"), counts.archived],
+                ["all", t("All"), counts.all],
               ] as const
             ).map(
               ([value, label, count]) =>
@@ -537,9 +537,9 @@ function drawSkills(loading = false): void {
           </div>
           <div class="skill-filter-fields">
             <label class="list-select"
-              ><span${t("Scope")}</span>${fieldSelect({
+              ><span>${t("Scope")}</span>${fieldSelect({
                 compact: true,
-                ariaLabel: "Filter skills by scope",
+                ariaLabel: t("Filter skills by scope"),
                 value: scopeFilter,
                 onChange: (value) => {
                   scopeFilter = value;
@@ -556,9 +556,9 @@ function drawSkills(loading = false): void {
               })}</label
             >
             <label class="list-select"
-              ><span${t("Source")}</span>${fieldSelect({
+              ><span>${t("Source")}</span>${fieldSelect({
                 compact: true,
-                ariaLabel: "Filter skills by source",
+                ariaLabel: t("Filter skills by source"),
                 value: sourceFilter,
                 onChange: (value) => {
                   sourceFilter = value;
@@ -575,7 +575,7 @@ function drawSkills(loading = false): void {
           </div>
         </div>
         <div class="skill-result-count" aria-live="polite">
-          ${loading ? t("Loading…") : `${filtered.length} skill${filtered.length === 1 ? "" : "s"} in ${groups.length} ${groups.length === 1 ? "group" : "groups"}`}
+          ${loading ? t("Loading…") : `${t("{n} skill{s} in {g} {groups}", { n: filtered.length, s: "", g: groups.length, groups: groups.length === 1 ? t("group") : t("groups") })}`}
         </div>
         ${skillsNotice ? html`<div class="status">${skillsNotice}</div>` : nothing}`,
       rows,
@@ -645,7 +645,7 @@ function archiveDialog(skill: SkillItem): TemplateResult {
           ?disabled=${deleting === skill.id}
           @click=${() => void performArchive(skill)}
         >
-          ${deleting === skill.id ? t("Archiving…") : "Archive skill"}
+          ${deleting === skill.id ? t("Archiving…") : t("Archive skill")}
         </button>
       </div>
     </div>

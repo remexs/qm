@@ -223,7 +223,7 @@ function deployMenu(d: DeploymentView): TemplateResult {
                       role="menuitem"
                       @click=${() => void restoreDeploy(d)}
                     >
-                      ${icon(RotateCcw, 15)}<span${t("Restore")}</span>
+                      ${icon(RotateCcw, 15)}<span>${t("Restore")}</span>
                     </button>`
                   : html`
                       <button
@@ -232,7 +232,7 @@ function deployMenu(d: DeploymentView): TemplateResult {
                         role="menuitem"
                         @click=${() => void editFromList(d, "displayName")}
                       >
-                        ${icon(Pencil, 15)}<span${t("Edit display name")}</span>
+                        ${icon(Pencil, 15)}<span>${t("Edit display name")}</span>
                       </button>
                       <button
                         class="session-menu-option"
@@ -240,7 +240,7 @@ function deployMenu(d: DeploymentView): TemplateResult {
                         role="menuitem"
                         @click=${() => void editFromList(d, "name")}
                       >
-                        ${icon(Pencil, 15)}<span${t("Change URL slug")}</span>
+                        ${icon(Pencil, 15)}<span>${t("Change URL slug")}</span>
                       </button>
                       <button
                         class="session-menu-option danger"
@@ -248,7 +248,7 @@ function deployMenu(d: DeploymentView): TemplateResult {
                         role="menuitem"
                         @click=${() => requestArchive(d)}
                       >
-                        ${icon(Archive, 15)}<span${t("Archive")}</span>
+                        ${icon(Archive, 15)}<span>${t("Archive")}</span>
                       </button>
                     `
               }
@@ -306,7 +306,7 @@ function drawDeploysPage(): void {
         onRefresh: () => void renderDeploys(),
         action: { label: t("Deploy with Agent"), onClick: deployWithAgent },
         controls: html`<label class="deploy-sort"
-          ><span${t("Sort")}</span>${fieldSelect({
+          ><span>${t("Sort")}</span>${fieldSelect({
             compact: true,
             ariaLabel: t("Sort apps"),
             value: deploySort,
@@ -380,45 +380,45 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
           </div>
           <div class="actions">
             ${running && d.webUrl ? html`<a class="btn primary" href=${withBase(d.webUrl)} target="_blank" rel="noreferrer">Open app ${icon(ExternalLink, 14)}</a>` : nothing}
-            ${running && canManage(d) ? html`<button class="btn" type="button" @click=${(event: Event) => void openLiveEdit(d, event.currentTarget as HTMLButtonElement)}>${icon(Pencil, 14)}<span${t("Edit live")}</span></button>` : nothing}
-            ${d.webUrl ? html`<button class="btn" type="button" @click=${(event: Event) => void copyText(new URL(withBase(d.webUrl!), window.location.href).href, event.currentTarget as HTMLButtonElement)}>${icon(Copy, 14)}<span${t("Copy URL")}</span></button>` : nothing}
+            ${running && canManage(d) ? html`<button class="btn" type="button" @click=${(event: Event) => void openLiveEdit(d, event.currentTarget as HTMLButtonElement)}>${icon(Pencil, 14)}<span>${t("Edit live")}</span></button>` : nothing}
+            ${d.webUrl ? html`<button class="btn" type="button" @click=${(event: Event) => void copyText(new URL(withBase(d.webUrl!), window.location.href).href, event.currentTarget as HTMLButtonElement)}>${icon(Copy, 14)}<span>${t("Copy URL")}</span></button>` : nothing}
           </div>
         </div>
         ${loading ? html`<div class="hint">${t("Loading authoritative app details…")}</div>` : nothing}
         ${deployNotices.detail?.id === d.id ? html`<div class="status">${deployNotices.detail.text}</div>` : nothing}
 
         <section class="deploy-detail-section">
-          <h3${t("Overview")}</h3>
+          <h3>${t("Overview")}</h3>
           <div class="deploy-facts">
-            <div><span${t("Status")}</span><strong>${statusLabel(d)}</strong></div>
-            <div><span${t("Live version")}</span><strong>${d.appliedVersion ?? d.currentVersion ?? "—"}</strong></div>
-            <div><span${t("Latest version")}</span><strong>${d.currentVersion ?? "—"}</strong></div>
+            <div><span>${t("Status")}</span><strong>${statusLabel(d)}</strong></div>
+            <div><span>${t("Live version")}</span><strong>${d.appliedVersion ?? d.currentVersion ?? "—"}</strong></div>
+            <div><span>${t("Latest version")}</span><strong>${d.currentVersion ?? "—"}</strong></div>
             <div>
-              <span${t("Last deployed")}</span
+              <span>${t("Last deployed")}</span
               ><strong>${deploymentLatestAt(d) ? new Date(deploymentLatestAt(d)).toLocaleString() : "—"}</strong>
             </div>
             <div>
-              <span${t("Last opened")}</span
+              <span>${t("Last opened")}</span
               ><strong>${d.lastAccessAt ? relTime(d.lastAccessAt) : "No recorded access"}</strong>
             </div>
-            <div><span${t("Access")}</span><strong>${permissionBadge(d)}</strong></div>
+            <div><span>${t("Access")}</span><strong>${permissionBadge(d)}</strong></div>
           </div>
         </section>
 
         <section class="deploy-detail-section">
-          <h3${t("Ownership and access")}</h3>
+          <h3>${t("Ownership and access")}</h3>
           <div class="field">
-            <label${t("Created in")}</label>
+            <label>${t("Created in")}</label>
             <div class="value">${contextScope ? scopeChip(contextScope) : "Unknown"}</div>
           </div>
           <div class="field">
-            <label${t("Owner")}</label>
+            <label>${t("Owner")}</label>
             <div class="value">${ownerLabel(d)}</div>
           </div>
           ${
             d.createdBy
               ? html`<div class="field">
-                  <label${t("Created by")}</label>
+                  <label>${t("Created by")}</label>
                   <div class="value">${friendlyPrincipal(d.createdBy)}</div>
                 </div>`
               : nothing
@@ -426,7 +426,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
           ${
             d.gitUrl
               ? html`<div class="field deploy-git-field">
-                  <label${t("Git remote")}</label>
+                  <label>${t("Git remote")}</label>
                   <div class="value">
                     <code>${d.gitUrl}</code
                     ><button
@@ -450,23 +450,23 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
         ${
           canManage(d)
             ? html`<section class="deploy-detail-section">
-                <h3${t("Settings")}</h3>
+                <h3>${t("Settings")}</h3>
                 <div class="deploy-setting-row">
                   <div>
-                    <strong${t("Display name")}</strong
-                    ><span${t("The human-friendly name shown here. This does not change the app URL.")}</span>
+                    <strong>${t("Display name")}</strong
+                    ><span>${t("The human-friendly name shown here. This does not change the app URL.")}</span>
                   </div>
-                  ${editingName ? deployEditForm(d, "displayName") : html`<div class="deploy-setting-value"><span>${d.displayName || "Using URL slug"}</span><button class="btn" type="button" @click=${() => startEditDeploy(d, "displayName")}${t("Edit")}</button></div>`}
+                  ${editingName ? deployEditForm(d, "displayName") : html`<div class="deploy-setting-value"><span>${d.displayName || "Using URL slug"}</span><button class="btn" type="button" @click=${() => startEditDeploy(d, "displayName")}>${t("Edit")}</button></div>`}
                 </div>
                 <div class="deploy-setting-row">
-                  <div><strong${t("URL slug")}</strong><span${t("Changes the app URL. Existing links do not redirect.")}</span></div>
-                  ${editingSlug ? deployEditForm(d, "name") : html`<div class="deploy-setting-value"><code>/d/${deploymentSlug(d)}/</code><button class="btn" type="button" @click=${() => startEditDeploy(d, "name")}${t("Change")}</button></div>`}
+                  <div><strong>${t("URL slug")}</strong><span>${t("Changes the app URL. Existing links do not redirect.")}</span></div>
+                  ${editingSlug ? deployEditForm(d, "name") : html`<div class="deploy-setting-value"><code>/d/${deploymentSlug(d)}/</code><button class="btn" type="button" @click=${() => startEditDeploy(d, "name")}>${t("Change")}</button></div>`}
                 </div>
                 <div class="actions deploy-danger-actions">
                   ${
                     d.status === "archived"
                       ? html`<button class="btn" type="button" @click=${() => void restoreDeploy(d)}>
-                          ${icon(RotateCcw, 14)}<span${t("Restore deployment")}</span>
+                          ${icon(RotateCcw, 14)}<span>${t("Restore deployment")}</span>
                         </button>`
                       : html`<button
                           class="btn danger deploy-archive-trigger"
@@ -474,7 +474,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
                           type="button"
                           @click=${() => requestArchive(d)}
                         >
-                          ${icon(Archive, 14)}<span${t("Archive deployment")}</span>
+                          ${icon(Archive, 14)}<span>${t("Archive deployment")}</span>
                         </button>`
                   }
                 </div>
@@ -483,7 +483,7 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
         }
 
         <section class="deploy-detail-section">
-          <h3${t("Version history")}</h3>
+          <h3>${t("Version history")}</h3>
           ${
             versions.length
               ? html`<div class="deploy-version-list">
@@ -709,7 +709,7 @@ function archiveDialog(d: DeploymentView): TemplateResult {
           are kept, and you can restore it later.
         </p>
         <div class="project-dialog-actions actions">
-          <button class="btn" type="button" data-dialog-cancel @click=${closeArchiveDialog}${t("Cancel")}</button>
+          <button class="btn" type="button" data-dialog-cancel @click=${closeArchiveDialog}>${t("Cancel")}</button>
           <button
             class="btn danger deploy-archive-confirm"
             type="button"
@@ -814,7 +814,7 @@ function undoToast(toast: { deployment: DeploymentView; text: string; undo?: boo
   const archived = toast.undo && deploymentArchiveUndoAvailable(toast.deployment);
   return html`<div class="deploy-toast" role="status">
     <span>${toast.text}</span
-    >${archived ? html`<button type="button" ?disabled=${deploySaving} @click=${() => void restoreDeploy(toast.deployment)}${t("Undo")}</button>` : nothing}<button
+    >${archived ? html`<button type="button" ?disabled=${deploySaving} @click=${() => void restoreDeploy(toast.deployment)}>${t("Undo")}</button>` : nothing}<button
       class="icon-btn"
       type="button"
       title={t("Dismiss")}

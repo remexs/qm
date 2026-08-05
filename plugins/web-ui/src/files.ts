@@ -108,7 +108,7 @@ function drawFiles(loading = false): void {
             filesNextCursor = null;
             void loadFiles(appState.viewRenderSeq);
           })}<button class="btn primary" type="button" ?disabled=${filesUploading} @click=${pickFiles}>
-            ${icon(Upload, 15)}<span${t("Upload")}</span>
+            ${icon(Upload, 15)}<span>${t("Upload")}</span>
           </button>
         </div>
       </div>
@@ -199,7 +199,7 @@ function fileRow(f: FileRow) {
     <span class="list-row-meta"
       >${scopeChip(fileScope(f))}<span class="badge">${t(f.kind)}</span><span>${formatBytes(f.sizeBytes)}</span
       ><span>${relTime(f.createdAt)}</span
-      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer">${t("Open")}</a>` : html`<span${t("Unavailable")}</span>`}</span
+      >${f.openable ? html`<a class="btn compact" href=${contentUrl} target="_blank" rel="noreferrer">${t("Open")}</a>` : html`<span>${t("Unavailable")}</span>`}</span
     >
   </article>`;
 }

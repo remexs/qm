@@ -601,9 +601,9 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
           >
   ${view.initial}</textarea>
           <div class="project-dialog-actions">
-            <button class="btn" type="button" @click=${() => removeAttachment(view.id, agent)}${t("Remove")}</button>
-            <button class="btn" type="button" @click=${() => insertPasteIntoDraft(agent)}${t("Insert into message")}</button>
-            <button class="btn primary" type="button" @click=${() => closePasteView(agent)}${t("Done")}</button>
+            <button class="btn" type="button" @click=${() => removeAttachment(view.id, agent)}>${t("Remove")}</button>
+            <button class="btn" type="button" @click=${() => insertPasteIntoDraft(agent)}>${t("Insert into message")}</button>
+            <button class="btn primary" type="button" @click=${() => closePasteView(agent)}>${t("Done")}</button>
           </div>
         </div>
       </div>

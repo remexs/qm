@@ -234,7 +234,7 @@ function impersonationBanner(by: string) {
   return html`
     <div class="top-banner" role="status">
       <span>Viewing the assistant as <b>${appState.me?.user ?? ""}</b> — you are <b>${by}</b></span>
-      <button class="top-banner-action" type="button" @click=${exitImpersonation}${t("Exit impersonation")}</button>
+      <button class="top-banner-action" type="button" @click=${exitImpersonation}>${t("Exit impersonation")}</button>
     </div>
   `;
 }
@@ -242,8 +242,8 @@ function impersonationBanner(by: string) {
 function devBanner(user: string) {
   return html`
     <div class="top-banner dev" role="status">
-      <span><b${t("Dev mode")}</b> — no identity provider, signed in as ${user}</span>
-      <button class="top-banner-action" type="button" @click=${signOut}${t("Sign out")}</button>
+      <span><b>${t("Dev mode")}</b> — no identity provider, signed in as ${user}</span>
+      <button class="top-banner-action" type="button" @click=${signOut}>${t("Sign out")}</button>
     </div>
   `;
 }
@@ -295,7 +295,7 @@ function clearPortalAttempt(): void {
 function portalGate() {
   if (portalAttemptedRecently())
     return gateShell(html`
-      <h1${t("Sign in through the portal")}</h1>
+      <h1>${t("Sign in through the portal")}</h1>
       <p class="signin-body">
         This surface is reached through the portal, and signing in there didn't produce a session for it. Open the
         portal address directly rather than this one.
@@ -305,22 +305,22 @@ function portalGate() {
       </div>
     `);
   return gateShell(html`
-    <h1${t("Your session ended")}</h1>
+    <h1>${t("Your session ended")}</h1>
     <p class="signin-body">You've been signed out. Sign in again and you'll come back to this page.</p>
-    <button class="btn primary" type="button" @click=${signInWithPortal}${t("Sign in")}</button>
+    <button class="btn primary" type="button" @click=${signInWithPortal}>${t("Sign in")}</button>
   `);
 }
 
 function deniedGate() {
   return gateShell(html`
-    <h1${t("You don't have access")}</h1>
+    <h1>${t("You don't have access")}</h1>
     <p class="signin-body">
       Your account is signed in and verified — it just isn't allowed on this instance. Ask an administrator to add you.
     </p>
-    <button class="btn" type="button" @click=${signOut}${t("Sign out")}</button>
+    <button class="btn" type="button" @click=${signOut}>${t("Sign out")}</button>
     ${
       authMode === "dev"
-        ? html`<div class="hint">This instance lists its principals in <b${t("WEB_UI_PRINCIPALS")}</b>.</div>`
+        ? html`<div class="hint">This instance lists its principals in <b>${t("WEB_UI_PRINCIPALS")}</b>.</div>`
         : nothing
     }
   `);
@@ -332,9 +332,9 @@ function retryBoot(): void {
 
 function unreachableGate() {
   return gateShell(html`
-    <h1${t("We couldn't reach the assistant")}</h1>
+    <h1>${t("We couldn't reach the assistant")}</h1>
     <p class="signin-body">${t("The service didn't respond. This is usually temporary.")}</p>
-    <button class="btn primary" type="button" @click=${retryBoot}${t("Try again")}</button>
+    <button class="btn primary" type="button" @click=${retryBoot}>${t("Try again")}</button>
     <div class="hint">${t("If this keeps happening, the core service may be down.")}</div>
   `);
 }
@@ -361,10 +361,10 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         if (user) void submitDevSignin(user);
       }}
     >
-      <h1${t("Dev sign-in")}</h1>
+      <h1>${t("Dev sign-in")}</h1>
       <p class="signin-body">
         No identity provider is configured, so this instance trusts a local cookie. Set
-        <b${t("CORE_SIGNING_SECRET")}</b> and run the portal to use real sign-in.
+        <b>${t("CORE_SIGNING_SECRET")}</b> and run the portal to use real sign-in.
       </p>
       <label for="dev-principal">${t("Principal")}</label>
       <input
@@ -538,7 +538,7 @@ export function renderSidebarTop(): void {
         appState.currentView === "chats"
           ? html`
               <div class="section-label recents-label">
-                <span${t("Sessions")}</span>
+                <span>${t("Sessions")}</span>
                 <button
                   class="web-only-toggle ${sessionsState.webOnly ? "on" : ""}"
                   type="button"
@@ -547,7 +547,7 @@ export function renderSidebarTop(): void {
                   title=${sessionsState.webOnly ? t("Showing web chats only") : "Hide non-web conversations"}
                   @click=${toggleWebOnly}
                 >
-                  <span${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
+                  <span>${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
                 </button>
               </div>
             `

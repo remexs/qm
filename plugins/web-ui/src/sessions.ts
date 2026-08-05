@@ -267,7 +267,7 @@ export function renderList(): void {
       ${
         pinned.length
           ? html`
-              <div class="recents-group pinned-head">${icon(Pin, 11)}<span${t("Pinned")}</span></div>
+              <div class="recents-group pinned-head">${icon(Pin, 11)}<span>${t("Pinned")}</span></div>
               ${repeat(
                 pinned,
                 (session) => session.threadRef,
@@ -282,7 +282,7 @@ export function renderList(): void {
           ? html`
               <button class="archived-toggle ${showArchived ? "open" : ""}" @click=${toggleShowArchived}>
                 ${icon(showArchived ? ChevronDown : ChevronRight, 14)} ${icon(Archive, 14)}
-                <span${t("Archived")}</span>
+                <span>${t("Archived")}</span>
                 <span class="archived-count">${archived.length}</span>
               </button>
               ${showArchived ? groupedRows(archivedItems) : nothing}
@@ -399,7 +399,7 @@ function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): Tem
         role="menuitem"
         @click=${() => openProjectFromMenu(item.scopeId)}
       >
-        ${icon(Folder, 15)}<span${t("View project")}</span>
+        ${icon(Folder, 15)}<span>${t("View project")}</span>
       </button>
       ${
         owned
@@ -409,7 +409,7 @@ function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): Tem
               role="menuitem"
               @click=${() => beginRename(projectMenuKey(item.scopeId), item.name ?? "")}
             >
-              ${icon(Pencil, 15)}<span${t("Rename")}</span>
+              ${icon(Pencil, 15)}<span>${t("Rename")}</span>
             </button>`
           : nothing
       }
@@ -515,7 +515,7 @@ export function drawChatsPage(): void {
           )}
         </div>
         <label class="list-select"
-          ><span${t("Surface")}</span>${fieldSelect({
+          ><span>${t("Surface")}</span>${fieldSelect({
             compact: true,
             value: chatsPageSurface,
             onChange: (value) => {
@@ -869,13 +869,13 @@ function sessionMenuPopover(s: CoreSession): TemplateResult {
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button class="session-menu-option" type="button" role="menuitem" @click=${() => void copySessionLink(s)}>
-        ${icon(Link, 15)}<span${t("Copy link")}</span>
+        ${icon(Link, 15)}<span>${t("Copy link")}</span>
       </button>
       <button class="session-menu-option" type="button" role="menuitem" @click=${() => setPinned(s, !pinned)}>
         ${pinned ? icon(PinOff, 15) : icon(Pin, 15)}<span>${pinned ? t("Unpin") : "Pin"}</span>
       </button>
       <button class="session-menu-option" type="button" role="menuitem" @click=${() => startRename(s)}>
-        ${icon(Pencil, 15)}<span${t("Rename")}</span>
+        ${icon(Pencil, 15)}<span>${t("Rename")}</span>
       </button>
       <button
         class="session-menu-option"
