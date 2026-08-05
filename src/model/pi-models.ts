@@ -87,6 +87,22 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     clone: { ...GPT_56_CLONE, input: 1, output: 6 },
   },
   { id: "openrouter/auto", name: "OpenRouter Auto", fastMode: false, webui: true, base: true },
+  {
+    id: "deepseek-v4-flash",
+    name: "DeepSeek V4 Flash",
+    fastMode: false,
+    webui: true,
+    base: true,
+    clone: { ...GPT_56_CLONE, input: 0.2, output: 0.4 },
+  },
+  {
+    id: "deepseek-v4-pro",
+    name: "DeepSeek V4 Pro",
+    fastMode: false,
+    webui: true,
+    base: true,
+    clone: { ...GPT_56_CLONE, input: 0.8, output: 1.6 },
+  },
   { id: "claude-opus-4-7", name: "Claude Opus 4.7", fastMode: true, webui: false, base: false },
   { id: "claude-opus-4-6", name: "Claude Opus 4.6", fastMode: true, webui: false, base: false },
 ];

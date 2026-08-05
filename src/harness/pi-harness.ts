@@ -1155,6 +1155,12 @@ function withFastModeHeaders(model: Model<Api>): Model<Api> {
   return { ...model, headers: { ...model.headers, "anthropic-beta": beta } };
 }
 
+function withCustomBaseUrl(model: Model<Api>): Model<Api> {
+  const base = process.env.OPENAI_BASE_URL?.trim();
+  if (!base || model.provider !== "openai") return model;
+  return { ...model, baseUrl: base };
+}
+
 function applyEffortAliases(model: unknown): void {
   const mutable = model as { thinkingLevelMap?: Record<string, string | null> } | undefined;
   if (!mutable) return;
@@ -1464,12 +1470,18 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
 
           const desiredModelId = turn.model ?? resolveModelId(turn.scopeLabel);
           const wantFast = wantsFastMode(turn.fastMode, desiredModelId);
-          const current = entry.agentSession.model as { id?: string; headers?: Record<string, string> } | undefined;
+          const current = entry.agentSession.model as { id?: string; headers?: Record<string, string>; baseUrl?: string } | undefined;
+          const desiredBase = process.env.OPENAI_BASE_URL?.trim();
+          const needsBaseUrl =
+            desiredBase !== undefined && resolveModel(desiredModelId)?.provider === "openai" && current?.baseUrl !== desiredBase;
           const currentFast = Boolean(current?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
-          if (current?.id !== desiredModelId || currentFast !== wantFast) {
+          if (current?.id !== desiredModelId || currentFast !== wantFast || needsBaseUrl) {
             try {
               const base = resolveModel(desiredModelId);
-              if (base) await entry.agentSession.setModel(wantFast ? withFastModeHeaders(base) : base);
+              if (base) {
+                const prepared = withCustomBaseUrl(wantFast ? withFastModeHeaders(base) : base);
+                await entry.agentSession.setModel(prepared);
+              }
             } catch (e) {
               swallow("pi: model switch", e);
             }
@@ -1724,7 +1736,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
               `[pi] provider refusal — retrying on fallback model ${fromId} -> ${fallbackId} session=${turn.session.id}: ${refusal}`,
             );
             const wantFast = wantsFastMode(turn.fastMode, fallbackId);
-            await entry.agentSession.setModel(wantFast ? withFastModeHeaders(fallback) : fallback);
+            await entry.agentSession.setModel(withCustomBaseUrl(wantFast ? withFastModeHeaders(fallback) : fallback));
             const active = entry.agentSession.model as { headers?: Record<string, string> } | undefined;
             entry.ref.fast = Boolean(active?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
             applyTurnEffort(entry.agentSession, turn.thinkingLevel ?? defaultInteractiveThinkingLevel(fallback));
