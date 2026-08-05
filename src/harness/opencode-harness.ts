@@ -31,6 +31,7 @@ export interface OpenCodeHarnessOptions {
   defaultModelId?: string;
   apiKey?: string;
   openaiApiKey?: string;
+  openaiBaseUrl?: string;
   scratchExec?: boolean;
   ownerAuthExec?: boolean;
   reachExec?: boolean;
@@ -51,6 +52,7 @@ export function openCodeHarnessConfigOptions(config: Config): OpenCodeHarnessOpt
     ...(config.modelId ? { defaultModelId: config.modelId } : {}),
     ...(config.anthropicApiKey ? { apiKey: config.anthropicApiKey } : {}),
     ...(config.openaiApiKey ? { openaiApiKey: config.openaiApiKey } : {}),
+    ...(config.openaiBaseUrl ? { openaiBaseUrl: config.openaiBaseUrl } : {}),
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
   };
@@ -642,7 +644,7 @@ export function createOpenCodeHarness(opts: OpenCodeHarnessOptions = {}): Harnes
             openai: {
               options: {
                 apiKey: opts.openaiApiKey ?? "",
-                ...(process.env.OPENAI_BASE_URL ? { baseURL: process.env.OPENAI_BASE_URL } : {}),
+                ...(opts.openaiBaseUrl ? { baseURL: opts.openaiBaseUrl } : {}),
               },
             },
           },

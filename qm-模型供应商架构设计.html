@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>qm 模型与供应商架构设计 · harness 级供应商覆盖方案</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f6f9fc; color: #1e293b; line-height: 1.7; padding: 2rem 1rem; }
+  .container { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 24px; box-shadow: 0 20px 40px -12px rgba(0,0,0,.1); padding: 2.8rem 3rem; }
+  h1 { font-size: 1.9rem; font-weight: 700; color: #0f172a; letter-spacing: -.02em; }
+  .subtitle { font-size: 1rem; color: #64748b; margin: .4rem 0 2rem; padding-bottom: 1.2rem; border-bottom: 1px solid #e9eef3; }
+  h2 { font-size: 1.4rem; font-weight: 700; margin: 2.8rem 0 .8rem; color: #0f172a; padding-left: .8rem; border-left: 4px solid #3b82f6; }
+  h3 { font-size: 1.08rem; font-weight: 700; margin: 1.7rem 0 .5rem; color: #1e293b; }
+  h4 { font-size: .98rem; font-weight: 700; margin: 1.1rem 0 .4rem; color: #334155; }
+  p { color: #334155; margin: .5rem 0; }
+  ul, ol { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin-bottom: .3rem; }
+  strong { color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .9rem; }
+  th { background: #f1f5f9; text-align: left; padding: .65rem 1rem; font-weight: 600; color: #0f172a; border-bottom: 2px solid #d1d9e6; }
+  td { padding: .65rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  code { background: #f1f5f9; border-radius: 5px; padding: .1rem .4rem; font-size: .84em; font-family: ui-monospace, Consolas, monospace; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 1.1rem 1.3rem; overflow-x: auto; font-size: .82rem; line-height: 1.55; margin: .8rem 0; font-family: ui-monospace, Consolas, monospace; }
+  pre code { background: none; color: inherit; padding: 0; font-size: inherit; }
+  .pain { background: #fef2f2; border-left: 4px solid #dc2626; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .fix { background: #f0fdf4; border-left: 4px solid #16a34a; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .result { background: #eff6ff; border-left: 4px solid #3b82f6; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .step { border: 1.5px solid #e2e8f0; border-radius: 14px; margin: 1.3rem 0; overflow: hidden; }
+  .step .sh { background: #f8fafc; padding: .7rem 1.3rem; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: .6rem; font-size: .98rem; }
+  .step .sh .no { flex: 0 0 1.7rem; height: 1.7rem; border-radius: 50%; background: #3b82f6; color: #fff; font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+  .step .sb { padding: .6rem 1.3rem 1rem; }
+  .actor { display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .72rem; font-weight: 700; border-radius: 999px; padding: .1rem .55rem; margin-right: .3rem; }
+  .principles { counter-reset: pr; }
+  .principle { display: flex; gap: 1rem; margin: 1rem 0; padding: 1rem 1.2rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
+  .principle::before { counter-increment: pr; content: "P" counter(pr); flex: 0 0 2.4rem; height: 2.4rem; border-radius: 8px; background: #0f172a; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem; }
+  .principle .pt { font-weight: 700; color: #0f172a; }
+  .principle .pd { font-size: .92rem; color: #475569; margin-top: .15rem; }
+  .adr { border: 1px solid #e2e8f0; border-radius: 14px; margin: 1.2rem 0; overflow: hidden; }
+  .adr .adr-head { background: #f1f5f9; padding: .7rem 1.2rem; font-weight: 700; color: #0f172a; }
+  .adr .adr-body { padding: .9rem 1.2rem 1rem; }
+  .adr .row { margin: .45rem 0; font-size: .93rem; }
+  .toc { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.2rem 1.6rem; margin: 1.5rem 0; }
+  .toc a { color: #2563eb; text-decoration: none; font-size: .92rem; }
+  .toc li { margin-bottom: .25rem; }
+  .flow { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .8rem 0; }
+  .flow .node { background: #eff6ff; border: 1.5px solid #93c5fd; color: #1d4ed8; border-radius: 10px; padding: .45rem .9rem; font-size: .88rem; font-weight: 600; }
+  .flow .node.gray { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+  .flow .node.green { background: #f0fdf4; border-color: #86efac; color: #15803d; }
+  .flow .arrow { color: #94a3b8; font-size: 1.1rem; }
+  .tag { display: inline-block; font-size: .72rem; font-weight: 700; border-radius: 6px; padding: .08rem .5rem; margin-left: .4rem; vertical-align: middle; }
+  .tag.new { background: #dcfce7; color: #15803d; }
+  .tag.mod { background: #fef9c3; color: #a16207; }
+  .tag.kee { background: #e2e8f0; color: #475569; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>qm 模型与供应商架构设计</h1>
+<div class="subtitle">harness 级供应商覆盖方案（cc-switch 式）· 中间态：全局默认 + per-harness 覆盖 · 基于源码现状 v1（2026-08）</div>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#bg">背景：现状架构与它的设计意图</a></li>
+  <li><a href="#problem">问题：企业多工具场景的三个弱点</a></li>
+  <li><a href="#goal">设计目标与原则</a></li>
+  <li><a href="#concept">概念模型：模型 / 供应商 / harness 三层</a></li>
+  <li><a href="#schema">配置 Schema</a></li>
+  <li><a href="#flow">数据流：解析 / Web UI / Turn 校验 / Key</a></li>
+  <li><a href="#code">代码改动点</a></li>
+  <li><a href="#admin">Admin 管理界面</a></li>
+  <li><a href="#migrate">兼容与迁移</a></li>
+  <li><a href="#verify">验证方案</a></li>
+  <li><a href="#risk">取舍与风险</a></li>
+</ol>
+</div>
+
+<h2 id="bg">1. 背景：现状架构与它的设计意图</h2>
+
+<p>qm 当前采用<strong>单一事实源</strong>架构：模型与供应商都是全局的，harness 只是消费方。</p>
+
+<pre><code>MODEL_REGISTRY  全局唯一模型目录（id → clone 模板 / 成本 / 上下文窗口）
+MODEL_PROVIDERS 全局唯一供应商表（anthropic / openai / openrouter / opencode-go）
+        ↓ harness 只是过滤层
+pi / opencode / claude / codex   消费同一目录，按 key 可用性 + 兼容性筛选</code></pre>
+
+<p>关键机制（源码事实）：</p>
+<table>
+<tr><th>机制</th><th>位置</th><th>说明</th></tr>
+<tr><td>模型目录</td><td><code>src/model/pi-models.ts</code> → <code>MODEL_REGISTRY</code></td><td>每个条目 <code>clone.template</code> 指向 pi 内置模型定义，<strong>供应商从模板继承</strong>（clone gpt-5.5 → provider=openai）</td></tr>
+<tr><td>供应商表</td><td><code>MODEL_PROVIDERS</code>（<code>as const</code>）</td><td><code>anthropic / openai / openrouter / opencode-go</code>（后者为本仓库新增）</td></tr>
+<tr><td>供应商可用性</td><td><code>modelProviderAvailabilityFor(harness, configKeys, managedKeys)</code></td><td>harness 只决定"用哪组 key"（pi 用 managed、opencode 排除 openrouter 等），<strong>供应商本体仍是全局的</strong></td></tr>
+<tr><td>模型兼容性</td><td><code>modelSupportedByHarness(id, harness)</code></td><td>pi/opencode/mock 认全部；claude 只认 anthropic 系；codex 只认 openai 系</td></tr>
+<tr><td>默认模型兜底</td><td><code>defaultModelForHarness(harness, configured, providers)</code></td><td>配置的 → 全局默认（claude-opus-5 / gpt-5.6-sol）→ 可服务模型，自动降级</td></tr>
+<tr><td>Web UI 分组</td><td><code>src/api/routes/surface.ts</code> → <code>modelsByHarness</code>；<code>plugins/web-ui/src/model-options.ts</code></td><td>模型<strong>已按 harness 分组展示</strong>（value=<code>harnessId:modelId</code>），但分组只影响展示与过滤</td></tr>
+<tr><td>Key 管理</td><td><code>src/config.ts</code>（env）+ <code>src/wiring.ts</code>（credential fallback）+ admin <code>model-providers.ts</code>（验证端点）</td><td>一套凭据服务所有 harness</td></tr>
+<tr><td>模型配置表</td><td><code>webui_model_configs</code>（<code>wiring.ts:429</code>）</td><td>org 级模型允许列表（白名单）</td></tr>
+</table>
+
+<h3>设计意图</h3>
+<div class="principles">
+<div class="principle"><div><div class="pt">统一运维面</div><div class="pd">operator 只在一个地方管理模型与 key，不必理解每个 harness 的模型生态（models.dev / Claude Code 目录 / Codex 目录）。</div></div></div>
+<div class="principle"><div><div class="pt">模型 ID 稳定</div><div class="pd">裸 ID（<code>deepseek-v4-flash</code>）贯穿 web / Slack / turn API，切换 harness 不换 ID，用户语义恒定。</div></div></div>
+<div class="principle"><div><div class="pt">元数据集中</div><div class="pd">成本、上下文窗口、maxTokens 集中在 <code>MODEL_REGISTRY</code>，计费与 token 限制全平台统一。</div></div></div>
+<div class="principle"><div><div class="pt">默认模型自动兜底</div><div class="pd"><code>defaultModelForHarness</code> 依据"配置的 + 供应商可用 + harness 兼容"自动选默认模型，减少 operator 配置负担。</div></div></div>
+<div class="principle"><div><div class="pt">Key 集中管理</div><div class="pd">一套凭据服务所有 harness（pi 用 anthropic key、codex 用 openai key），审计面收敛。</div></div></div>
+</div>
+
+<div class="result"><strong>定位</strong>：qm 被设计为<strong>平台化模型消费入口</strong>——供应商是实现细节，模型目录是产品面。这在"qm 统一供给模型、强成本治理"的假设下是合理的。</div>
+
+<h2 id="problem">2. 问题：企业多工具场景的三个弱点</h2>
+
+<div class="pain"><strong>弱点 1 · 供应商与模型强绑定</strong><br>
+同一模型不能同时走多个供应商。deepseek 想同时用官方端点 / opencode 网关 / 自建中转——全局注册表只允许一个模板，只能选其一。</div>
+
+<div class="pain"><strong>弱点 2 · harness 无法独立定制供应商</strong><br>
+opencode 想用自己 models.dev 的完整目录、claude-code 想走专属中转站——都必须塞进全局 <code>MODEL_REGISTRY</code>，且要改模板才能改端点。</div>
+
+<div class="pain"><strong>弱点 3 · 模板隐含供应商 → 错位风险</strong><br>
+deepseek-v4-flash 曾被注册为 clone gpt-5.5（<code>GPT_56_CLONE</code>），供应商被带偏到 openai，导致 opencode harness 把请求发往 api.openai.com。这是"供应商=模板属性"架构的固有坑，本次修复（改指 opencode-go 模板）只是又一次打补丁。</div>
+
+<div class="pain"><strong>弱点 4 · 新增供应商侵入面大</strong><br>
+新增 opencode-go 供应商需同步改：<code>MODEL_PROVIDERS</code>、<code>ModelProviderAvailability</code>、<code>modelServiceable</code>、<code>ALL_PROVIDERS_AVAILABLE</code>、<code>onlyProvider</code>、config、credential store、admin 验证端点、5 个测试文件。每加一个供应商，全链重来一遍。</div>
+
+<h2 id="goal">3. 设计目标与原则</h2>
+
+<div class="result"><strong>目标</strong>：在保留现状语义的前提下，增加一层<strong>harness 级供应商覆盖</strong>——每个 harness 可以声明自己的供应商列表（cc-switch 式：type / baseURL / apiKeyEnv / 模型列表），未声明时回落全局默认，行为与现在完全一致。</div>
+
+<div class="principles">
+<div class="principle"><div><div class="pt">无配置不变化</div><div class="pd">没有任何 harness 级配置时，系统行为与现状逐字节一致——兼容性是第一约束。</div></div></div>
+<div class="principle"><div><div class="pt">供应商是覆盖层，不是替换层</div><div class="pd">全局 <code>MODEL_REGISTRY</code> 保留为默认目录；harness 级供应商按模型 id 覆盖端点 / key / type。</div></div></div>
+<div class="principle"><div><div class="pt">模型 ID 语义不变</div><div class="pd">web / turn API 仍用裸 ID；供应商选择从"全局模板"变为"按 harness 解析"，对用户透明。</div></div></div>
+<div class="principle"><div><div class="pt">Key 语义收敛到供应商</div><div class="pd">每个供应商声明自己的 <code>apiKeyEnv</code>，认证从"全局 key"变为"供应商级 key"，审计更清晰。</div></div></div>
+<div class="principle"><div><div class="pt">harness 原生生态保留</div><div class="pd">opencode 原生 provider（依赖 models.dev）、claude-code 官方目录等以 <code>native</code> 类型存在，标注其外部依赖。</div></div></div>
+</div>
+
+<h2 id="concept">4. 概念模型：模型 / 供应商 / harness 三层</h2>
+
+<div class="flow">
+  <span class="node gray">模型 ID（裸）<br><small>deepseek-v4-flash</small></span>
+  <span class="node">供应商（harness 级）<br><small>type + baseUrl + apiKeyEnv + models</small></span>
+  <span class="node green">请求<br><small>baseUrl + key</small></span>
+</div>
+
+<div class="flow">
+  <span class="node">harness: pi</span>
+  <span class="arrow">→</span>
+  <span class="node">providers.pi[opencode-go]</span>
+  <span class="arrow">→</span>
+  <span class="node green">opencode.ai/zen/go/v1</span>
+  <span class="node gray">+ OPENCODE_API_KEY</span>
+</div>
+
+<div class="flow">
+  <span class="node">harness: claude</span>
+  <span class="arrow">→</span>
+  <span class="node">providers.claude[my-gateway]</span>
+  <span class="arrow">→</span>
+  <span class="node green">gateway.example.com/v1</span>
+  <span class="node gray">+ GATEWAY_KEY</span>
+</div>
+
+<h3>解析优先级（核心不变量）</h3>
+<pre><code>resolveModelForHarness(id, harnessId)
+  1. harness 级供应商配置中查 id           → 命中：构造模型（provider=该供应商 id，baseUrl/key 来自供应商）
+  2. 全局 MODEL_REGISTRY 查 id            → 命中：现状行为（模板隐含供应商）
+  3. 都没有                              → undefined（与现状一致）</code></pre>
+
+<h3>供应商类型</h3>
+<table>
+<tr><th>type</th><th>语义</th><th>baseUrl</th><th>适用 harness</th></tr>
+<tr><td><code>openai-compatible</code></td><td>OpenAI 兼容网关</td><td>必填（如 <code>opencode.ai/zen/go/v1</code>）</td><td>pi / opencode / codex</td></tr>
+<tr><td><code>anthropic-compatible</code></td><td>Anthropic 兼容网关（含中转站）</td><td>必填</td><td>pi / claude</td></tr>
+<tr><td><code>native</code></td><td>走 harness 原生生态（opencode 内置 provider、models.dev 等）</td><td>忽略（由 harness 决定）</td><td>opencode / claude / codex</td></tr>
+</table>
+
+<h2 id="schema">5. 配置 Schema</h2>
+
+<p>配置来源：<strong>env（<code>PROVIDERS</code>，config 驱动）→ admin 表（<code>harness_providers</code>，Postgres 持久化，可覆盖 env）</strong>。与现状一致：env 是兜底，admin 写入是权威。</p>
+
+<pre><code>// env: PROVIDERS（JSON），或 .env 分段
+PROVIDERS='
+{
+  "pi": {
+    "providers": [
+      {
+        "id": "opencode-go",
+        "type": "openai-compatible",
+        "baseUrl": "https://opencode.ai/zen/go/v1",
+        "apiKeyEnv": "OPENCODE_API_KEY",
+        "default": true,
+        "models": ["deepseek-v4-flash", "deepseek-v4-pro", "glm-5.2"]
+      },
+      {
+        "id": "anthropic",
+        "type": "anthropic-compatible",
+        "apiKeyEnv": "ANTHROPIC_API_KEY",
+        "models": ["claude-opus-5", "claude-sonnet-5"]
+      }
+    ]
+  },
+  "opencode": {
+    "providers": [
+      {
+        "id": "opencode-native",
+        "type": "native",
+        "apiKeyEnv": "OPENCODE_API_KEY",
+        "models": ["deepseek-v4-flash", "deepseek-v4-pro"]
+      }
+    ]
+  },
+  "claude": {
+    "providers": [
+      {
+        "id": "my-gateway",
+        "type": "anthropic-compatible",
+        "baseUrl": "https://gateway.example.com/v1",
+        "apiKeyEnv": "GATEWAY_KEY",
+        "models": ["claude-opus-5"]
+      }
+    ]
+  }
+}'</code></pre>
+
+<h3>内部类型</h3>
+<pre><code>interface HarnessProvider {
+  id: string;
+  type: "openai-compatible" | "anthropic-compatible" | "native";
+  baseUrl?: string;
+  apiKeyEnv: string;
+  default?: boolean;
+  models: readonly string[];
+}
+
+interface HarnessProviderConfig {
+  harnessId: HarnessId;          // pi / opencode / claude / codex
+  providers: readonly HarnessProvider[];
+}
+
+interface ProviderOverrides {
+  // 模型 id → 覆盖后的端点/key（解析时用）
+  byModel: Map&lt;string, { providerId: string; baseUrl?: string; apiKeyEnv: string }&gt;;
+  // 供应商 id → key 可用性（校验时用）
+  availability: Map&lt;string, boolean&gt;;
+}</code></pre>
+
+<h2 id="flow">6. 数据流</h2>
+
+<div class="step">
+<div class="sh"><span class="no">1</span> 配置加载 <span class="tag mod">mod</span></div>
+<div class="sb">
+<p><span class="actor">config.ts</span> 解析 <code>PROVIDERS</code> env + <span class="actor">wiring.ts</span> 读 <code>harness_providers</code> 表（Postgres），合并出 <code>HarnessProviderConfig[]</code> 索引。env 与 admin 表同字段，admin 优先。</p>
+<p>key 可用性：每个供应商按 <code>apiKeyEnv</code> 检查 env / credential store，产出 <code>availability</code>（opencode-go 之类复用现有 <code>config.opencodeGoApiKey</code> 链路）。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">2</span> 模型解析 <span class="tag new">new</span></div>
+<div class="sb">
+<p>新增 <code>resolveModelForHarness(id, harnessId)</code>：</p>
+<pre><code>resolveModelForHarness(id, harnessId)
+  → ProviderOverrides.byModel.get(id) 命中？
+      → 构造 PiModel：
+          provider = providerId
+          baseUrl  = 供应商 baseUrl（native 类型则取全局模板的 baseUrl）
+          apiKey   = apiKeyEnv 对应的 key
+          compat / thinkingLevelMap 从全局模板继承（保留 deepseek 的 thinking 处理）
+      → 未命中：resolveModel(id)（现状，逐字节不变）</code></pre>
+<p>保留全局模板的 <code>compat</code> 与 <code>thinkingLevelMap</code> 继承——覆盖的是<strong>端点与凭据</strong>，不重复维护模型能力元数据（避免两处定义漂移）。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">3</span> Web UI 展示 <span class="tag mod">mod</span></div>
+<div class="sb">
+<p><span class="actor">surface.ts</span> 的 <code>modelsByHarness</code> 改为：harness 级供应商的 <code>models</code> 并集 + 全局目录中 <code>modelSupportedByHarness</code> 的模型，去重后按 harness 输出（value 仍是 <code>harnessId:modelId</code>，<span class="actor">model-options.ts</span> 无需改动）。</p>
+<p><code>modelCatalog</code> 的 provider 显示：覆盖后供应商 id 优先（如 <code>opencode-go</code>），否则用全局模板 provider——web UI 只读展示，不感知覆盖层。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">4</span> Turn 校验 <span class="tag mod">mod</span></div>
+<div class="sb">
+<p><code>modelServiceable(id, providers)</code> 增加 harness 维度：<code>modelServiceableForHarness(id, harnessId, providers)</code>——先查 harness 级供应商 availability（该供应商的 key 是否配置），未命中回落全局逻辑。turn 拒绝语维持现状（"provider isn't configured"），但依据变为供应商级 key。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">5</span> Harness 消费 <span class="tag mod">mod</span></div>
+<div class="sb">
+<table>
+<tr><th>harness</th><th>改动</th></tr>
+<tr><td>pi</td><td><code>pi-harness.ts</code> 改用 <code>resolveModelForHarness(id, "pi")</code>；apiKey 从供应商 <code>apiKeyEnv</code> 取（替代全局 <code>config.openaiApiKey</code> 单点）</td></tr>
+<tr><td>opencode</td><td><code>modelRef</code> 用覆盖后的 provider id；<code>native</code> 供应商走 opencode 内置 provider（models.dev 可达时）；openai-compatible 走 baseUrl 注入</td></tr>
+<tr><td>claude / codex</td><td>按供应商 <code>type</code> 生成等价 <code>ANTHROPIC_BASE_URL</code> / <code>OPENAI_BASE_URL</code> 注入（现状已有 <code>withCustomBaseUrl</code> 同构逻辑）</td></tr>
+</table>
+</div>
+</div>
+
+<h2 id="code">7. 代码改动点</h2>
+
+<table>
+<tr><th>文件</th><th>改动</th><th>性质</th></tr>
+<tr><td><code>src/model/pi-models.ts</code></td><td>新增 <code>resolveModelForHarness</code>、<code>modelServiceableForHarness</code>；<code>ProviderOverrides</code> 类型；保留 <code>resolveModel</code> 原样作为回落</td><td><span class="tag new">new</span></td></tr>
+<tr><td><code>src/model/provider-overrides.ts</code>（新）</td><td>配置解析（env → 索引）、admin 表读取合并、供应商 key availability 计算</td><td><span class="tag new">new</span></td></tr>
+<tr><td><code>src/config.ts</code></td><td>解析 <code>PROVIDERS</code> env → <code>harnessProviders</code></td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/wiring.ts</code></td><td><code>harness_providers</code> 表（Postgres durable map）接入；构造 ProviderOverrides</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/api/routes/surface.ts</code></td><td><code>modelsByHarness</code> / <code>modelCatalog</code> 用覆盖层合并</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/api/routes/admin/scope-config.ts</code></td><td>模型选项走覆盖层；供应商管理端点（<code>harness_providers</code> CRUD）</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/api/routes/admin/model-providers.ts</code></td><td>key 验证按 <code>type</code> 路由（openai-compatible → /models，anthropic-compatible → /v1/models，native → 跳过）</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/harness/pi-harness.ts</code></td><td>模型解析与 apiKey 取用走覆盖层</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>src/harness/opencode-harness.ts</code></td><td><code>modelRef</code> 用覆盖后的 provider id</td><td><span class="tag mod">mod</span></td></tr>
+<tr><td><code>plugins/web-ui/</code></td><td>无需改动（value/分组已按 harness）</td><td><span class="tag kee">keep</span></td></tr>
+<tr><td>admin UI（portal）</td><td>新增"模型供应商"管理页（见下节）</td><td><span class="tag new">new</span></td></tr>
+</table>
+
+<h2 id="admin">8. Admin 管理界面</h2>
+
+<p>新增"模型供应商"页（cc-switch 风格），挂载在 admin 下：</p>
+<ul>
+<li><strong>Harness 标签</strong>：pi / opencode / claude / codex 四个标签页，各自独立配置</li>
+<li><strong>供应商列表</strong>：卡片式列出（id / type / baseUrl / apiKeyEnv / 模型数），支持新增 / 编辑 / 删除 / 启用禁用</li>
+<li><strong>供应商表单</strong>：id、type（下拉）、baseUrl、apiKeyEnv（下拉选择已配 env 或手填）、模型多选（从全局目录 + 自定义输入）</li>
+<li><strong>Key 验证</strong>：调 <code>model-providers.ts</code> 验证端点，绿色"已验证"徽标</li>
+<li><strong>审计</strong>：供应商变更走现有 audit log（与 scope-config 同机制）</li>
+</ul>
+
+<h2 id="migrate">9. 兼容与迁移</h2>
+
+<h3>兼容性保证</h3>
+<div class="fix"><strong>零配置 = 现状</strong>：<code>PROVIDERS</code> env 为空、<code>harness_providers</code> 表为空 → <code>ProviderOverrides</code> 全空 → <code>resolveModelForHarness</code> 直接回落 <code>resolveModel</code>，<code>modelsByHarness</code>、turn 校验、默认模型选择逐字节不变。</div>
+
+<h3>迁移路径</h3>
+<table>
+<tr><th>阶段</th><th>内容</th><th>验收</th></tr>
+<tr><td><strong>阶段 0：自定义供应商（已实现 ✅）</strong></td><td><code>PROVIDERS</code> env 驱动：<code>src/model/custom-providers.ts</code>（解析 + models.json 渲染）+ <code>resolveModel</code> 覆盖（<code>customVariantFor</code>，compat/thinking 继承模板）+ <code>buildModelRuntime</code>（modelsPath + setRuntimeApiKey 注入）+ admin 只读展示</td><td>PROVIDERS 配置后 deepseek 走自定义端点；无 PROVIDERS 时行为不变；<code>test/custom-providers.test.ts</code> 3 项全绿</td></tr>
+<tr><td>阶段 1：配置驱动（harness 级）</td><td>harness 级供应商表（pi / opencode / claude / codex 各自覆盖层）</td><td>现有测试全绿；不同 harness 各走各端点</td></tr>
+<tr><td>阶段 2：admin CRUD</td><td><code>harness_providers</code> 表 + admin 界面 + 审计</td><td>admin 配供应商后重启不掉配置（durable）</td></tr>
+<tr><td>阶段 3：openrouter 远程目录迁移（可选）</td><td><code>model-catalog.ts</code> 远程目录并入供应商 <code>models</code> 语义</td><td>openrouter 模型仍可浏览选择</td></tr>
+</table>
+
+<h2 id="verify">10. 验证方案</h2>
+
+<ul>
+<li><strong>零配置回归</strong>：删掉 PROVIDERS，跑现有模型/供应商测试（admin-observability、model-registry、pi-models、webui-model-allowlist）+ typecheck + lint</li>
+<li><strong>覆盖层功能</strong>：pi 配 opencode-go 供应商（deepseek-v4-flash）→ web UI 模型下拉可见 → 发 turn 走 opencode.ai/zen/go/v1 → 工具调用 + thinking + 多轮回复正常</li>
+<li><strong>多供应商同模型</strong>：deepseek 在 pi 下走 opencode-go（key A），在 claude 下走 my-gateway（key B）→ 各自端点/凭据隔离</li>
+<li><strong>key 未配拒绝</strong>：供应商 key 缺失 → turn 拒绝且语文明确（沿用现有文案）</li>
+<li><strong>双写一致性</strong>：admin 改供应商 → env 兜底被覆盖 → 重启后配置保持</li>
+</ul>
+
+<h2 id="risk">11. 取舍与风险</h2>
+
+<table>
+<tr><th>取舍 / 风险</th><th>说明</th><th>缓解</th></tr>
+<tr><td>覆盖层不维护模型能力元数据</td><td>compat / thinkingLevelMap 仍继承全局模板，覆盖的是端点与 key</td><td>模板必须是"同一模型的最完整定义"（deepseek 已指到 opencode-go 模板，正确）</td></tr>
+<tr><td>native 类型仍依赖外部网络</td><td>opencode 的 models.dev 在本环境不可达，native 供应商实际不可用</td><td>文档标注；生产环境若有可达网络自然可用；openai-compatible 类型不受影响</td></tr>
+<tr><td>Key 语义从"全局"变"per-harness per-provider"</td><td>审计与合规视角更清晰，但运维要理解多 key 关系</td><td>admin 界面按供应商展示 key 来源（env / admin 表 / 继承），验证徽标可视化</td></tr>
+<tr><td>模型目录膨胀</td><td>每个供应商声明 models，可能重复</td><td>解析时按 harness 去重 + 排序；web UI 已有 seen 去重</td></tr>
+<tr><td>改动侵入现有 harness 消费点</td><td>pi-harness / opencode-harness / surface.ts 三处解析点</td><td>全部收敛到 <code>resolveModelForHarness</code> 一个入口，harness 只换函数名</td></tr>
+</table>
+
+<div class="result"><strong>结论</strong>：本方案是"平台化统一目录"与"工具各自生态"的折中——全局目录保留（默认、成本、兜底），harness 级供应商覆盖层补齐多工具多网关场景（cc-switch 式）。无配置零变化，有配置按 harness 路由，符合企业既有部署的平滑演进。</div>
+
+</div>
+</body>
+</html>

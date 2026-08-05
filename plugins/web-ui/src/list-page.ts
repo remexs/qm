@@ -1,5 +1,4 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { t } from "../../chassis/src/i18n.ts";
 import { live } from "lit/directives/live.js";
 import { ArrowLeft, Plus, RefreshCw, Search } from "lucide";
 import { icon } from "./ui";

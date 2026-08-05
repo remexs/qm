@@ -1,4 +1,5 @@
 import { isModelProvider, type ModelProvider } from "../../../model/pi-models.ts";
+import { customProviders, apiKeyFor } from "../../../model/custom-providers.ts";
 import { selectableModelCatalog } from "../../../model/model-catalog.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
@@ -55,6 +56,14 @@ export async function getModelProviders(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, {
     providers: await ctx.deps.modelCredentials.statuses(),
     models: await selectableModelCatalog(ctx.deps.modelCredentialFetch),
+    customProviders: customProviders().map((provider) => ({
+      id: provider.id,
+      name: provider.name ?? provider.id,
+      baseUrl: provider.baseUrl,
+      apiKeyEnv: provider.apiKeyEnv ?? null,
+      configured: Boolean(apiKeyFor(provider)),
+      models: provider.models,
+    })),
   });
 }
 

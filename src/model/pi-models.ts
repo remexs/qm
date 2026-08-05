@@ -1,5 +1,6 @@
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { customProviders } from "./custom-providers.ts";
 
 const getModel = getBuiltinModel as unknown as (provider: string, id: string) => Model<Api> | undefined;
 
@@ -144,6 +145,12 @@ function cloneModel(model: PiModel, id: string, name: string, overrides: Partial
 }
 
 export function resolveModel(id: string): PiModel | undefined {
+  const base = resolveBuiltinModel(id);
+  if (!base) return undefined;
+  return customVariantFor(id, base) ?? base;
+}
+
+function resolveBuiltinModel(id: string): PiModel | undefined {
   const entry = REGISTRY_BY_ID.get(id);
   if (entry?.clone) {
     const template = builtinModel(entry.clone.template);
@@ -161,6 +168,12 @@ export function resolveModel(id: string): PiModel | undefined {
       : undefined;
   }
   return builtinModel(id);
+}
+
+function customVariantFor(id: string, base: PiModel): PiModel | undefined {
+  const provider = customProviders().find((entry) => entry.models.includes(id));
+  if (!provider) return undefined;
+  return cloneModel(base, id, base.name, { provider: provider.id, baseUrl: provider.baseUrl });
 }
 
 export function auxiliaryModelForProvider(provider: string): string | undefined {

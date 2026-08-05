@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
+import { apiKeyFor, customProviders, renderModelsJson } from "../model/custom-providers.ts";
 
 type LegacyThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const LEGACY_THINKING_LEVELS = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh"]);
@@ -85,6 +86,7 @@ export interface PiHarnessOptions {
   apiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
+  openaiBaseUrl?: string;
   resolveProviderKeys?: () => Promise<ProviderKeys>;
   tempDirPrefix?: string;
   captureRequests?: boolean;
@@ -110,6 +112,7 @@ export function piHarnessConfigOptions(config: Config): PiHarnessOptions {
     ...(config.anthropicApiKey ? { apiKey: config.anthropicApiKey } : {}),
     ...(config.openaiApiKey ? { openaiApiKey: config.openaiApiKey } : {}),
     ...(config.openrouterApiKey ? { openrouterApiKey: config.openrouterApiKey } : {}),
+    ...(config.openaiBaseUrl ? { openaiBaseUrl: config.openaiBaseUrl } : {}),
     captureRequests: config.piCaptureRequests,
     systemCacheSplit: config.piSystemCacheSplit,
     ...coreToolOptions(config),
@@ -981,12 +984,31 @@ async function buildModelRuntime(keys: ProviderKeys | string): Promise<ModelRunt
   const k: ProviderKeys = typeof keys === "string" ? { anthropic: keys } : keys;
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
+    modelsPath: customModelsPath(),
   });
   if (k.anthropic) await runtime.setRuntimeApiKey("anthropic", k.anthropic, { allowNetwork: false });
   if (k.openai) await runtime.setRuntimeApiKey("openai", k.openai, { allowNetwork: false });
   if (k.openrouter) await runtime.setRuntimeApiKey("openrouter", k.openrouter, { allowNetwork: false });
+  for (const provider of customProviders()) {
+    const key = apiKeyFor(provider);
+    if (key) await runtime.setRuntimeApiKey(provider.id, key, { allowNetwork: false });
+  }
   return runtime;
+}
+
+let modelsJsonPath: string | undefined;
+let modelsJsonContent: string | undefined;
+
+function customModelsPath(): string | undefined {
+  const providers = customProviders();
+  if (!providers.length) return undefined;
+  const content = renderModelsJson(providers);
+  if (modelsJsonContent !== content || !modelsJsonPath) {
+    modelsJsonPath = join(tmpdir(), `qm-models-${process.pid}.json`);
+    writeFileSync(modelsJsonPath, content);
+    modelsJsonContent = content;
+  }
+  return modelsJsonPath;
 }
 
 export async function oneShot(
@@ -1155,10 +1177,9 @@ function withFastModeHeaders(model: Model<Api>): Model<Api> {
   return { ...model, headers: { ...model.headers, "anthropic-beta": beta } };
 }
 
-function withCustomBaseUrl(model: Model<Api>): Model<Api> {
-  const base = process.env.OPENAI_BASE_URL?.trim();
-  if (!base || model.provider !== "openai") return model;
-  return { ...model, baseUrl: base };
+function withCustomBaseUrl(model: Model<Api>, baseUrl: string | undefined): Model<Api> {
+  if (!baseUrl || model.provider !== "openai") return model;
+  return { ...model, baseUrl };
 }
 
 function applyEffortAliases(model: unknown): void {
@@ -1471,7 +1492,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
           const desiredModelId = turn.model ?? resolveModelId(turn.scopeLabel);
           const wantFast = wantsFastMode(turn.fastMode, desiredModelId);
           const current = entry.agentSession.model as { id?: string; headers?: Record<string, string>; baseUrl?: string } | undefined;
-          const desiredBase = process.env.OPENAI_BASE_URL?.trim();
+          const desiredBase = opts?.openaiBaseUrl;
           const needsBaseUrl =
             desiredBase !== undefined && resolveModel(desiredModelId)?.provider === "openai" && current?.baseUrl !== desiredBase;
           const currentFast = Boolean(current?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
@@ -1479,7 +1500,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
             try {
               const base = resolveModel(desiredModelId);
               if (base) {
-                const prepared = withCustomBaseUrl(wantFast ? withFastModeHeaders(base) : base);
+                const prepared = withCustomBaseUrl(wantFast ? withFastModeHeaders(base) : base, opts?.openaiBaseUrl);
                 await entry.agentSession.setModel(prepared);
               }
             } catch (e) {
@@ -1736,7 +1757,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
               `[pi] provider refusal — retrying on fallback model ${fromId} -> ${fallbackId} session=${turn.session.id}: ${refusal}`,
             );
             const wantFast = wantsFastMode(turn.fastMode, fallbackId);
-            await entry.agentSession.setModel(withCustomBaseUrl(wantFast ? withFastModeHeaders(fallback) : fallback));
+            await entry.agentSession.setModel(withCustomBaseUrl(wantFast ? withFastModeHeaders(fallback) : fallback, opts?.openaiBaseUrl));
             const active = entry.agentSession.model as { headers?: Record<string, string> } | undefined;
             entry.ref.fast = Boolean(active?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
             applyTurnEffort(entry.agentSession, turn.thinkingLevel ?? defaultInteractiveThinkingLevel(fallback));

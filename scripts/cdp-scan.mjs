@@ -43,7 +43,7 @@ async function scan(url, name) {
     for (const line of text.split("\n")) {
       const t = line.trim();
       if (!t || t.length < 3) continue;
-      if (/^[\u4e00-\u9fff0-9\s，。！？、；：""''（）—…·%$&@#+=/\\\-_.,;:!?'"()\[\]{}<>^~|`]+$/.test(t)) continue;
+      if (/^[\u4e00-\u9fff0-9\s，。！？、；：""''（）—…·%$&@#+=/\\\-_.,;:!?'"()[]{}<>^~|`]+$/.test(t)) continue;
       if (/[A-Za-z]{2}/.test(t)) lines.push(t);
     }
     samples.push({ label, english: [...new Set(lines)] });

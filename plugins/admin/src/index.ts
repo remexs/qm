@@ -30,7 +30,6 @@ const BASE_HTML = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "../public/index.html"),
   "utf8",
 ).replaceAll("__ADMIN_BASE__", () => ADMIN_BASE_PATH);
-const ADMIN_SCRIPT = BASE_HTML.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
 
 async function fetchBrand(): Promise<OrgBranding> {
   const corePath = withSourceAuthNonce("/v1/surface-config", CORE_SIGNING_SECRET);

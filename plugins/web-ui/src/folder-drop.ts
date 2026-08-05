@@ -1,4 +1,3 @@
-import { t } from "../../chassis/src/i18n.ts";
 export interface DropEntryLike {
   isFile: boolean;
   isDirectory: boolean;
