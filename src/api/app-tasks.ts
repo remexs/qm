@@ -1,6 +1,7 @@
 import type { BusinessTaskStore, TaskMutation } from "../tasks/business-task.ts";
 
 import type { AppDeps } from "./app-types.ts";
+import { projectScopeId } from "../projects/project-store.ts";
 
 export interface CreateTaskMethodInput {
   projectId: string;
@@ -58,7 +59,22 @@ export function createTaskMethods(
   return {
     async createTask(principalId, input) {
       if (!(await isProjectMember(input.projectId, principalId))) return null;
-      return deps.businessTasks ? deps.businessTasks.create({ ...input, actorId: principalId }) : null;
+      const task = deps.businessTasks ? await deps.businessTasks.create({ ...input, actorId: principalId }) : null;
+      if (task && deps.sessions) {
+        try {
+          const session = await deps.sessions.getOrCreateByThread(
+            task.threadRef,
+            "dm",
+            projectScopeId(task.projectId),
+            undefined,
+            "web",
+          );
+          await deps.sessions.updateTitle(session.id, task.title);
+        } catch {
+          void 0;
+        }
+      }
+      return task;
     },
 
     async listTasks(principalId, filter) {

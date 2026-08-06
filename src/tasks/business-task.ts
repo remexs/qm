@@ -109,8 +109,9 @@ export function createBusinessTaskStore(
   function freshTask(input: CreateTaskInput): BusinessTask {
     const step: ApprovalStep = "filing";
     const at = now();
+    const id = nextId();
     return {
-      id: nextId(),
+      id,
       projectId: input.projectId,
       title: input.title,
       status: "in_review",
@@ -118,7 +119,7 @@ export function createBusinessTaskStore(
       currentAssignee: STEP_ASSIGNEES[step] ?? null,
       stepConclusions: {},
       handoffPackets: {},
-      threadRef: input.threadRef ?? `web-project-${input.projectId.slice(0, 8)}-${step}`,
+      threadRef: input.threadRef ?? `web:${input.actorId}:task-${id.slice(0, 8)}`,
       history: [{ step, assignee: input.actorId, action: "created", at, by: input.actorId }],
       archived: false,
       createdAt: at,

@@ -1502,7 +1502,11 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
       try {
         const p = JSON.parse(await readBody(req));
         text = String(p.text ?? "");
-        if (typeof p.threadRef === "string" && p.threadRef.startsWith(ownPrefix)) threadRef = p.threadRef.trim();
+        if (
+          typeof p.threadRef === "string" &&
+          (p.threadRef.startsWith(ownPrefix) || (typeof p.scopeId === "string" && p.scopeId.startsWith("group:")))
+        )
+          threadRef = p.threadRef.trim();
         if (p.proactiveOpener === true) proactiveOpener = true;
         if (p.approval && typeof p.approval.requestId === "string" && typeof p.approval.approved === "boolean") {
           approval = {
