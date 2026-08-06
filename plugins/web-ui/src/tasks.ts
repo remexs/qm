@@ -47,7 +47,8 @@ let advancingTask: { id: string; step: string } | null = null;
 let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
-let viewMode: "list" | "board" = "list";
+let viewMode: "list" | "board" = "board";
+let viewTab: "flow" | "mine" = "flow";
 const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
 let conversationLoading = false;
 
@@ -180,7 +181,7 @@ function detailView(task: TaskView): TemplateResult {
   const history = [...task.history].reverse();
   return html`<div class="task-detail">
     <div class="task-detail-head">
-      <button class="icon-btn" type="button" title=${t("Back")} @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
+      <button class="icon-btn" type="button" title=${t("Close")} @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
         ${icon(ChevronLeft, 18)}
       </button>
       <h3>${task.title}</h3>
@@ -298,16 +299,89 @@ function conversationRow(m: { role: string; text: string; at: number }): Templat
 }
 
 function boardView(): TemplateResult {
-  const columns = [...APPROVAL_STEPS.filter((s) => s !== "done"), "approved"];
+  const columns = [
+    { key: "filing", label: t("备案") },
+    { key: "survey", label: t("勘察") },
+    { key: "chief_review", label: t("部长审批") },
+    { key: "handoff", label: t("转治理部") },
+    { key: "qualification", label: t("资质审核") },
+    { key: "final_review", label: t("最终审批") },
+    { key: "approved", label: t("已通过") },
+    { key: "returned", label: t("已退回") },
+  ];
   return html`<div class="task-board">
     ${columns.map((col) => {
-      const colTasks = taskList.filter((t) => (col === "approved" ? t.status === "approved" : t.currentStep === col));
+      const colTasks = tasksForColumn(col.key);
       return html`<div class="board-col">
-        <div class="board-col-head"><span>${STEP_LABELS[col] ?? col}</span><span class="board-count">${colTasks.length}</span></div>
-        <div class="board-col-body">${colTasks.map(taskCard)}</div>
+        <div class="board-col-head"><span>${col.label}</span><span class="board-count">${colTasks.length}</span></div>
+        <div class="board-col-body">
+          ${colTasks.length
+            ? colTasks.map(boardCard)
+            : html`<div class="board-empty">—</div>`}
+        </div>
       </div>`;
     })}
   </div>`;
+}
+
+function listContentView(): TemplateResult {
+  if (viewTab === "mine") return html`<div class="task-board-wrap mine">${mineBoard()}</div>`;
+  if (viewMode === "board") return html`<div class="task-board-wrap">${boardView()}</div>`;
+  return html`<div class="task-grid">
+    ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
+  </div>`;
+}
+
+function mineBoard(): TemplateResult {
+  const me = appState.me?.user ?? "";
+  const columns = [
+    {
+      key: "todo",
+      label: t("我的待办"),
+      tasks: taskList.filter((t) => t.currentAssignee === me && t.status === "in_review"),
+    },
+    {
+      key: "doing",
+      label: t("进行中"),
+      tasks: taskList.filter(
+        (t) =>
+          t.currentAssignee === me &&
+          t.status === "in_review" &&
+          t.history?.some((h) => h.assignee === me && h.action === "advanced"),
+      ),
+    },
+    {
+      key: "done",
+      label: t("已办"),
+      tasks: taskList.filter((t) => t.history?.some((h) => h.assignee === me) && t.status !== "in_review"),
+    },
+    {
+      key: "returned",
+      label: t("已退回"),
+      tasks: taskList.filter((t) => t.status === "returned" && t.currentAssignee === me),
+    },
+  ];
+  return html`<div class="task-board mine">
+    ${columns.map((col) => html`<div class="board-col">
+      <div class="board-col-head"><span>${col.label}</span><span class="board-count">${col.tasks.length}</span></div>
+      <div class="board-col-body">
+        ${col.tasks.length ? col.tasks.map(boardCard) : html`<div class="board-empty">—</div>`}
+      </div>
+    </div>`)}
+  </div>`;
+}
+
+function tasksForColumn(key: string): TaskView[] {
+  if (key === "approved") return taskList.filter((t) => t.status === "approved");
+  if (key === "returned") return taskList.filter((t) => t.status === "returned");
+  return taskList.filter((t) => t.currentStep === key);
+}
+
+function boardCard(task: TaskView): TemplateResult {
+  return html`<button class="board-card" type="button" @click=${() => void openTask(task.id)}>
+    <div class="board-card-title">${task.title}</div>
+    <div class="board-card-meta">${t("负责人")}: ${task.currentAssignee ?? "—"}</div>
+  </button>`;
 }
 
 function drawTasksPage(): void {
@@ -318,9 +392,7 @@ function drawTasksPage(): void {
     appState.mainEl.replaceChildren(tasksPageHost);
   }
   const task = selectedTask();
-  const content = task
-    ? detailView(task)
-    : html`
+  const content = html`
         <div class="tasks-toolbar">
           <select
             class="project-select"
@@ -334,6 +406,8 @@ function drawTasksPage(): void {
             <option value="">${t("选择项目…")}</option>
             ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
           </select>
+          <button class="btn ${viewTab === "flow" ? "active" : ""}" type="button" @click=${() => { viewTab = "flow"; drawTasksPage(); }}>${t("任务流转")}</button>
+          <button class="btn ${viewTab === "mine" ? "active" : ""}" type="button" @click=${() => { viewTab = "mine"; drawTasksPage(); }}>${t("我的任务")}</button>
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
@@ -351,19 +425,20 @@ function drawTasksPage(): void {
             </div>`
           : nothing}
         ${taskNotice ? html`<div class="notice error">${taskNotice}</div>` : nothing}
-        ${
-          viewMode === "board"
-            ? html`<div class="task-board-wrap">${boardView()}</div>`
-            : html`<div class="task-grid">
-                ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
-              </div>`
-        }
+        ${listContentView()}
       `;
   render(
     html`<div class="list-page-head">
         <h1 class="pane-title">${t("Tasks")}</h1>
       </div>
       ${content}
+      ${task
+        ? html`<div class="task-overlay" @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
+            <div class="task-modal" @click=${(e: Event) => e.stopPropagation()}>
+              ${detailView(task)}
+            </div>
+          </div>`
+        : nothing}
     </div>`,
     tasksPageHost,
   );
