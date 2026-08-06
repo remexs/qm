@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>qm 业务任务与交接架构方案</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f6f9fc; color: #1e293b; line-height: 1.7; padding: 2rem 1rem; }
+  .container { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 24px; box-shadow: 0 20px 40px -12px rgba(0,0,0,.1); padding: 2.8rem 3rem; }
+  h1 { font-size: 1.9rem; font-weight: 700; color: #0f172a; letter-spacing: -.02em; }
+  .subtitle { font-size: 1rem; color: #64748b; margin: .4rem 0 2rem; padding-bottom: 1.2rem; border-bottom: 1px solid #e9eef3; }
+  h2 { font-size: 1.4rem; font-weight: 700; margin: 2.8rem 0 .8rem; color: #0f172a; padding-left: .8rem; border-left: 4px solid #3b82f6; }
+  h3 { font-size: 1.08rem; font-weight: 700; margin: 1.7rem 0 .5rem; color: #1e293b; }
+  h4 { font-size: .98rem; font-weight: 700; margin: 1.1rem 0 .4rem; color: #334155; }
+  p { color: #334155; margin: .5rem 0; }
+  ul, ol { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin-bottom: .3rem; }
+  strong { color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .9rem; }
+  th { background: #f1f5f9; text-align: left; padding: .65rem 1rem; font-weight: 600; color: #0f172a; border-bottom: 2px solid #d1d9e6; }
+  td { padding: .65rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  code { background: #f1f5f9; border-radius: 5px; padding: .1rem .4rem; font-size: .84em; font-family: ui-monospace, Consolas, monospace; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 1.1rem 1.3rem; overflow-x: auto; font-size: .82rem; line-height: 1.55; margin: .8rem 0; font-family: ui-monospace, Consolas, monospace; }
+  pre code { background: none; color: inherit; padding: 0; font-size: inherit; }
+  .fix { background: #f0fdf4; border-left: 4px solid #16a34a; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .result { background: #eff6ff; border-left: 4px solid #3b82f6; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .pain { background: #fef2f2; border-left: 4px solid #dc2626; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .step { border: 1.5px solid #e2e8f0; border-radius: 14px; margin: 1.3rem 0; overflow: hidden; }
+  .step .sh { background: #f8fafc; padding: .7rem 1.3rem; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: .6rem; font-size: .98rem; }
+  .step .sh .no { flex: 0 0 1.7rem; height: 1.7rem; border-radius: 50%; background: #3b82f6; color: #fff; font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+  .step .sb { padding: .6rem 1.3rem 1rem; }
+  .actor { display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .72rem; font-weight: 700; border-radius: 999px; padding: .1rem .55rem; margin-right: .3rem; }
+  .principles { counter-reset: pr; }
+  .principle { display: flex; gap: 1rem; margin: 1rem 0; padding: 1rem 1.2rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
+  .principle::before { counter-increment: pr; content: "P" counter(pr); flex: 0 0 2.4rem; height: 2.4rem; border-radius: 8px; background: #0f172a; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem; }
+  .principle .pt { font-weight: 700; color: #0f172a; }
+  .principle .pd { font-size: .92rem; color: #475569; margin-top: .15rem; }
+  .flow { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .9rem 0; }
+  .flow .node { background: #eff6ff; border: 1.5px solid #93c5fd; color: #1d4ed8; border-radius: 10px; padding: .45rem .9rem; font-size: .88rem; font-weight: 600; }
+  .flow .node.green { background: #f0fdf4; border-color: #86efac; color: #15803d; }
+  .flow .node.amber { background: #fffbeb; border-color: #fcd34d; color: #b45309; }
+  .flow .node.gray { background: #f8fafc; border-color: #cbd5e1; color: #475569; }
+  .flow .arrow { color: #94a3b8; }
+  .toc { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.2rem 1.6rem; margin: 1.5rem 0; }
+  .toc a { color: #2563eb; text-decoration: none; font-size: .92rem; }
+  .toc li { margin-bottom: .25rem; }
+  .tag { display: inline-block; font-size: .72rem; font-weight: 700; border-radius: 6px; padding: .08rem .5rem; margin-left: .4rem; vertical-align: middle; }
+  .tag.nat { background: #dcfce7; color: #15803d; }
+  .tag.new { background: #ede9fe; color: #6d28d9; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>qm 业务任务与交接架构方案</h1>
+<div class="subtitle">审批工作流 · 会话收纳 · 交接包 · 多工地并发 · 月度百级规模 · v1（2026-08-06）</div>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#bg">背景与问题</a></li>
+  <li><a href="#goal">设计目标与原则</a></li>
+  <li><a href="#model">核心概念模型（任务 / 会话 / 交接包 三层）</a></li>
+  <li><a href="#data">数据模型与状态机</a></li>
+  <li><a href="#handoff">交接机制（交接包 + 上下文控制）</a></li>
+  <li><a href="#concurrency">多工地并发</a></li>
+  <li><a href="#scale">规模与收纳（月度 100+ 工地）</a></li>
+  <li><a href="#qm">与 qm 现有能力的关系</a></li>
+  <li><a href="#ui">UI 设计</a></li>
+  <li><a href="#path">实现路径</a></li>
+  <li><a href="#accept">验收口径</a></li>
+</ol>
+</div>
+
+<h2 id="bg">1. 背景与问题</h2>
+
+<div class="pain"><strong>问题 1 · 无业务任务概念</strong><br>
+qm 现有 <code>task-store</code> 是内部 run 追踪（绑定 session/run），不是业务工作流。双部门审批流程当前靠<strong>会话消息接力</strong>——没有任务实体、状态机、负责人指派、进度视图。</div>
+
+<div class="pain"><strong>问题 2 · 交接靠人工</strong><br>
+同会话接力（上下文连贯但会膨胀）；跨会话靠人工复制粘贴（不智能）；qm 无会话级 handoff（Slack 仅有请求级 personal-agent handoff）。</div>
+
+<div class="pain"><strong>问题 3 · 会话列表爆炸</strong><br>
+若每任务每环节一个会话：100 工地/月 × 7 环节 = 700 会话/月，全部出现在会话列表，不可用。</div>
+
+<h2 id="goal">2. 设计目标与原则</h2>
+
+<div class="principles">
+<div class="principle"><div><div class="pt">任务为第一公民</div><div class="pd">业务任务（BusinessTask）是工作流实体；会话是任务的"工作台"，被任务收纳，不单独刷列表。</div></div></div>
+<div class="principle"><div><div class="pt">智能交接</div><div class="pd">环节完成时 agent 自动提炼"交接包"（结论/待办/风险），下一步接续交接包——不靠人复制粘贴，不背全量历史。</div></div></div>
+<div class="principle"><div><div class="pt">上下文可控</div><div class="pd">跨环节传摘要（交接包）不传全量历史；会话内靠 compaction 压缩。</div></div></div>
+<div class="principle"><div><div class="pt">并发与规模</div><div class="pd">任务实例化天然支持多工地并发；收纳 + 归档 + 分页支撑月度百级规模。</div></div></div>
+<div class="principle"><div><div class="pt">复用 qm 地基</div><div class="pd">会话/项目/ACL/agent/Postgres 全部原生复用，扩展只加任务层，不动核心。</div></div></div>
+</div>
+
+<h2 id="model">3. 核心概念模型（三层）</h2>
+
+<div class="flow">
+  <span class="node">任务层<br><small>BusinessTask（聚合器）</small></span>
+  <span class="arrow">→</span>
+  <span class="node">交接包<br><small>HandoffPacket（agent 提炼）</small></span>
+  <span class="arrow">→</span>
+  <span class="node green">会话层<br><small>工作台（qm 原生）</small></span>
+</div>
+
+<table>
+<tr><th>层</th><th>职责</th><th>来源</th></tr>
+<tr><td><strong>任务层</strong></td><td>状态机、负责人指派、各环节结论聚合、流转历史</td><td><span class="tag new">扩展</span></td></tr>
+<tr><td><strong>交接包</strong></td><td>环节完成摘要（结论/待办/风险/引用），跨环节上下文载体</td><td><span class="tag new">扩展（agent 生成）</span></td></tr>
+<tr><td><strong>会话层</strong></td><td>每任务一个工作流会话（qm 原生会话 + 共享写）</td><td><span class="tag nat">原生</span></td></tr>
+</table>
+
+<h2 id="data">4. 数据模型与状态机</h2>
+
+<pre><code>interface BusinessTask {
+  id: string;
+  projectId: string;                        // 归属项目（共享空间）
+  title: string;                            // 城东新区安置房工地审批
+  status: "in_review" | "approved" | "rejected" | "returned";
+  currentStep: StepId;                      // 当前环节
+  currentAssignee: string;                  // 当前负责人
+  stepConclusions: Record&lt;StepId, string&gt;;  // 各环节结论
+  handoffPackets: Record&lt;StepId, HandoffPacket&gt;; // 各环节交接包
+  sessionId: string;                        // 任务工作流会话（一任务一会话）
+  history: Array&lt;{ step; assignee; action; at; by }&gt;;
+  archived: boolean;                        // 归档标记
+  createdAt: number; updatedAt: number;
+}
+
+interface HandoffPacket {
+  step: StepId;
+  assignee: string;
+  conclusion: string;    // 结论摘要
+  todos: string[];       // 待办
+  risks: string[];       // 风险/异常
+  references: string[];  // 引用（附件/链接）
+}
+
+type StepId = "filing" | "survey" | "chief_review" | "handoff"
+            | "qualification" | "final_review" | "done";</code></pre>
+
+<div class="flow">
+  <span class="node">filing<br><small>管理员</small></span>
+  <span class="arrow">→</span>
+  <span class="node">survey<br><small>科员</small></span>
+  <span class="arrow">→</span>
+  <span class="node amber">chief_review<br><small>部长</small></span>
+  <span class="arrow">→</span>
+  <span class="node">handoff<br><small>转治理部</small></span>
+  <span class="arrow">→</span>
+  <span class="node">qualification<br><small>坐席员</small></span>
+  <span class="arrow">→</span>
+  <span class="node amber">final_review<br><small>部长</small></span>
+  <span class="arrow">→</span>
+  <span class="node green">done</span>
+</div>
+
+<p>转场规则：每步完成 → 状态机推进 → 指派下一负责人；驳回 → 回退到指定环节（带退回原因）；所有环节通过 → <code>approved</code> → 归档。</p>
+
+<h2 id="handoff">5. 交接机制（交接包 + 上下文控制）</h2>
+
+<div class="step">
+<div class="sh"><span class="no">①</span> 环节完成：agent 自动提炼交接包</div>
+<div class="sb">
+<p>每个环节的 agent 审核完成后，按固定格式输出 <code>HandoffPacket</code>（prompt 约束，零代码拼装即可），写入 <code>stepConclusions</code> + <code>handoffPackets[step]</code>。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">②</span> 状态机转场 + 指派</div>
+<div class="sb">
+<p>任务状态推进 → <code>currentStep</code> / <code>currentAssignee</code> 更新 → 看板刷新"我的待办"。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">③</span> 下一步接续：注入交接包</div>
+<div class="sb">
+<p>下一环节会话的 prompt = <code>上一环节 HandoffPacket</code> + 本环节要求——<strong>传摘要不传全量历史</strong>（上下文可控）。会话内历史用 qm compaction 压缩。</p>
+</div>
+</div>
+
+<div class="result"><strong>上下文策略</strong>：环节内 = 会话历史（窗口/compaction）；跨环节 = 交接包摘要；全局 = stepConclusions 汇总。三层各司其职，既不丢信息也不膨胀。</div>
+
+<h2 id="concurrency">6. 多工地并发</h2>
+
+<p>任务实例化：每个工地一个 <code>BusinessTask</code>，独立状态机 + 独立会话 + 独立交接包链。</p>
+
+<pre><code>项目「工地审批管理」
+├─ 任务 A：城东新区安置房  → 状态机 + 会话 sessA + 交接包链 pktA-*
+├─ 任务 B：城西市场工地    → 状态机 + 会话 sessB + 交接包链 pktB-*
+└─ 任务 C…：并行流转（qm workers=16 并发 turn，Postgres 持久化）</code></pre>
+
+<table>
+<tr><th>维度</th><th>并发支撑</th></tr>
+<tr><td>任务隔离</td><td>每任务独立实例（id），状态机/交接包互不干扰</td></tr>
+<tr><td>会话隔离</td><td><code>threadRef = task:&lt;taskId&gt;</code>，任务间不串上下文</td></tr>
+<tr><td>agent 并发</td><td>qm workers=16 并发处理多任务 turn</td></tr>
+<tr><td>负责人待办</td><td>看板按 <code>currentAssignee</code> 过滤——部长看到"我的待办：N 个工地"</td></tr>
+</table>
+
+<h2 id="scale">7. 规模与收纳（月度 100+ 工地）</h2>
+
+<div class="pain"><strong>若不收纳</strong>：100 工地 × 7 环节 × 1 会话 = 700 会话/月 → 会话列表爆炸 ❌</div>
+
+<h3>三个收纳设计</h3>
+
+<div class="step">
+<div class="sh"><span class="no">1</span> 一任务一会话（不是每环节一个）</div>
+<div class="sb">
+<p>7 个环节在同一任务会话接力（qm 共享写 ✅），上下文靠交接包 + compaction 控制。<strong>会话数 = 任务数</strong>（100/月），不是任务×环节（700/月）。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">2</span> 任务会话不进"聊天"列表</div>
+<div class="sb">
+<p>聊天列表 = 个人会话；任务会话收纳在任务详情（点任务 → 看环节会话/交接包）。会话列表永远干净。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">3</span> 归档 + 分页</div>
+<div class="sb">
+<p>任务看板默认只显示<strong>进行中</strong>（几到十几个）；完成任务 → <code>archived</code> → 归档区（可检索）。月度 100 个完成 → 活跃列表始终保持少量。</p>
+</div>
+</div>
+
+<h2 id="qm">8. 与 qm 现有能力的关系</h2>
+
+<table>
+<tr><th>能力</th><th>来源</th><th>说明</th></tr>
+<tr><td>会话 / 项目 / ACL 共享</td><td><span class="tag nat">原生</span></td><td>项目作用域 + 成员读写（已验证）</td></tr>
+<tr><td>agent 审核辅助</td><td><span class="tag nat">原生</span></td><td>模型 / 工具 / 记忆</td></tr>
+<tr><td>会话压缩 compaction</td><td><span class="tag nat">原生</span></td><td>同会话长对话压缩</td></tr>
+<tr><td>持久化 Postgres</td><td><span class="tag nat">原生</span></td><td>会话/项目/目录/审计</td></tr>
+<tr><td>交接包提炼</td><td><span class="tag new">拼装</span></td><td>prompt 约束 agent 输出固定格式（零代码）</td></tr>
+<tr><td>业务任务实体 / 状态机 / 看板 / 自动编排</td><td><span class="tag new">扩展</span></td><td>新领域模块 + API + 表 + UI</td></tr>
+</table>
+
+<h2 id="ui">9. UI 设计</h2>
+
+<pre><code>任务看板（工地审批管理）：
+  ⏳ 进行中
+    · 城东新区安置房 —— 部长审批（待 kance-chief）
+    · 城西市场工地 —— 资质审核（待 zhili-agent）
+    · …
+  ✅ 已完成（97）→ 折叠/分页
+  👤 我的待办：kance-chief → 5 个待审批
+
+任务详情：
+  状态进度条：✅备案 ✅勘察 ⏳部长审批 ⬜资质 ⬜最终
+  各环节交接包卡（结论/待办/风险）
+  工作流会话入口（收纳的会话）
+  历史时间线（谁何时做了什么）</code></pre>
+
+<h2 id="path">10. 实现路径</h2>
+
+<table>
+<tr><th>台阶</th><th>内容</th><th>工作量</th></tr>
+<tr><td><strong>台阶 1（零代码拼装）</strong></td><td>每任务一个工作流会话 + prompt 要求 agent 输出结构化交接包 + 下一步带交接包接续</td><td>立即可用</td></tr>
+<tr><td><strong>台阶 2（扩展开发）</strong></td><td>BusinessTask 实体 + 状态机 + 自动指派 + 交接编排 + 任务 API</td><td>中等</td></tr>
+<tr><td><strong>台阶 3（UI + 规模）</strong></td><td>任务看板 + 会话收纳 + 归档分页 + 我的待办</td><td>中等</td></tr>
+</table>
+
+<h2 id="accept">11. 验收口径</h2>
+
+<div class="result"><strong>验收</strong>：多工地并发审批（≥5 个同时流转）→ 每任务独立进度可见 → 各环节 agent 交接包自动提炼、下一步接续正确 → 会话列表始终干净（任务会话收纳）→ 100 任务/月归档后活跃看板保持少量 → 全流程数据 Postgres 持久化、重启不丢。</div>
+
+</div>
+</body>
+</html>
