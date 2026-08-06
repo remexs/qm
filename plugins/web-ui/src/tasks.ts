@@ -1,13 +1,11 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
-import { Archive, ArrowRight, Check, ChevronLeft, ListChecks, Plus, RotateCcw, X } from "lucide";
+import { Archive, ArrowRight, ChevronLeft, Plus, RotateCcw } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
 import { ensureContexts, contextsState } from "./contexts";
 import { appState } from "./shell";
-import { mainConversation } from "./conversations";
-import { deepLinkPath, UI_BASE } from "./deep-link";
 
 const APPROVAL_STEPS = ["filing", "survey", "chief_review", "handoff", "qualification", "final_review", "done"];
 const STEP_LABELS: Record<string, string> = {
@@ -49,10 +47,6 @@ let advancingTask: { id: string; step: string } | null = null;
 let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
-
-function projectName(projectId: string): string {
-  return contextsState.list.find((c) => c.project?.id === projectId)?.project?.name ?? projectId.slice(0, 12);
-}
 
 async function refreshTasks(): Promise<void> {
   if (!selectedProjectId) {
@@ -146,8 +140,11 @@ function stepBar(task: TaskView): TemplateResult {
       const curIdx = APPROVAL_STEPS.indexOf(task.currentStep);
       const done = idx < curIdx || (task.status === "approved" && step !== "done");
       const current = idx === curIdx && task.status !== "approved";
+      let marker = "○";
+      if (done) marker = "✓";
+      else if (current) marker = "●";
       return html`<span class="task-step ${done ? "done" : ""} ${current ? "current" : ""}" title=${STEP_LABELS[step] ?? step}>
-        ${done ? "✓" : current ? "●" : "○"}
+        ${marker}
       </span>`;
     })}
   </div>`;
