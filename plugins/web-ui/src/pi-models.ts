@@ -2,7 +2,7 @@ import { t } from "../../chassis/src/i18n.ts";
 import { getModel } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
-const KNOWN_PROVIDERS = ["anthropic", "openai", "openrouter"] as const;
+const KNOWN_PROVIDERS = ["anthropic", "openai", "openrouter", "opencode-go"] as const;
 
 const CLONE_TEMPLATES: Readonly<Record<string, { template: string; name: string }>> = {
   "claude-fable-5": { template: "claude-opus-4-8", name: t("Claude Fable 5") },
@@ -11,11 +11,18 @@ const CLONE_TEMPLATES: Readonly<Record<string, { template: string; name: string 
   "gpt-5.6-sol": { template: "gpt-5.5", name: t("GPT-5.6 Sol") },
   "gpt-5.6-terra": { template: "gpt-5.5", name: t("GPT-5.6 Terra") },
   "gpt-5.6-luna": { template: "gpt-5.5", name: t("GPT-5.6 Luna") },
+  "deepseek-v4-flash": { template: "opencode-go/deepseek-v4-flash", name: t("DeepSeek V4 Flash") },
+  "deepseek-v4-pro": { template: "opencode-go/deepseek-v4-pro", name: t("DeepSeek V4 Pro") },
 };
 
 type PiModel = Model<Api>;
 
 function builtinModel(id: string): PiModel | undefined {
+  const slash = id.indexOf("/");
+  if (slash > 0) {
+    const model = getModel(id.slice(0, slash), id.slice(slash + 1) as Parameters<typeof getModel>[1]);
+    return model as PiModel | undefined;
+  }
   for (const provider of KNOWN_PROVIDERS) {
     const model = getModel(provider, id as Parameters<typeof getModel>[1]) as PiModel | undefined;
     if (model) return model;
