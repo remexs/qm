@@ -1,0 +1,313 @@
+import { html, nothing, render, type TemplateResult } from "lit";
+import { t } from "../../chassis/src/i18n.ts";
+import { Archive, ArrowRight, Check, ChevronLeft, ListChecks, Plus, RotateCcw, X } from "lucide";
+import { api } from "./core-bridge";
+import { errMessage } from "../../chassis/src/errors";
+import { icon } from "./ui";
+import { ensureContexts, contextsState } from "./contexts";
+import { appState } from "./shell";
+import { mainConversation } from "./conversations";
+import { deepLinkPath, UI_BASE } from "./deep-link";
+
+const APPROVAL_STEPS = ["filing", "survey", "chief_review", "handoff", "qualification", "final_review", "done"];
+const STEP_LABELS: Record<string, string> = {
+  filing: t("备案"),
+  survey: t("勘察"),
+  chief_review: t("部长审批"),
+  handoff: t("转治理部"),
+  qualification: t("资质审核"),
+  final_review: t("最终审批"),
+  done: t("完成"),
+};
+const STATUS_LABELS: Record<string, string> = {
+  in_review: t("审批中"),
+  approved: t("已通过"),
+  rejected: t("已驳回"),
+  returned: t("已退回"),
+};
+
+interface TaskView {
+  id: string;
+  projectId: string;
+  title: string;
+  status: string;
+  currentStep: string;
+  currentAssignee: string | null;
+  stepConclusions: Record<string, string>;
+  handoffPackets: Record<string, { conclusion?: string; todos?: string[]; risks?: string[] }>;
+  history: Array<{ step: string; assignee: string; action: string; at: number; note?: string }>;
+  archived: boolean;
+}
+
+let taskList: TaskView[] = [];
+let selectedProjectId: string | null = null;
+let selectedTaskId: string | null = null;
+let taskNotice: string | null = null;
+let creatingTask = false;
+let newTaskTitle = "";
+let advancingTask: { id: string; step: string } | null = null;
+let advanceConclusion = "";
+let returningTask: { id: string; step: string } | null = null;
+let returnReason = "";
+
+function projectName(projectId: string): string {
+  return contextsState.list.find((c) => c.project?.id === projectId)?.project?.name ?? projectId.slice(0, 12);
+}
+
+async function refreshTasks(): Promise<void> {
+  if (!selectedProjectId) {
+    taskList = [];
+    return;
+  }
+  try {
+    const result = await api<{ tasks: TaskView[] }>(`/api/tasks?projectId=${encodeURIComponent(selectedProjectId)}`);
+    taskList = result.tasks ?? [];
+  } catch (error) {
+    taskNotice = errMessage(error, t("加载任务失败"));
+  }
+}
+
+async function openTask(id: string): Promise<void> {
+  selectedTaskId = id;
+  taskNotice = null;
+  drawTasksPage();
+}
+
+function selectedTask(): TaskView | undefined {
+  return taskList.find((task) => task.id === selectedTaskId);
+}
+
+async function createTask(): Promise<void> {
+  if (!selectedProjectId || !newTaskTitle.trim()) return;
+  try {
+    await api("/api/tasks", { method: "POST", body: JSON.stringify({ projectId: selectedProjectId, title: newTaskTitle.trim() }) });
+    newTaskTitle = "";
+    creatingTask = false;
+    await refreshTasks();
+    drawTasksPage();
+  } catch (error) {
+    taskNotice = errMessage(error, t("创建任务失败"));
+    drawTasksPage();
+  }
+}
+
+async function advanceTask(): Promise<void> {
+  if (!advancingTask || !advanceConclusion.trim()) return;
+  try {
+    await api(`/api/tasks/${advancingTask.id}/advance`, {
+      method: "POST",
+      body: JSON.stringify({ step: advancingTask.step, conclusion: advanceConclusion.trim() }),
+    });
+    advancingTask = null;
+    advanceConclusion = "";
+    await refreshTasks();
+    drawTasksPage();
+  } catch (error) {
+    taskNotice = errMessage(error, t("推进失败"));
+    drawTasksPage();
+  }
+}
+
+async function returnTask(): Promise<void> {
+  if (!returningTask) return;
+  try {
+    await api(`/api/tasks/${returningTask.id}/return`, {
+      method: "POST",
+      body: JSON.stringify({ toStep: returningTask.step, reason: returnReason.trim() }),
+    });
+    returningTask = null;
+    returnReason = "";
+    await refreshTasks();
+    drawTasksPage();
+  } catch (error) {
+    taskNotice = errMessage(error, t("退回失败"));
+    drawTasksPage();
+  }
+}
+
+async function archiveTask(task: TaskView): Promise<void> {
+  try {
+    await api(`/api/tasks/${task.id}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived: !task.archived }),
+    });
+    await refreshTasks();
+    drawTasksPage();
+  } catch (error) {
+    taskNotice = errMessage(error, t("归档失败"));
+    drawTasksPage();
+  }
+}
+
+function stepBar(task: TaskView): TemplateResult {
+  return html`<div class="task-steps">
+    ${APPROVAL_STEPS.map((step) => {
+      const idx = APPROVAL_STEPS.indexOf(step);
+      const curIdx = APPROVAL_STEPS.indexOf(task.currentStep);
+      const done = idx < curIdx || (task.status === "approved" && step !== "done");
+      const current = idx === curIdx && task.status !== "approved";
+      return html`<span class="task-step ${done ? "done" : ""} ${current ? "current" : ""}" title=${STEP_LABELS[step] ?? step}>
+        ${done ? "✓" : current ? "●" : "○"}
+      </span>`;
+    })}
+  </div>`;
+}
+
+function taskCard(task: TaskView): TemplateResult {
+  return html`<button class="task-card ${task.archived ? "archived" : ""}" type="button" @click=${() => void openTask(task.id)}>
+    <div class="task-card-head">
+      <span class="task-title">${task.title}</span>
+      <span class="task-status ${task.status}">${STATUS_LABELS[task.status] ?? task.status}</span>
+    </div>
+    <div class="task-card-meta">
+      <span>${t("环节")}: ${STEP_LABELS[task.currentStep] ?? task.currentStep}</span>
+      <span>${t("负责人")}: ${task.currentAssignee ?? "—"}</span>
+    </div>
+    ${stepBar(task)}
+  </button>`;
+}
+
+function detailView(task: TaskView): TemplateResult {
+  const history = [...task.history].reverse();
+  return html`<div class="task-detail">
+    <div class="task-detail-head">
+      <button class="icon-btn" type="button" title=${t("Back")} @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
+        ${icon(ChevronLeft, 18)}
+      </button>
+      <h3>${task.title}</h3>
+      <span class="task-status ${task.status}">${STATUS_LABELS[task.status] ?? task.status}</span>
+      <button class="icon-btn" type="button" title=${task.archived ? t("Unarchive") : t("Archive")} @click=${() => void archiveTask(task)}>
+        ${icon(Archive, 18)}
+      </button>
+    </div>
+    <div class="task-detail-meta">
+      <span>${t("当前环节")}: <strong>${STEP_LABELS[task.currentStep] ?? task.currentStep}</strong></span>
+      <span>${t("负责人")}: <strong>${task.currentAssignee ?? "—"}</strong></span>
+    </div>
+    ${stepBar(task)}
+    <div class="task-actions">
+      ${task.status === "in_review" || task.status === "returned"
+        ? html`<button class="btn primary" type="button" @click=${() => { advancingTask = { id: task.id, step: task.currentStep }; advanceConclusion = ""; drawTasksPage(); }}>
+            ${icon(ArrowRight, 16)}${t("推进环节")}
+          </button>
+          <button class="btn" type="button" @click=${() => { returningTask = { id: task.id, step: task.currentStep }; returnReason = ""; drawTasksPage(); }}>
+            ${icon(RotateCcw, 16)}${t("退回")}
+          </button>`
+        : nothing}
+    </div>
+    ${advancingTask?.id === task.id
+      ? html`<div class="task-dialog">
+          <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${STEP_LABELS[APPROVAL_STEPS[APPROVAL_STEPS.indexOf(advancingTask.step) + 1] ?? "done"] ?? t("完成")}</label>
+          <textarea .value=${advanceConclusion} @input=${(e: Event) => (advanceConclusion = (e.target as HTMLTextAreaElement).value)} placeholder=${t("本环节结论（agent 审核意见）")}></textarea>
+          <div class="dialog-btns">
+            <button class="btn primary" type="button" @click=${() => void advanceTask()} disabled=${!advanceConclusion.trim()}>${t("确认推进")}</button>
+            <button class="btn" type="button" @click=${() => { advancingTask = null; drawTasksPage(); }}>${t("取消")}</button>
+          </div>
+        </div>`
+      : nothing}
+    ${returningTask?.id === task.id
+      ? html`<div class="task-dialog">
+          <label>${t("退回至")}</label>
+          <select .value=${returningTask.step} @change=${(e: Event) => { returningTask!.step = (e.target as HTMLSelectElement).value; drawTasksPage(); }}>
+            ${APPROVAL_STEPS.filter((s) => s !== "done").map((s) => html`<option value=${s} .selected=${s === returningTask!.step}>${STEP_LABELS[s] ?? s}</option>`)}
+          </select>
+          <input .value=${returnReason} @input=${(e: Event) => (returnReason = (e.target as HTMLInputElement).value)} placeholder=${t("退回原因")} />
+          <div class="dialog-btns">
+            <button class="btn primary" type="button" @click=${() => void returnTask()} disabled=${!returnReason.trim()}>${t("确认退回")}</button>
+            <button class="btn" type="button" @click=${() => { returningTask = null; drawTasksPage(); }}>${t("取消")}</button>
+          </div>
+        </div>`
+      : nothing}
+    <h4>${t("各环节结论")}</h4>
+    ${APPROVAL_STEPS.filter((s) => s !== "done").map((step) => {
+      const conclusion = task.stepConclusions[step];
+      const packet = task.handoffPackets[step];
+      if (!conclusion && !packet) return nothing;
+      return html`<div class="task-conclusion">
+        <strong>${STEP_LABELS[step] ?? step}</strong>
+        <p>${conclusion ?? packet?.conclusion ?? "—"}</p>
+        ${packet?.todos?.length ? html`<div class="task-todos">${t("待办")}: ${packet.todos.join("；")}</div>` : nothing}
+        ${packet?.risks?.length ? html`<div class="task-risks">${t("风险")}: ${packet.risks.join("；")}</div>` : nothing}
+      </div>`;
+    })}
+    <h4>${t("流转历史")}</h4>
+    <div class="task-history">
+      ${history.map((h) => html`<div class="history-row">
+        <span class="history-action ${h.action}">${h.action}</span>
+        <span>${h.assignee}</span>
+        <span>${STEP_LABELS[h.step] ?? h.step}</span>
+        ${h.note ? html`<span class="history-note">${h.note}</span>` : nothing}
+        <span class="history-time">${new Date(h.at).toLocaleString()}</span>
+      </div>`)}
+    </div>
+  </div>`;
+}
+
+function drawTasksPage(): void {
+  if (appState.currentView !== "tasks" || !appState.mainEl) return;
+  if (!tasksPageHost || tasksPageHost.parentElement !== appState.mainEl) {
+    tasksPageHost = document.createElement("div");
+    tasksPageHost.className = "pane tasks-page";
+    appState.mainEl.replaceChildren(tasksPageHost);
+  }
+  const task = selectedTask();
+  const content = task
+    ? detailView(task)
+    : html`
+        <div class="tasks-toolbar">
+          <select
+            class="project-select"
+            .value=${selectedProjectId ?? ""}
+            @change=${(e: Event) => {
+              selectedProjectId = (e.target as HTMLSelectElement).value || null;
+              selectedTaskId = null;
+              void refreshTasks().then(drawTasksPage);
+            }}
+          >
+            <option value="">${t("选择项目…")}</option>
+            ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
+          </select>
+          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; drawTasksPage(); }}>
+            ${icon(Plus, 16)}${t("新建任务")}
+          </button>
+        </div>
+        ${creatingTask
+          ? html`<div class="task-dialog">
+              <input .value=${newTaskTitle} @input=${(e: Event) => (newTaskTitle = (e.target as HTMLInputElement).value)} placeholder=${t("任务标题（如：XX工地审批）")} />
+              <div class="dialog-btns">
+                <button class="btn primary" type="button" @click=${() => void createTask()} disabled=${!selectedProjectId || !newTaskTitle.trim()}>${t("创建")}</button>
+                <button class="btn" type="button" @click=${() => { creatingTask = false; drawTasksPage(); }}>${t("取消")}</button>
+              </div>
+            </div>`
+          : nothing}
+        ${taskNotice ? html`<div class="notice error">${taskNotice}</div>` : nothing}
+        <div class="task-grid">
+          ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
+        </div>
+      `;
+  render(
+    html`<div class="list-page-head">
+        <h1 class="pane-title">${t("Tasks")}</h1>
+      </div>
+      ${content}
+    </div>`,
+    tasksPageHost,
+  );
+}
+
+let tasksPageHost: HTMLDivElement | null = null;
+
+export async function renderTasksPage(): Promise<void> {
+  if (appState.currentView !== "tasks") return;
+  await ensureContexts();
+  const projects = contextsState.list.filter((c) => c.project?.id);
+  if (projects.length && !selectedProjectId) selectedProjectId = projects[0]!.project!.id;
+  drawTasksPage();
+  await refreshTasks();
+  drawTasksPage();
+}
+
+export function resetTasksView(): void {
+  selectedTaskId = null;
+  taskNotice = null;
+}

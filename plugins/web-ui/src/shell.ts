@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Box,
   Brain,
+  ListChecks,
   ChevronDown,
   Clock,
   Files,
@@ -59,6 +60,7 @@ import {
 } from "./sessions";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderFiles } from "./files";
+import { renderTasksPage } from "./tasks";
 import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
 import { renderDeploys } from "./deploys";
 import { renderMemory, resetMemoryState } from "./memory";
@@ -180,6 +182,7 @@ const ICON = {
   crons: Clock,
   memory: Brain,
   skills: Box,
+  tasks: ListChecks,
 };
 
 export async function signOut(): Promise<void> {
@@ -531,6 +534,7 @@ export function renderSidebarTop(): void {
             ${navRow("files", ICON.files, t("Files"))} ${navRow("crons", ICON.crons, t("Crons"))}
             ${navRow("keychain", ICON.keychain, t("Keychain"))} ${navRow("deploys", ICON.deploys, t("Apps"))}
             ${navRow("memory", ICON.memory, t("Memory"))} ${navRow("skills", ICON.skills, t("Skills"))}
+            ${navRow("tasks", ICON.tasks, t("Tasks"))}
           `,
         )}
       </nav>
@@ -613,6 +617,9 @@ export function switchView(v: View): void {
     case "skills":
       void renderSkills();
       break;
+    case "tasks":
+      void renderTasksPage();
+      break;
   }
 }
 
@@ -643,6 +650,9 @@ function refreshActiveView(v: View): void {
       break;
     case "skills":
       void renderSkills();
+      break;
+    case "tasks":
+      void renderTasksPage();
       break;
   }
 }
