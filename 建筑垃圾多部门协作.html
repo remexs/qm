@@ -1,524 +1,179 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>QM · 建筑垃圾多部门协同治理架构与流程</title>
-  <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-    body {
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-      background: #f6f9fc;
-      color: #1e293b;
-      line-height: 1.6;
-      padding: 2rem 1rem;
-    }
-    .container {
-      max-width: 1200px;
-      margin: 0 auto;
-      background: white;
-      border-radius: 24px;
-      box-shadow: 0 20px 40px -12px rgba(0,0,0,0.1);
-      padding: 2.5rem 2.8rem;
-    }
-    h1 {
-      font-size: 2.2rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: #0f172a;
-      border-left: 6px solid #3b82f6;
-      padding-left: 1rem;
-      margin-bottom: 0.5rem;
-    }
-    .subtitle {
-      font-size: 1.1rem;
-      color: #64748b;
-      margin-bottom: 2.5rem;
-      padding-left: 1.6rem;
-      border-bottom: 1px solid #e9eef3;
-      padding-bottom: 1rem;
-    }
-    h2 {
-      font-size: 1.7rem;
-      font-weight: 600;
-      margin-top: 2.8rem;
-      margin-bottom: 1.2rem;
-      color: #0f172a;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-    h2::before {
-      content: "◆";
-      color: #3b82f6;
-      font-size: 1.4rem;
-    }
-    h3 {
-      font-size: 1.2rem;
-      font-weight: 600;
-      margin-top: 1.8rem;
-      margin-bottom: 0.8rem;
-      color: #1e293b;
-    }
-    p, li {
-      color: #334155;
-    }
-    .highlight-box {
-      background: #f0f7ff;
-      border-left: 4px solid #3b82f6;
-      padding: 1.2rem 1.8rem;
-      border-radius: 10px;
-      margin: 1.5rem 0;
-    }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1.8rem;
-      margin: 1.5rem 0;
-    }
-    .card {
-      background: #f9fbfd;
-      border: 1px solid #e2e8f0;
-      border-radius: 16px;
-      padding: 1.5rem 1.8rem;
-      transition: 0.2s;
-    }
-    .card:hover {
-      border-color: #b9d0f0;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.02);
-    }
-    .card h4 {
-      font-size: 1.1rem;
-      font-weight: 600;
-      color: #0f172a;
-      margin-bottom: 0.5rem;
-    }
-    .card p, .card li {
-      font-size: 0.95rem;
-    }
-    ul, ol {
-      padding-left: 1.5rem;
-      margin: 0.8rem 0;
-    }
-    li {
-      margin-bottom: 0.3rem;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 1.8rem 0;
-      font-size: 0.95rem;
-    }
-    th {
-      background: #f1f5f9;
-      text-align: left;
-      padding: 0.8rem 1.2rem;
-      font-weight: 600;
-      color: #1e293b;
-      border-bottom: 2px solid #d1d9e6;
-    }
-    td {
-      padding: 0.8rem 1.2rem;
-      border-bottom: 1px solid #e2e8f0;
-      vertical-align: top;
-    }
-    .badge {
-      display: inline-block;
-      background: #dbeafe;
-      color: #1e4f8a;
-      font-size: 0.75rem;
-      font-weight: 600;
-      padding: 0.2rem 0.8rem;
-      border-radius: 30px;
-      letter-spacing: 0.3px;
-    }
-    .flow-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.6rem 1.5rem;
-      background: #f8fafc;
-      padding: 1rem 1.8rem;
-      border-radius: 60px;
-      margin: 1rem 0;
-    }
-    .flow-step {
-      background: white;
-      border-radius: 40px;
-      padding: 0.3rem 1.2rem;
-      box-shadow: 0 1px 4px rgba(0,0,0,0.04);
-      border: 1px solid #dbe0e8;
-      font-weight: 500;
-      font-size: 0.95rem;
-    }
-    .flow-arrow {
-      color: #94a3b8;
-      font-weight: 300;
-      font-size: 1.4rem;
-    }
-    .footnote {
-      margin-top: 2.5rem;
-      padding-top: 1.5rem;
-      border-top: 1px solid #e2e8f0;
-      color: #64748b;
-      font-size: 0.9rem;
-    }
-    .svg-container {
-      background: #fafcff;
-      border-radius: 20px;
-      padding: 1rem;
-      margin: 1.5rem 0;
-      border: 1px solid #e2e8f0;
-      overflow-x: auto;
-    }
-    .svg-container svg {
-      display: block;
-      width: 100%;
-      height: auto;
-      min-width: 600px;
-    }
-    @media (max-width: 700px) {
-      .container { padding: 1.5rem; }
-      .grid-2 { grid-template-columns: 1fr; }
-      .flow-row { border-radius: 20px; flex-direction: column; align-items: stretch; text-align: center; }
-      .flow-arrow { transform: rotate(90deg); }
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QM · 建筑垃圾治理双部门协同流程（勘察部 × 治理部）</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f6f9fc; color: #1e293b; line-height: 1.7; padding: 2rem 1rem; }
+  .container { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 24px; box-shadow: 0 20px 40px -12px rgba(0,0,0,.1); padding: 2.8rem 3rem; }
+  h1 { font-size: 1.9rem; font-weight: 700; color: #0f172a; letter-spacing: -.02em; }
+  .subtitle { font-size: 1rem; color: #64748b; margin: .4rem 0 2rem; padding-bottom: 1.2rem; border-bottom: 1px solid #e9eef3; }
+  h2 { font-size: 1.4rem; font-weight: 700; margin: 2.8rem 0 .8rem; color: #0f172a; padding-left: .8rem; border-left: 4px solid #3b82f6; }
+  h3 { font-size: 1.08rem; font-weight: 700; margin: 1.7rem 0 .5rem; color: #1e293b; }
+  h4 { font-size: .98rem; font-weight: 700; margin: 1.1rem 0 .4rem; color: #334155; }
+  p { color: #334155; margin: .5rem 0; }
+  ul, ol { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin-bottom: .3rem; }
+  strong { color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .9rem; }
+  th { background: #f1f5f9; text-align: left; padding: .65rem 1rem; font-weight: 600; color: #0f172a; border-bottom: 2px solid #d1d9e6; }
+  td { padding: .65rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  code { background: #f1f5f9; border-radius: 5px; padding: .1rem .4rem; font-size: .84em; font-family: ui-monospace, Consolas, monospace; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 1.1rem 1.3rem; overflow-x: auto; font-size: .82rem; line-height: 1.55; margin: .8rem 0; font-family: ui-monospace, Consolas, monospace; }
+  .fix { background: #f0fdf4; border-left: 4px solid #16a34a; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .result { background: #eff6ff; border-left: 4px solid #3b82f6; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .pain { background: #fef2f2; border-left: 4px solid #dc2626; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .step { border: 1.5px solid #e2e8f0; border-radius: 14px; margin: 1.3rem 0; overflow: hidden; }
+  .step .sh { background: #f8fafc; padding: .7rem 1.3rem; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: .6rem; font-size: .98rem; }
+  .step .sh .no { flex: 0 0 1.7rem; height: 1.7rem; border-radius: 50%; background: #3b82f6; color: #fff; font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+  .step .sb { padding: .6rem 1.3rem 1rem; }
+  .actor { display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .72rem; font-weight: 700; border-radius: 999px; padding: .1rem .55rem; margin-right: .3rem; }
+  .flow { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .9rem 0; }
+  .flow .node { background: #eff6ff; border: 1.5px solid #93c5fd; color: #1d4ed8; border-radius: 10px; padding: .45rem .9rem; font-size: .88rem; font-weight: 600; }
+  .flow .node.kan { background: #ede9fe; border-color: #a78bfa; color: #6d28d9; }
+  .flow .node.zhi { background: #dcfce7; border-color: #86efac; color: #15803d; }
+  .flow .node.amber { background: #fffbeb; border-color: #fcd34d; color: #b45309; }
+  .flow .arrow { color: #94a3b8; }
+  .toc { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.2rem 1.6rem; margin: 1.5rem 0; }
+  .toc a { color: #2563eb; text-decoration: none; font-size: .92rem; }
+  .toc li { margin-bottom: .25rem; }
+  .principles { counter-reset: pr; }
+  .principle { display: flex; gap: 1rem; margin: 1rem 0; padding: 1rem 1.2rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
+  .principle::before { counter-increment: pr; content: "P" counter(pr); flex: 0 0 2.4rem; height: 2.4rem; border-radius: 8px; background: #0f172a; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem; }
+  .principle .pt { font-weight: 700; color: #0f172a; }
+  .principle .pd { font-size: .92rem; color: #475569; margin-top: .15rem; }
+</style>
 </head>
 <body>
 <div class="container">
 
-  <h1>QM · 建筑垃圾多部门协同治理</h1>
-  <div class="subtitle">基于「多玩家 AI 智能体」平台的架构设计与协调流程</div>
+<h1>QM · 建筑垃圾治理双部门协同流程</h1>
+<div class="subtitle">勘察部 × 治理部 · 工地审批管理 · 多人多角色协作 · agent 审核辅助 · v2（2026-08-06 替换原五部门版）</div>
 
-  <!-- ============================================================ -->
-  <!-- 第一部分：架构设计流程图（整体架构图） -->
-  <h2>整体架构设计流程图</h2>
-  <p>下图展示了 QM 平台的分层架构，以及各部门成员如何通过统一接入层与核心引擎交互，实现隔离与协作。</p>
-  <div class="svg-container">
-    <svg viewBox="0 0 1000 650" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
-      <!-- 背景 -->
-      <rect width="1000" height="650" fill="#fafcff" rx="16" />
-      
-      <!-- 标题 -->
-      <text x="500" y="40" text-anchor="middle" font-size="20" font-weight="bold" fill="#0f172a">QM 平台架构 · 建筑垃圾治理</text>
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#bg">场景定义</a></li>
+  <li><a href="#roles">组织模型：两部门五角色</a></li>
+  <li><a href="#flow">流程设计：7 步审批流转</a></li>
+  <li><a href="#agent">协作机制：agent 审核辅助</a></li>
+  <li><a href="#tech">技术实现映射</a></li>
+  <li><a href="#diff">与旧场景（五部门版）的差异</a></li>
+</ol>
+</div>
 
-      <!-- ===== 用户层 ===== -->
-      <rect x="50" y="70" width="900" height="100" rx="12" fill="#e6f0fa" stroke="#3b82f6" stroke-width="2" />
-      <text x="70" y="98" font-size="16" font-weight="bold" fill="#1e4f8a">👤 用户层（各部门成员）</text>
-      <!-- 部门成员图标 -->
-      <rect x="120" y="115" width="140" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="190" y="140" text-anchor="middle" font-size="13" fill="#1e293b">主管部门</text>
-      <rect x="280" y="115" width="140" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="350" y="140" text-anchor="middle" font-size="13" fill="#1e293b">行政审批</text>
-      <rect x="440" y="115" width="140" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="510" y="140" text-anchor="middle" font-size="13" fill="#1e293b">执法监管</text>
-      <rect x="600" y="115" width="140" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="670" y="140" text-anchor="middle" font-size="13" fill="#1e293b">运输管理</text>
-      <rect x="760" y="115" width="140" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="830" y="140" text-anchor="middle" font-size="13" fill="#1e293b">资源化利用</text>
+<h2 id="bg">1. 场景定义</h2>
 
-      <!-- 箭头：用户层 → 接入层 -->
-      <line x1="500" y1="170" x2="500" y2="200" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow)" />
+<div class="fix"><strong>本次替换</strong>：原《建筑垃圾多部门协同治理》为五部门（主管/审批/执法/运输/资源化）场景；现按业务实际重构为<strong>两部门（勘察部 × 治理部）</strong>的工地审批协作流程——更贴近"工地备案→勘察→审批"的真实业务链。</div>
 
-      <!-- ===== 接入层 ===== -->
-      <rect x="50" y="210" width="900" height="70" rx="12" fill="#f0f4fe" stroke="#3b82f6" stroke-width="2" />
-      <text x="70" y="238" font-size="16" font-weight="bold" fill="#1e4f8a">🌐 接入层（统一交互界面）</text>
-      <rect x="250" y="220" width="200" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="350" y="245" text-anchor="middle" font-size="14" fill="#1e293b">Web 界面 (Lit)</text>
-      <rect x="500" y="220" width="200" height="40" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="600" y="245" text-anchor="middle" font-size="14" fill="#1e293b">Slack 集成 (Bolt)</text>
+<p>业务目标：一个建筑垃圾处置工地从<strong>备案申请</strong>到<strong>审批通过</strong>，需经勘察部（现场核查）与治理部（资质审核）两级把关，多人多角色接力协作完成。</p>
 
-      <!-- 箭头：接入层 → 核心层 -->
-      <line x1="500" y1="280" x2="500" y2="310" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow)" />
+<div class="flow">
+  <span class="node kan">勘察部</span>
+  <span class="arrow">→</span>
+  <span class="node">① 工地备案<br><small>工地管理员</small></span>
+  <span class="arrow">→</span>
+  <span class="node">② 现场勘察<br><small>勘察科员</small></span>
+  <span class="arrow">→</span>
+  <span class="node amber">③ 勘察审批<br><small>勘察部长</small></span>
+  <span class="arrow">→</span>
+  <span class="node zhi">治理部</span>
+  <span class="arrow">→</span>
+  <span class="node">⑤ 资质审核<br><small>坐席员</small></span>
+  <span class="arrow">→</span>
+  <span class="node amber">⑥ 最终审批<br><small>治理部长</small></span>
+  <span class="arrow">→</span>
+  <span class="node zhi">⑦ 工地审批通过</span>
+</div>
 
-      <!-- ===== 核心层 ===== -->
-      <rect x="50" y="320" width="900" height="120" rx="12" fill="#e0f2fe" stroke="#3b82f6" stroke-width="2" />
-      <text x="70" y="348" font-size="16" font-weight="bold" fill="#1e4f8a">⚙️ 核心层 (QM Core · TypeScript + Node.js)</text>
-      <!-- 子组件 -->
-      <rect x="100" y="365" width="180" height="50" rx="8" fill="white" stroke="#64748b" />
-      <text x="190" y="385" text-anchor="middle" font-size="13" fill="#1e293b">作用域管理</text>
-      <text x="190" y="403" text-anchor="middle" font-size="11" fill="#64748b">(Scope Isolation)</text>
-      <rect x="310" y="365" width="180" height="50" rx="8" fill="white" stroke="#64748b" />
-      <text x="400" y="385" text-anchor="middle" font-size="13" fill="#1e293b">沙箱编排</text>
-      <text x="400" y="403" text-anchor="middle" font-size="11" fill="#64748b">(Sandbox per Scope)</text>
-      <rect x="520" y="365" width="180" height="50" rx="8" fill="white" stroke="#64748b" />
-      <text x="610" y="385" text-anchor="middle" font-size="13" fill="#1e293b">记忆与密钥</text>
-      <text x="610" y="403" text-anchor="middle" font-size="11" fill="#64748b">(Memory & Keychain)</text>
-      <rect x="730" y="365" width="180" height="50" rx="8" fill="white" stroke="#64748b" />
-      <text x="820" y="385" text-anchor="middle" font-size="13" fill="#1e293b">审计 & 策略</text>
-      <text x="820" y="403" text-anchor="middle" font-size="11" fill="#64748b">(Audit & Policy)</text>
+<h2 id="roles">2. 组织模型：两部门五角色</h2>
 
-      <!-- 箭头：核心层 → 引擎层 -->
-      <line x1="500" y1="440" x2="500" y2="470" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow)" />
+<p>每个角色是<strong>组织目录中的真实成员</strong>（<code>directory_members</code>，type=internal），拥有个人账号与独立会话；所有角色同属<strong>共享项目空间</strong>（项目「工地审批管理」）。</p>
 
-      <!-- ===== 引擎层（AI 大脑） ===== -->
-      <rect x="50" y="480" width="900" height="80" rx="12" fill="#dbeafe" stroke="#3b82f6" stroke-width="2" />
-      <text x="70" y="508" font-size="16" font-weight="bold" fill="#1e4f8a">🧠 引擎层（可插拔 AI 推理引擎）</text>
-      <rect x="120" y="520" width="160" height="35" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="200" y="542" text-anchor="middle" font-size="13" fill="#1e293b">Pi</text>
-      <rect x="310" y="520" width="160" height="35" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="390" y="542" text-anchor="middle" font-size="13" fill="#1e293b">OpenCode</text>
-      <rect x="500" y="520" width="160" height="35" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="580" y="542" text-anchor="middle" font-size="13" fill="#1e293b">Claude Code</text>
-      <rect x="690" y="520" width="160" height="35" rx="8" fill="white" stroke="#94a3b8" />
-      <text x="770" y="542" text-anchor="middle" font-size="13" fill="#1e293b">Codex</text>
+<table>
+<tr><th>部门</th><th>角色</th><th>principalId</th><th>业务职责</th><th>agent 辅助内容</th></tr>
+<tr><td rowspan="3"><strong>勘察部</strong></td><td>工地管理员</td><td><code>kance-manager</code></td><td>提交工地备案</td><td>核对备案信息完整性（7 项具备 / 9 项缺失）</td></tr>
+<tr><td>勘察部科员</td><td><code>kance-surveyor</code></td><td>现场勘察</td><td>核验勘察要点：地质地基、围挡防尘、土方处置</td></tr>
+<tr><td>勘察部长</td><td><code>kance-chief</code></td><td>勘察审批</td><td>汇总备案+勘察，给出审批建议（是否转治理部）</td></tr>
+<tr><td rowspan="2"><strong>治理部</strong></td><td>治理部坐席员</td><td><code>zhili-agent</code></td><td>资质审核</td><td>核验施工资质、消纳协议、运输资质、环评</td></tr>
+<tr><td>治理部部长</td><td><code>zhili-chief</code></td><td>最终审批</td><td>汇总全部环节，输出最终审批决定</td></tr>
+</table>
 
-      <!-- 箭头：引擎层 → 数据层 -->
-      <line x1="500" y1="560" x2="500" y2="590" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow)" />
+<div class="result"><strong>权限模型</strong>：5 角色均为项目「工地审批管理」成员（owner=治理部部长）——共享项目空间读写；非成员不可见（角色隔离）。</div>
 
-      <!-- ===== 数据层 ===== -->
-      <rect x="50" y="600" width="900" height="40" rx="12" fill="#e6f0fa" stroke="#3b82f6" stroke-width="2" />
-      <text x="70" y="625" font-size="16" font-weight="bold" fill="#1e4f8a">💾 数据层 (PostgreSQL · 持久化存储)</text>
+<h2 id="flow">3. 流程设计：7 步审批流转</h2>
 
-      <!-- 箭头标记 -->
-      <defs>
-        <marker id="arrow" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-          <polygon points="0 0, 10 3.5, 0 7" fill="#3b82f6" />
-        </marker>
-      </defs>
-    </svg>
-  </div>
+<div class="step">
+<div class="sh"><span class="no">①</span> 工地备案 <span class="actor">勘察部</span><span class="actor">kance-manager</span></div>
+<div class="sb"><p>工地管理员提交备案（名称/位置/面积/负责人/计划处置量/拟运往消纳场）。agent 审核辅助：逐项核对完整性，列缺失项（渣土量证明、消纳协议、运输车辆清单、路线方案、防尘措施、弃土去向等），给出"暂缓受理/退回补正"意见。</p></div>
+</div>
 
-  <!-- ============================================================ -->
-  <!-- 第二部分：部门协作关系图 -->
-  <h2>部门协作关系与任务流转图</h2>
-  <p>下图展示了各部门 AI 智能体如何通过共享项目空间和任务交接机制，形成闭环的协同治理网络。</p>
-  <div class="svg-container">
-    <svg viewBox="0 0 1000 600" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
-      <rect width="1000" height="600" fill="#fafcff" rx="16" />
-      <text x="500" y="40" text-anchor="middle" font-size="20" font-weight="bold" fill="#0f172a">跨部门任务协作流程（以专项整治行动为例）</text>
+<div class="step">
+<div class="sh"><span class="no">②</span> 现场勘察 <span class="actor">勘察部</span><span class="actor">kance-surveyor</span></div>
+<div class="sb"><p>勘察科员承接备案结论，开展现场勘察。agent 辅助：核验上一环节结论，给出现场勘察要点（地质与地基条件、围挡与防尘措施、土方测算与处置计划合规性）。</p></div>
+</div>
 
-      <!-- 定义箭头 -->
-      <defs>
-        <marker id="arrow-blue" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-          <polygon points="0 0, 10 3.5, 0 7" fill="#3b82f6" />
-        </marker>
-        <marker id="arrow-purple" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-          <polygon points="0 0, 10 3.5, 0 7" fill="#8b5cf6" />
-        </marker>
-        <marker id="arrow-green" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
-          <polygon points="0 0, 10 3.5, 0 7" fill="#16a34a" />
-        </marker>
-      </defs>
+<div class="step">
+<div class="sh"><span class="no">③</span> 勘察部长审批 <span class="actor">勘察部</span><span class="actor">kance-chief</span></div>
+<div class="sb"><p>勘察部长汇总备案与勘察结论，作出审批决定（批准 / 退回补正）。通过后流转治理部。</p></div>
+</div>
 
-      <!-- 节点：5个部门 -->
-      <!-- 主管部门（中心） -->
-      <rect x="380" y="70" width="240" height="70" rx="16" fill="#dbeafe" stroke="#3b82f6" stroke-width="2.5" />
-      <text x="500" y="100" text-anchor="middle" font-size="16" font-weight="bold" fill="#1e4f8a">🏢 主管部门</text>
-      <text x="500" y="124" text-anchor="middle" font-size="13" fill="#334155">统筹 · 决策 · 监督</text>
+<div class="step">
+<div class="sh"><span class="no">④</span> 跨部门交接</div>
+<div class="sb"><p>勘察部结论（含全部上下文）人工流转至治理部坐席员——模拟跨部门任务交接，上下文连贯。</p></div>
+</div>
 
-      <!-- 行政审批（左上） -->
-      <rect x="80" y="200" width="200" height="65" rx="14" fill="#f0f4fe" stroke="#3b82f6" stroke-width="2" />
-      <text x="180" y="230" text-anchor="middle" font-size="15" font-weight="bold" fill="#1e4f8a">📋 行政审批</text>
-      <text x="180" y="252" text-anchor="middle" font-size="12" fill="#334155">核准 · 备案 · 合规</text>
+<div class="step">
+<div class="sh"><span class="no">⑤</span> 资质审核 <span class="actor">治理部</span><span class="actor">zhili-agent</span></div>
+<div class="sb"><p>坐席员核验工地信息与资质（施工资质、消纳场协议、运输资质、环评手续）。agent 辅助：逐项核验，输出审核决定。</p></div>
+</div>
 
-      <!-- 执法监管（右上） -->
-      <rect x="720" y="200" width="200" height="65" rx="14" fill="#fef3c7" stroke="#f59e0b" stroke-width="2" />
-      <text x="820" y="230" text-anchor="middle" font-size="15" font-weight="bold" fill="#92400e">🛡️ 执法监管</text>
-      <text x="820" y="252" text-anchor="middle" font-size="12" fill="#334155">巡查 · 执法 · 案件</text>
+<div class="step">
+<div class="sh"><span class="no">⑥</span> 治理部长最终审批 <span class="actor">治理部</span><span class="actor">zhili-chief</span></div>
+<div class="sb"><p>部长汇总全部环节结论，作出最终审批决定。</p></div>
+</div>
 
-      <!-- 运输管理（左下） -->
-      <rect x="80" y="400" width="200" height="65" rx="14" fill="#dcfce7" stroke="#16a34a" stroke-width="2" />
-      <text x="180" y="430" text-anchor="middle" font-size="15" font-weight="bold" fill="#14532d">🚛 运输管理</text>
-      <text x="180" y="452" text-anchor="middle" font-size="12" fill="#334155">联单 · 调度 · GPS</text>
+<div class="step">
+<div class="sh"><span class="no">⑦</span> 工地审批通过</div>
+<div class="sb"><p>材料齐全且各环节通过 → 工地审批通过，流程闭环。</p></div>
+</div>
 
-      <!-- 资源化利用（右下） -->
-      <rect x="720" y="400" width="200" height="65" rx="14" fill="#f3e8ff" stroke="#8b5cf6" stroke-width="2" />
-      <text x="820" y="430" text-anchor="middle" font-size="15" font-weight="bold" fill="#5b21b6">♻️ 资源化利用</text>
-      <text x="820" y="452" text-anchor="middle" font-size="12" fill="#334155">市场 · 技术 · 推广</text>
+<h2 id="agent">4. 协作机制：agent 审核辅助</h2>
 
-      <!-- 共享项目空间（中央虚线框） -->
-      <rect x="300" y="170" width="400" height="360" rx="20" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8,6" />
-      <text x="500" y="195" text-anchor="middle" font-size="14" font-weight="bold" fill="#475569">🔗 共享项目作用域</text>
-      <text x="500" y="215" text-anchor="middle" font-size="11" fill="#64748b">（文件、记忆、任务状态实时同步）</text>
+<div class="principles">
+<div class="principle"><div><div class="pt">人做决策，agent 做审核</div><div class="pd">每个环节由<strong>具体的人</strong>（角色账号）发起与确认；agent 只做信息审核（完整性核对、合规核验、环节结论传递），不替代人做审批决定。</div></div></div>
+<div class="principle"><div><div class="pt">上下文交接</div><div class="pd">每个角色把上一环节的 agent 结论粘贴进自己的请求，agent 核验并承接，保证跨部门、跨角色上下文连贯。</div></div></div>
+<div class="principle"><div><div class="pt">共享项目空间</div><div class="pd">全部协作会话位于同一项目作用域（<code>group:web-project-&lt;id&gt;</code>），项目成员可见全部会话——符合"共享文件、记忆、任务状态实时同步"。</div></div></div>
+<div class="principle"><div><div class="pt">可追溯审计</div><div class="pd">每步 agent 审核意见、角色操作记录均在会话中留痕，责任清晰。</div></div></div>
+</div>
 
-      <!-- ===== 协作关系箭头 ===== -->
-      <!-- 行政审批 → 主管部门 (提交核准结果) -->
-      <line x1="280" y1="235" x2="380" y2="150" stroke="#3b82f6" stroke-width="2.5" marker-end="url(#arrow-blue)" />
-      <text x="310" y="180" font-size="11" fill="#3b82f6">提交核准</text>
+<h2 id="tech">5. 技术实现映射</h2>
 
-      <!-- 主管部门 → 执法监管 (下达任务) -->
-      <line x1="620" y1="150" x2="720" y2="235" stroke="#3b82f6" stroke-width="2.5" marker-end="url(#arrow-blue)" />
-      <text x="650" y="180" font-size="11" fill="#3b82f6">下达任务</text>
+<table>
+<tr><th>架构概念</th><th>实现</th></tr>
+<tr><td>角色账号</td><td>组织目录成员（<code>directory_members</code>，type=internal），登录门输入 principalId</td></tr>
+<tr><td>共享项目空间</td><td>项目「工地审批管理」<code>e794c138-…</code>，作用域 <code>group:web-project-e794c138-…</code></td></tr>
+<tr><td>成员权限</td><td>项目成员列表（owner=治理部长 + 4 成员）；turn 校验 <code>activeMemberIds</code></td></tr>
+<tr><td>角色独立会话线程</td><td><code>threadRef = web:&lt;user&gt;:project</code>（web-ui 支持自定义 threadRef）</td></tr>
+<tr><td>会话持久化</td><td><code>SESSION_STORE=postgres</code>（sessions 表 + entries 表），重启不丢</td></tr>
+<tr><td>AI 引擎</td><td>pi harness + deepseek-v4-flash（opencode.ai/zen/go 网关，自定义供应商）</td></tr>
+<tr><td>投递可靠性</td><td>tasks 表 DDL 捕获 <code>undefined_table</code>（SESSION_STORE=memory 时 sessions 表不存在的兼容）</td></tr>
+</table>
 
-      <!-- 执法监管 → 运输管理 (要求核查) -->
-      <line x1="820" y1="265" x2="280" y2="400" stroke="#f59e0b" stroke-width="2.5" marker-end="url(#arrow-blue)" />
-      <text x="560" y="320" font-size="11" fill="#f59e0b">要求核查联单</text>
+<h2 id="diff">6. 与旧场景（五部门版）的差异</h2>
 
-      <!-- 运输管理 → 主管部门 (上报数据) -->
-      <line x1="280" y1="420" x2="380" y2="330" stroke="#16a34a" stroke-width="2.5" marker-end="url(#arrow-green)" />
-      <text x="310" y="370" font-size="11" fill="#16a34a">上报异常</text>
+<table>
+<tr><th>维度</th><th>旧版（已替换）</th><th>新版（当前）</th></tr>
+<tr><td>部门</td><td>主管 / 行政审批 / 执法监管 / 运输管理 / 资源化利用（5 部门）</td><td><strong>勘察部 × 治理部（2 部门）</strong></td></tr>
+<tr><td>角色</td><td>每部门 1 角色（5 人）</td><td>勘察部 3 角色 + 治理部 2 角色（<strong>5 人，多人多角色</strong>）</td></tr>
+<tr><td>流程</td><td>政策草案→审核→执法→决策→推广（政策协作）</td><td><strong>备案→勘察→部长审批→转治理部→资质审核→最终审批→通过</strong>（审批流转）</td></tr>
+<tr><td>agent 定位</td><td>部门专属 AI（各自产出方案）</td><td><strong>每步信息审核 + 角色间辅助</strong>（人决策）</td></tr>
+<tr><td>数据</td><td>旧 5 用户 + 旧项目（已删除）</td><td>新 5 角色 + 项目「工地审批管理」（Postgres 持久化）</td></tr>
+</table>
 
-      <!-- 主管部门 → 资源化利用 (反馈策略) -->
-      <line x1="620" y1="330" x2="720" y2="420" stroke="#8b5cf6" stroke-width="2.5" marker-end="url(#arrow-purple)" />
-      <text x="650" y="370" font-size="11" fill="#8b5cf6">推广策略</text>
-
-      <!-- 运输管理 → 资源化利用 (提供数据) -->
-      <line x1="280" y1="465" x2="720" y2="435" stroke="#16a34a" stroke-width="2" stroke-dasharray="4,4" marker-end="url(#arrow-green)" />
-      <text x="480" y="490" font-size="11" fill="#16a34a">数据共享</text>
-
-      <!-- 行政审批 ↔ 执法监管 (信息互通) -->
-      <line x1="280" y1="220" x2="720" y2="220" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#arrow-blue)" />
-      <text x="500" y="215" font-size="11" fill="#3b82f6" text-anchor="middle">信息互通</text>
-
-      <!-- 标注：任务交接顺序 -->
-      <text x="500" y="550" text-anchor="middle" font-size="13" fill="#64748b">➡️ 典型任务流：行政审批 → 运输管理 → 执法监管 → 主管部门 → 资源化利用</text>
-    </svg>
-  </div>
-
-  <!-- ========== 后续原有内容（架构设计说明、协调流程等） ========== -->
-  <h2>架构设计详解</h2>
-  <p>QM 平台围绕 <strong>隔离性、可扩展性和模型无关性</strong> 设计，天然适合多部门、多角色的政务协同场景。</p>
-  <div class="highlight-box">
-    <strong>核心设计原则：</strong><br>
-    • 每个部门 / 项目拥有独立的 <strong>“作用域（Scope）”</strong> —— 包含隔离的沙箱、文件、记忆、密钥和定时任务。<br>
-    • <strong>模型无关（Model-Agnostic）</strong> —— 可无缝切换 Pi、OpenCode、Claude Code 等任意推理引擎。<br>
-    • <strong>插件化架构</strong> —— Web UI、Slack 集成、管理面板均可按需启用。<br>
-    • <strong>企业级安全</strong> —— 三层安全姿态（严格/自动/危险）+ 完整审计日志。
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <h4>🧩 模块化组件</h4>
-      <ul>
-        <li><strong>Core（核心）</strong>：TypeScript + Node.js + Fastify，处理请求与调度。</li>
-        <li><strong>PostgreSQL</strong>：持久化用户数据、会话历史与状态。</li>
-        <li><strong>沙箱（Sandbox）</strong>：每个作用域拥有独立、持久的执行环境。</li>
-        <li><strong>插件系统</strong>：Web 管理台、Slack Bot、REST API 等。</li>
-        <li><strong>部署配置</strong>：通过 <code>qm init</code> 初始化，支持 Fly.io / AWS 等云环境。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h4>🔐 安全与隔离</h4>
-      <ul>
-        <li><strong>三层安全姿态</strong>：Strict（人工批准） → Auto（内容筛查） → Dangerous（无限制）。</li>
-        <li><strong>命令策略</strong>：禁止递归删除、破坏性 SQL 等危险操作。</li>
-        <li><strong>凭证管理</strong>：每个作用域独立管理 API 密钥，AI 以“人”的身份操作。</li>
-        <li><strong>审计追踪</strong>：所有 AI 行为（查询、生成、工具调用）均可追溯。</li>
-      </ul>
-    </div>
-  </div>
-
-  <h3>🏛️ 面向部门的“作用域”映射</h3>
-  <p>在建筑垃圾治理场景中，每个行政部门可映射为一个独立的 <strong>个人作用域</strong>，同时可创建跨部门的 <strong>项目作用域</strong>（如“专项整治行动”）。</p>
-  <table>
-    <thead>
-      <tr><th>部门</th><th>作用域类型</th><th>隔离内容</th></tr>
-    </thead>
-    <tbody>
-      <tr><td>主管部门（住建局/城管局）</td><td>个人 + 项目</td><td>政策草案、全局 Dashboard、统计数据</td></tr>
-      <tr><td>行政审批部门</td><td>个人</td><td>申请材料、核准记录、合规库</td></tr>
-      <tr><td>执法监管部门</td><td>个人</td><td>案件卷宗、执法依据、巡查记录</td></tr>
-      <tr><td>运输管理部门</td><td>个人</td><td>联单数据、车辆 GPS、调度方案</td></tr>
-      <tr><td>资源化利用部门</td><td>个人</td><td>市场信息、技术文档、推广案例</td></tr>
-    </tbody>
-  </table>
-
-  <h2>协调流程详解</h2>
-  <p>QM 通过 <strong>共享项目空间、智能体任务交接和实时审计</strong>，打破部门壁垒，构建闭环的协同治理流。</p>
-
-  <div class="highlight-box">
-    <strong>三大协同机制</strong>
-    <ol style="margin-top:0.5rem;">
-      <li><strong>共享项目空间（Shared Scope）</strong>：多部门 AI 智能体可同时访问同一个项目作用域，共享文件、记忆和任务状态。</li>
-      <li><strong>智能体任务交接（Agent Hand-off）</strong>：一个部门的 AI 完成子任务后，自动将上下文传递给下一个部门的 AI，形成自动化工作流。</li>
-      <li><strong>透明审计与合规</strong>：所有跨部门交互行为被记录，确保责任清晰、过程可追溯。</li>
-    </ol>
-  </div>
-
-  <h3>🔄 典型跨部门协作流水线</h3>
-  <div class="flow-row">
-    <span class="flow-step">📋 行政审批 AI</span>
-    <span class="flow-arrow">→</span>
-    <span class="flow-step">🚛 运输管理 AI</span>
-    <span class="flow-arrow">→</span>
-    <span class="flow-step">🛡️ 执法监管 AI</span>
-    <span class="flow-arrow">→</span>
-    <span class="flow-step">📊 主管部门 AI</span>
-    <span class="flow-arrow">→</span>
-    <span class="flow-step">♻️ 资源化利用 AI</span>
-  </div>
-  <p style="margin-top:0.2rem; font-size:0.95rem; color:#475569;">
-    <em>示例：建筑垃圾处置申请 → 路线与联单审核 → 合规巡查与执法 → 全局监控与决策 → 再生产品推广。</em>
-  </p>
-
-  <h3>🧵 详细协同流程（以“专项整治行动”为例）</h3>
-  <ol>
-    <li><strong>启动阶段</strong>：主管部门在 QM 中创建 <code>专项整治-2026Q3</code> 项目作用域，邀请各参与部门 AI 加入。</li>
-    <li><strong>数据汇集</strong>：运输管理部门 AI 自动汇总辖区车辆 GPS 和联单数据，生成异常预警报告，存入共享空间。</li>
-    <li><strong>智能研判</strong>：执法监管 AI 读取报告，结合卫星影像识别疑似违规点位，生成“执法线索包”。</li>
-    <li><strong>联合处置</strong>：行政审批 AI 调取涉事项目的许可档案，自动比对合规性，形成初步处罚建议。</li>
-    <li><strong>决策支持</strong>：主管部门 AI 整合所有信息，生成可视化 Dashboard 和行动方案草案。</li>
-    <li><strong>闭环反馈</strong>：资源化利用 AI 根据整治成果，更新再生产品推广策略，并反馈至主管部门。</li>
-  </ol>
-  <p>整个过程中，任何步骤的变动都会实时同步至项目作用域，所有 AI 智能体保持上下文一致。</p>
-
-  <!-- ========== 部门应用场景 ========== -->
-  <h2>部门应用场景：专属 AI 智能体赋能</h2>
-  <p>每个部门借助 QM 的“个人作用域”获得定制化 AI 能力，同时通过共享项目实现协同。</p>
-
-  <div class="grid-2">
-    <div class="card">
-      <h4>🏢 主管部门</h4>
-      <ul>
-        <li><strong>AI 政策顾问</strong>：实时追踪法规，自动起草政策草案并比对合规性。</li>
-        <li><strong>智能 Dashboard</strong>：通过 Web 应用自动生成全局监管仪表盘。</li>
-        <li><strong>自动化报告</strong>：Cron 定时任务生成周/月报，辅助决策。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h4>📄 行政审批</h4>
-      <ul>
-        <li><strong>智能预审员</strong>：自动审查申请材料完整性，标注缺失文件。</li>
-        <li><strong>合规检查员</strong>：比对历史项目和法规，判断路线、消纳场所合规性。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h4>🛡️ 执法监管</h4>
-      <ul>
-        <li><strong>智能巡查助手</strong>：分析卫星图像、GPS 数据，识别违规行为。</li>
-        <li><strong>案件加速器</strong>：检索类似案例和法条，辅助生成处罚决定书。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h4>🚚 运输管理</h4>
-      <ul>
-        <li><strong>联单管理助手</strong>：自动追踪电子联单，异常实时告警。</li>
-        <li><strong>调度优化师</strong>：结合交通与消纳场容量，规划最优运输路线。</li>
-      </ul>
-    </div>
-    <div class="card" style="grid-column: 1 / -1;">
-      <h4>♻️ 资源化利用</h4>
-      <ul>
-        <li><strong>市场分析师</strong>：持续监测再生产品需求与价格，为推广策略提供数据支持。</li>
-        <li><strong>技术信息库</strong>：构建可共享的知识库，存储最新利用技术与案例。</li>
-      </ul>
-    </div>
-  </div>
-
-  <h2>整体价值：从“文来文往”到“AI 协同作战”</h2>
-  <div class="highlight-box" style="border-left-color: #8b5cf6; background: #f5f3ff;">
-    <p style="font-size:1.05rem; margin:0;">
-      <strong>QM 为建筑垃圾治理提供了一套“AI 指挥中心”架构</strong> —— 通过隔离与共享并存的“作用域”设计，使各部门既能独立深耕，又能无缝协作，将传统的线性审批升级为<strong>智能感知、自动流转、全局可视</strong>的现代治理体系。
-    </p>
-  </div>
-
-  <div style="margin: 2rem 0 1rem; display: flex; gap: 0.8rem; flex-wrap: wrap;">
-    <span class="badge">✅ 提升部门内效率</span>
-    <span class="badge">🔗 打破数据孤岛</span>
-    <span class="badge">🔄 自动化任务交接</span>
-    <span class="badge">🔍 全流程可审计</span>
-    <span class="badge">🧠 持续学习与记忆</span>
-  </div>
-
-  <div class="footnote">
-    <strong>注：</strong> 本方案基于 QM 平台（<a href="https://github.com/yc-software/qm" target="_blank">yc-software/qm</a>）的设计理念构建，其 MIT 协议允许自由使用与修改。实际部署需根据组织架构定制作用域策略。
-  </div>
+<div class="result"><strong>配套文档</strong>：操作步骤见《qm-双部门协作测试手册.html》（消息文案、预期回复、验证点、故障排查）。</div>
 
 </div>
 </body>
