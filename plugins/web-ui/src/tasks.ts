@@ -72,9 +72,12 @@ function selectedTask(): TaskView | undefined {
 }
 
 async function createTask(): Promise<void> {
-  if (!selectedProjectId || !newTaskTitle.trim()) return;
+  if (!selectedProjectId) return;
+  const input = document.querySelector(".task-dialog input") as HTMLInputElement | null;
+  const title = (input?.value ?? newTaskTitle).trim();
+  if (!title) return;
   try {
-    await api("/api/tasks", { method: "POST", body: JSON.stringify({ projectId: selectedProjectId, title: newTaskTitle.trim() }) });
+    await api("/api/tasks", { method: "POST", body: JSON.stringify({ projectId: selectedProjectId, title }) });
     newTaskTitle = "";
     creatingTask = false;
     await refreshTasks();
@@ -86,11 +89,14 @@ async function createTask(): Promise<void> {
 }
 
 async function advanceTask(): Promise<void> {
-  if (!advancingTask || !advanceConclusion.trim()) return;
+  if (!advancingTask) return;
+  const ta = document.querySelector(".task-dialog textarea") as HTMLTextAreaElement | null;
+  const conclusion = (ta?.value ?? advanceConclusion).trim();
+  if (!conclusion) return;
   try {
     await api(`/api/tasks/${advancingTask.id}/advance`, {
       method: "POST",
-      body: JSON.stringify({ step: advancingTask.step, conclusion: advanceConclusion.trim() }),
+      body: JSON.stringify({ step: advancingTask.step, conclusion }),
     });
     advancingTask = null;
     advanceConclusion = "";
@@ -104,10 +110,13 @@ async function advanceTask(): Promise<void> {
 
 async function returnTask(): Promise<void> {
   if (!returningTask) return;
+  const input = document.querySelector(".task-dialog input") as HTMLInputElement | null;
+  const reason = (input?.value ?? returnReason).trim();
+  if (!reason) return;
   try {
     await api(`/api/tasks/${returningTask.id}/return`, {
       method: "POST",
-      body: JSON.stringify({ toStep: returningTask.step, reason: returnReason.trim() }),
+      body: JSON.stringify({ toStep: returningTask.step, reason }),
     });
     returningTask = null;
     returnReason = "";
@@ -195,9 +204,9 @@ function detailView(task: TaskView): TemplateResult {
     ${advancingTask?.id === task.id
       ? html`<div class="task-dialog">
           <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${STEP_LABELS[APPROVAL_STEPS[APPROVAL_STEPS.indexOf(advancingTask.step) + 1] ?? "done"] ?? t("完成")}</label>
-          <textarea .value=${advanceConclusion} @input=${(e: Event) => (advanceConclusion = (e.target as HTMLTextAreaElement).value)} placeholder=${t("本环节结论（agent 审核意见）")}></textarea>
+          <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("本环节结论（agent 审核意见）")}></textarea>
           <div class="dialog-btns">
-            <button class="btn primary" type="button" @click=${() => void advanceTask()} disabled=${!advanceConclusion.trim()}>${t("确认推进")}</button>
+            <button class="btn primary" type="button" @click=${() => void advanceTask()}>${t("确认推进")}</button>
             <button class="btn" type="button" @click=${() => { advancingTask = null; drawTasksPage(); }}>${t("取消")}</button>
           </div>
         </div>`
@@ -208,9 +217,9 @@ function detailView(task: TaskView): TemplateResult {
           <select .value=${returningTask.step} @change=${(e: Event) => { returningTask!.step = (e.target as HTMLSelectElement).value; drawTasksPage(); }}>
             ${APPROVAL_STEPS.filter((s) => s !== "done").map((s) => html`<option value=${s} .selected=${s === returningTask!.step}>${STEP_LABELS[s] ?? s}</option>`)}
           </select>
-          <input .value=${returnReason} @input=${(e: Event) => (returnReason = (e.target as HTMLInputElement).value)} placeholder=${t("退回原因")} />
+          <input .value=${returnReason} @input=${(e: Event) => { returnReason = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("退回原因")} />
           <div class="dialog-btns">
-            <button class="btn primary" type="button" @click=${() => void returnTask()} disabled=${!returnReason.trim()}>${t("确认退回")}</button>
+            <button class="btn primary" type="button" @click=${() => void returnTask()}>${t("确认退回")}</button>
             <button class="btn" type="button" @click=${() => { returningTask = null; drawTasksPage(); }}>${t("取消")}</button>
           </div>
         </div>`
@@ -270,9 +279,9 @@ function drawTasksPage(): void {
         </div>
         ${creatingTask
           ? html`<div class="task-dialog">
-              <input .value=${newTaskTitle} @input=${(e: Event) => (newTaskTitle = (e.target as HTMLInputElement).value)} placeholder=${t("任务标题（如：XX工地审批）")} />
+              <input .value=${newTaskTitle} @input=${(e: Event) => { newTaskTitle = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("任务标题（如：XX工地审批）")} />
               <div class="dialog-btns">
-                <button class="btn primary" type="button" @click=${() => void createTask()} disabled=${!selectedProjectId || !newTaskTitle.trim()}>${t("创建")}</button>
+                <button class="btn primary" type="button" @click=${() => void createTask()} disabled=${!selectedProjectId}>${t("创建")}</button>
                 <button class="btn" type="button" @click=${() => { creatingTask = false; drawTasksPage(); }}>${t("取消")}</button>
               </div>
             </div>`
