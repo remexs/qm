@@ -38,7 +38,7 @@ const SCHEMA = [
   `DO $$ BEGIN
     ALTER TABLE tasks ADD CONSTRAINT tasks_session_id_cascade_fkey
       FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE NOT VALID;
-  EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
+  EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END $$`,
   `DO $$ BEGIN
     ALTER TABLE task_events DROP CONSTRAINT IF EXISTS task_events_task_id_fkey;
   EXCEPTION WHEN undefined_table THEN NULL; END $$`,
