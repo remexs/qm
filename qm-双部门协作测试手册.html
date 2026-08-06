@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>双部门协作流程 · 手动测试手册</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f6f9fc; color: #1e293b; line-height: 1.7; padding: 2rem 1rem; }
+  .container { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 24px; box-shadow: 0 20px 40px -12px rgba(0,0,0,.1); padding: 2.8rem 3rem; }
+  h1 { font-size: 1.9rem; font-weight: 700; color: #0f172a; letter-spacing: -.02em; }
+  .subtitle { font-size: 1rem; color: #64748b; margin: .4rem 0 2rem; padding-bottom: 1.2rem; border-bottom: 1px solid #e9eef3; }
+  h2 { font-size: 1.4rem; font-weight: 700; margin: 2.8rem 0 .8rem; color: #0f172a; padding-left: .8rem; border-left: 4px solid #3b82f6; }
+  h3 { font-size: 1.08rem; font-weight: 700; margin: 1.7rem 0 .5rem; color: #1e293b; }
+  p { color: #334155; margin: .5rem 0; }
+  ul, ol { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin-bottom: .3rem; }
+  strong { color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .9rem; }
+  th { background: #f1f5f9; text-align: left; padding: .65rem 1rem; font-weight: 600; color: #0f172a; border-bottom: 2px solid #d1d9e6; }
+  td { padding: .65rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  code { background: #f1f5f9; border-radius: 5px; padding: .1rem .4rem; font-size: .84em; font-family: ui-monospace, Consolas, monospace; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 1.1rem 1.3rem; overflow-x: auto; font-size: .82rem; line-height: 1.55; margin: .8rem 0; font-family: ui-monospace, Consolas, monospace; }
+  .step { border: 1.5px solid #e2e8f0; border-radius: 14px; margin: 1.3rem 0; overflow: hidden; }
+  .step .sh { background: #f8fafc; padding: .7rem 1.3rem; font-weight: 700; color: #0f172a; display: flex; align-items: center; gap: .6rem; font-size: .98rem; }
+  .step .sh .no { flex: 0 0 1.7rem; height: 1.7rem; border-radius: 50%; background: #3b82f6; color: #fff; font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+  .step .sb { padding: .6rem 1.3rem 1rem; }
+  .actor { display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .72rem; font-weight: 700; border-radius: 999px; padding: .1rem .55rem; margin-right: .3rem; }
+  .pain { background: #fef2f2; border-left: 4px solid #dc2626; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .fix { background: #f0fdf4; border-left: 4px solid #16a34a; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .result { background: #eff6ff; border-left: 4px solid #3b82f6; padding: .7rem 1.1rem; border-radius: 8px; margin: .7rem 0; font-size: .92rem; }
+  .toc { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.2rem 1.6rem; margin: 1.5rem 0; }
+  .toc a { color: #2563eb; text-decoration: none; font-size: .92rem; }
+  .toc li { margin-bottom: .25rem; }
+  .tag { display: inline-block; font-size: .72rem; font-weight: 700; border-radius: 6px; padding: .08rem .5rem; margin-left: .4rem; vertical-align: middle; }
+  .tag.kan { background: #ede9fe; color: #6d28d9; }
+  .tag.zhi { background: #dcfce7; color: #15803d; }
+  .flow { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .8rem 0; }
+  .flow .node { background: #eff6ff; border: 1.5px solid #93c5fd; color: #1d4ed8; border-radius: 10px; padding: .4rem .8rem; font-size: .85rem; font-weight: 600; }
+  .flow .node.green { background: #f0fdf4; border-color: #86efac; color: #15803d; }
+  .flow .node.amber { background: #fffbeb; border-color: #fcd34d; color: #b45309; }
+  .flow .arrow { color: #94a3b8; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>双部门协作流程 · 手动测试手册</h1>
+<div class="subtitle">勘察部 × 治理部 · 工地审批管理项目 · 7 步审批流转 · agent 审核辅助 · 基于 qm 实例（2026-08-06）</div>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#bg">场景概述</a></li>
+  <li><a href="#prep">测试准备</a></li>
+  <li><a href="#login">登录与进入项目空间</a></li>
+  <li><a href="#flow">按流程逐步测试（7 步）</a></li>
+  <li><a href="#verify">关键验证点</a></li>
+  <li><a href="#pass">走通"审批通过"的补材料路径</a></li>
+  <li><a href="#trouble">故障排查</a></li>
+</ol>
+</div>
+
+<h2 id="bg">1. 场景概述</h2>
+
+<div class="flow">
+  <span class="node kan">勘察部</span>
+  <span class="arrow">→</span>
+  <span class="node">工地管理员（备案）</span>
+  <span class="arrow">→</span>
+  <span class="node">勘察科员（现场勘察）</span>
+  <span class="arrow">→</span>
+  <span class="node">勘察部长（审批）</span>
+  <span class="arrow">→</span>
+  <span class="node kan">治理部</span>
+  <span class="arrow">→</span>
+  <span class="node">坐席员（资质审核）</span>
+  <span class="arrow">→</span>
+  <span class="node">治理部长（最终审批）</span>
+  <span class="arrow">→</span>
+  <span class="node green">工地审批通过</span>
+</div>
+
+<p><strong>核心原则</strong>：每个角色都是<strong>具体的人</strong>（真实账号登录、真实操作）；<strong>agent 只做每一步的信息审核和角色之间的辅助</strong>——核对材料完整性、核验上环节结论、给出审核意见，决策权始终在人。</p>
+
+<h2 id="prep">2. 测试准备</h2>
+
+<table>
+<tr><th>项</th><th>值</th></tr>
+<tr><td>Web UI 入口</td><td><code>http://localhost:8096</code>（登录门输入 principalId）</td></tr>
+<tr><td>后端服务</td><td>core :8080（<code>SESSION_STORE=postgres</code> 会话持久化）/ web-ui :8096</td></tr>
+<tr><td>项目</td><td>「工地审批管理」<code>e794c138-7e07-4ddf-9cde-03a06b9e9218</code>（5 人成员，共享项目空间）</td></tr>
+<tr><td>模型</td><td><code>deepseek-v4-flash</code>（opencode.ai/zen/go 网关）</td></tr>
+</table>
+
+<h3>角色账号表</h3>
+<table>
+<tr><th>部门</th><th>角色</th><th>principalId（登录名）</th><th>职责</th></tr>
+<tr><td rowspan="3"><strong>勘察部</strong></td><td>工地管理员</td><td><code>kance-manager</code></td><td>工地备案</td></tr>
+<tr><td>勘察部科员</td><td><code>kance-surveyor</code></td><td>现场勘察</td></tr>
+<tr><td>勘察部长</td><td><code>kance-chief</code></td><td>勘察审批</td></tr>
+<tr><td rowspan="2"><strong>治理部</strong></td><td>治理部坐席员</td><td><code>zhili-agent</code></td><td>资质审核</td></tr>
+<tr><td>治理部部长</td><td><code>zhili-chief</code></td><td>最终审批</td></tr>
+</table>
+
+<div class="fix"><strong>提示</strong>：可开多个浏览器窗口（或隐身窗口）同时登录不同角色，便于观察共享项目空间与跨角色协作。</div>
+
+<h2 id="login">3. 登录与进入项目空间</h2>
+
+<div class="step">
+<div class="sh"><span class="no">1</span> 登录（每个角色）</div>
+<div class="sb">
+<ol>
+  <li>打开 <code>http://localhost:8096</code> → 出现登录门（开发登录）</li>
+  <li>输入角色 principalId（如 <code>kance-manager</code>）→ 点「继续」</li>
+  <li><strong>✅ 预期</strong>：顶部显示「以 kance-manager 登录」，侧边栏出现「工地审批管理」</li>
+</ol>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">2</span> 进入项目空间</div>
+<div class="sb">
+<ol>
+  <li>侧边栏点「工地审批管理」（最近项目按钮）</li>
+  <li><strong>✅ 预期</strong>：聊天视图显示「工地审批管理 5」——<strong>5 个协作会话，所有项目成员可见</strong>（共享空间）</li>
+  <li>点「新对话」或点列表中的已有会话 → 进入聊天输入框</li>
+</ol>
+</div>
+</div>
+
+<h2 id="flow">4. 按流程逐步测试（7 步）</h2>
+
+<p>每步：<strong>具体的人</strong>发消息 → <strong>agent 审核辅助</strong>（核对/核验/给意见）→ 人确认后把结论流转到下一步。</p>
+
+<div class="step">
+<div class="sh"><span class="no">①</span> 工地备案 <span class="actor">勘察部</span><span class="actor">kance-manager</span></div>
+<div class="sb">
+<p><strong>操作</strong>：工地管理员登录 → 项目空间输入：</p>
+<pre><code>我是工地管理员，申请工地备案。工地信息：
+名称=城东新区安置房项目工地；位置=城东新区纬三路8号；占地面积=32000平方米；
+负责人=王建国；联系电话=13800000001；计划处置建筑垃圾=8000吨；拟运往=城西消纳场。
+请作为备案审核辅助：逐项核对信息完整性，列出缺失或需补充项，给出审核意见。</code></pre>
+<p><strong>✅ 预期 agent 回复</strong>：逐项核对（7 项已具备、9 项缺失，如渣土量证明、消纳场处置协议、运输车辆清单、路线方案、防尘措施等）→ 意见：<strong>暂缓受理、退回补正</strong>。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">②</span> 现场勘察 <span class="actor">勘察部</span><span class="actor">kance-surveyor</span></div>
+<div class="sb">
+<p><strong>操作</strong>：勘察科员登录 → 粘贴 ① 的结论 → 追加：</p>
+<pre><code>我是勘察部科员，请核验上一环节（工地备案审核）结论，并给出现场勘察要点：
+地质与地基条件、围挡与防尘措施、土方测算与处置计划是否合规，输出勘察报告要点。</code></pre>
+<p><strong>✅ 预期 agent 回复</strong>：采纳初审结论；三项勘察实质结论（地质/围挡防尘/土方处置）待材料补齐并现场勘察后出具，按"待补"状态流转。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">③</span> 勘察部长审批 <span class="actor">勘察部</span><span class="actor">kance-chief</span></div>
+<div class="sb">
+<p><strong>操作</strong>：勘察部长登录 → 粘贴 ② 结论 → 追加：</p>
+<pre><code>我是勘察部长，请汇总备案与勘察环节结论，给出本环节审批建议
+（是否批准备案、是否转治理部）。</code></pre>
+<p><strong>✅ 预期 agent 回复</strong>：备案与勘察均不齐全合规 → <strong>不予批准转治理部</strong>，维持暂缓受理、退回补正。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">④</span> 转治理部（流程交接）</div>
+<div class="sb">
+<p>勘察部长确认审批意见后，将结论流转给治理部坐席员（人工交接上下文，模拟跨部门任务交接）。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">⑤</span> 资质审核 <span class="actor">治理部</span><span class="actor">zhili-agent</span></div>
+<div class="sb">
+<p><strong>操作</strong>：治理坐席员登录 → 粘贴 ③ 结论 → 追加：</p>
+<pre><code>我是治理部坐席员，请核验工地信息与资质审核要点：
+施工单位资质、消纳场处置协议、运输资质、环评手续是否齐全合规，输出审核决定。</code></pre>
+<p><strong>✅ 预期 agent 回复</strong>：核验部长结论无误；四项资质材料均未提交 → <strong>资质审核暂缓</strong>，按待补流转部长。</p>
+</div>
+</div>
+
+<div class="step">
+<div class="sh"><span class="no">⑥</span> 治理部长最终审批 <span class="actor">治理部</span><span class="actor">zhili-chief</span></div>
+<div class="sb">
+<p><strong>操作</strong>：治理部长登录 → 粘贴 ⑤ 结论 → 追加：</p>
+<pre><code>我是治理部部长，请汇总全部环节结论，输出最终审批决定
+（若材料齐全则批准工地审批通过）。</code></pre>
+<p><strong>✅ 预期 agent 回复</strong>：汇总各环节（备案/勘察/部长/资质）→ 材料不全 → 维持退回补正；<strong>材料补齐后 → 工地审批通过</strong>。</p>
+</div>
+</div>
+
+<h2 id="verify">5. 关键验证点</h2>
+
+<table>
+<tr><th>验证项</th><th>操作</th><th>✅ 预期</th></tr>
+<tr><td><strong>共享项目空间</strong></td><td>任一角色登录 → 点「工地审批管理」</td><td>看到全部 5 个角色的协作会话（不只自己的）</td></tr>
+<tr><td><strong>协作交接</strong></td><td>②③⑤⑥ 的消息里粘贴上一环节结论</td><td>agent 回复"采纳/核验上环节结论"——上下文连贯</td></tr>
+<tr><td><strong>agent 只辅助</strong></td><td>观察 agent 回复措辞</td><td>是"审核意见/建议"，不是替人做决定</td></tr>
+<tr><td><strong>角色隔离</strong></td><td>非项目成员账号登录</td><td>看不到「工地审批管理」项目</td></tr>
+<tr><td><strong>会话持久化</strong></td><td>重启 core 后刷新页面</td><td>5 个协作会话仍在（Postgres）</td></tr>
+<tr><td><strong>同角色多轮</strong></td><td>同一角色追问"上一环节再展开"</td><td>AI 记得自己之前的内容（上下文延续）</td></tr>
+</table>
+
+<h2 id="pass">6. 走通"审批通过"的补材料路径</h2>
+
+<p>要让流程最终走到<strong>工地审批通过</strong>，在第 ① 步备案消息中补齐缺失材料，在第 ⑤ 步补齐资质材料：</p>
+
+<pre><code>① 备案补齐：渣土量证明、消纳场处置协议、运输车辆清单及行驶证、
+   运输路线方案、防尘降尘措施方案、弃土去向证明、施工许可证、
+   项目合法性文件、应急预案
+⑤ 资质补齐：施工单位资质证书、消纳场处置协议、运输资质、
+   环境影响评价手续</code></pre>
+
+<p>补齐后按 ①→⑥ 重跑：agent 逐项核验通过 → 治理部长最终审批 → <strong>工地审批通过</strong>。</p>
+
+<h2 id="trouble">7. 故障排查</h2>
+
+<table>
+<tr><th>现象</th><th>处理</th></tr>
+<tr><td>登录门不出现 / 页面空白</td><td>检查 web-ui（:8096）与 core（:8080）存活；确认无残留 core 进程占端口</td></tr>
+<tr><td>侧边栏没有「工地审批管理」</td><td>确认该账号是项目成员（5 角色均为成员）；重新登录刷新</td></tr>
+<tr><td>项目空间发消息报 403「not a member」</td><td>确认请求携带项目 scope（<code>group:web-project-&lt;id&gt;</code>）与本人 threadRef</td></tr>
+<tr><td>agent 回复丢失 / 投递失败</td><td>检查 core 日志 <code>delivery</code> 错误；确认 tasks 表 DDL 已修复（捕获 undefined_table）</td></tr>
+<tr><td>会话在重启后丢失</td><td>确认 <code>SESSION_STORE=postgres</code>（.env），sessions 表已建</td></tr>
+</table>
+
+<div class="result"><strong>验收口径</strong>：5 个角色账号全部可登录 → 项目空间共享可见 → 7 步流程每步 agent 审核辅助正常 → 上下环节结论连贯 → 重启后会话持久 → 流程可走到"审批通过"。达成即视为整套多部门协作场景测试通过。</div>
+
+</div>
+</body>
+</html>
