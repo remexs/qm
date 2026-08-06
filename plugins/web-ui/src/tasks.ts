@@ -47,6 +47,9 @@ let advancingTask: { id: string; step: string } | null = null;
 let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
+let viewMode: "list" | "board" = "list";
+const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
+let conversationLoading = false;
 
 async function refreshTasks(): Promise<void> {
   if (!selectedProjectId) {
@@ -236,6 +239,8 @@ function detailView(task: TaskView): TemplateResult {
         ${packet?.risks?.length ? html`<div class="task-risks">${t("风险")}: ${packet.risks.join("；")}</div>` : nothing}
       </div>`;
     })}
+    <h4>${t("历史对话记录")}</h4>
+    ${conversationSection(task)}
     <h4>${t("流转历史")}</h4>
     <div class="task-history">
       ${history.map((h) => html`<div class="history-row">
@@ -246,6 +251,62 @@ function detailView(task: TaskView): TemplateResult {
         <span class="history-time">${new Date(h.at).toLocaleString()}</span>
       </div>`)}
     </div>
+  </div>`;
+}
+
+async function loadConversation(task: TaskView): Promise<void> {
+  conversationLoading = true;
+  drawTasksPage();
+  try {
+    const sessions = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
+    const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
+    if (!found) return;
+    const det = await api<{ entries: Array<{ type: string; payload?: { text?: string }; createdAt?: number }> }>(
+      `/api/sessions/${found.id}`,
+    );
+    conversationCache.set(
+      task.id,
+      (det.entries ?? [])
+        .filter((e) => e.type === "user" || e.type === "assistant")
+        .map((e) => ({
+          role: e.type === "user" ? "user" : "agent",
+          text: e.payload?.text ?? "",
+          at: e.createdAt ?? 0,
+        })),
+    );
+  } catch {
+    void 0;
+  } finally {
+    conversationLoading = false;
+    drawTasksPage();
+  }
+}
+
+function conversationSection(task: TaskView): TemplateResult {
+  if (conversationLoading) return html`<div class="empty-state">${t("加载对话记录…")}</div>`;
+  const entries = conversationCache.get(task.id);
+  if (entries?.length) return html`<div class="task-conversation">${entries.map(conversationRow)}</div>`;
+  return html`<button class="btn" type="button" @click=${() => void loadConversation(task)}>${t("加载对话记录")}</button>`;
+}
+
+function conversationRow(m: { role: string; text: string; at: number }): TemplateResult {
+  return html`<div class="conv-row ${m.role}">
+    <span class="conv-role">${m.role === "user" ? t("经办人") : t("Agent")}</span>
+    <span class="conv-text">${m.text}</span>
+    ${m.at ? html`<span class="conv-time">${new Date(m.at).toLocaleString()}</span>` : nothing}
+  </div>`;
+}
+
+function boardView(): TemplateResult {
+  const columns = [...APPROVAL_STEPS.filter((s) => s !== "done"), "approved"];
+  return html`<div class="task-board">
+    ${columns.map((col) => {
+      const colTasks = taskList.filter((t) => (col === "approved" ? t.status === "approved" : t.currentStep === col));
+      return html`<div class="board-col">
+        <div class="board-col-head"><span>${STEP_LABELS[col] ?? col}</span><span class="board-count">${colTasks.length}</span></div>
+        <div class="board-col-body">${colTasks.map(taskCard)}</div>
+      </div>`;
+    })}
   </div>`;
 }
 
@@ -273,6 +334,9 @@ function drawTasksPage(): void {
             <option value="">${t("选择项目…")}</option>
             ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
           </select>
+          <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
+            ${viewMode === "list" ? t("看板") : t("列表")}
+          </button>
           <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; drawTasksPage(); }}>
             ${icon(Plus, 16)}${t("新建任务")}
           </button>
@@ -287,9 +351,13 @@ function drawTasksPage(): void {
             </div>`
           : nothing}
         ${taskNotice ? html`<div class="notice error">${taskNotice}</div>` : nothing}
-        <div class="task-grid">
-          ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
-        </div>
+        ${
+          viewMode === "board"
+            ? html`<div class="task-board-wrap">${boardView()}</div>`
+            : html`<div class="task-grid">
+                ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
+              </div>`
+        }
       `;
   render(
     html`<div class="list-page-head">

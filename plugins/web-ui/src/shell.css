@@ -6828,3 +6828,56 @@ h3.ambient-field-label {
 .qm-tooltip.visible {
   opacity: 1;
 }
+
+.task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .8rem; padding: .5rem 1.2rem 1.5rem; }
+.task-card { display: block; width: 100%; text-align: left; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: .8rem 1rem; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.task-card:hover { border-color: #93c5fd; box-shadow: 0 4px 12px -4px rgba(59,130,246,.25); }
+.task-card.archived { opacity: .6; }
+.task-card-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.task-title { font-weight: 600; color: #0f172a; font-size: .92rem; }
+.task-status { font-size: .72rem; font-weight: 700; padding: .1rem .5rem; border-radius: 999px; white-space: nowrap; }
+.task-status.approved { background: #dcfce7; color: #15803d; }
+.task-status.in_review { background: #eff6ff; color: #1d4ed8; }
+.task-status.returned { background: #fef3c7; color: #b45309; }
+.task-status.rejected { background: #fee2e2; color: #b91c1c; }
+.task-card-meta { display: flex; gap: 1rem; margin-top: .4rem; font-size: .8rem; color: #64748b; }
+.task-steps { display: flex; gap: .2rem; margin-top: .5rem; }
+.task-step { font-size: .78rem; color: #94a3b8; }
+.task-step.done { color: #16a34a; }
+.task-step.current { color: #3b82f6; font-weight: 700; }
+.task-board-wrap { overflow-x: auto; padding: .5rem 1.2rem 1.5rem; }
+.task-board { display: flex; gap: .8rem; min-width: max-content; }
+.board-col { flex: 0 0 240px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: .6rem; }
+.board-col-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: #334155; font-size: .85rem; padding: 0 .2rem .6rem; }
+.board-count { background: #e2e8f0; border-radius: 999px; font-size: .75rem; padding: 0 .45rem; }
+.board-col-body { display: flex; flex-direction: column; gap: .5rem; max-height: 65vh; overflow-y: auto; }
+.task-conversation { display: flex; flex-direction: column; gap: .5rem; margin: .4rem 0 1rem; }
+.conv-row { display: flex; gap: .6rem; align-items: flex-start; padding: .5rem .7rem; border-radius: 10px; font-size: .84rem; }
+.conv-row.user { background: #eff6ff; }
+.conv-row.agent { background: #f0fdf4; }
+.conv-role { flex: 0 0 3.2rem; font-weight: 700; color: #1d4ed8; font-size: .78rem; }
+.conv-row.agent .conv-role { color: #15803d; }
+.conv-text { flex: 1; color: #334155; white-space: pre-wrap; word-break: break-word; }
+.conv-time { flex: 0 0 auto; font-size: .72rem; color: #94a3b8; }
+.task-detail { padding: .5rem 1.2rem 1.5rem; }
+.task-detail-head { display: flex; align-items: center; gap: .7rem; }
+.task-detail-head h3 { flex: 1; margin: 0; }
+.task-detail-meta { display: flex; gap: 1.2rem; margin: .6rem 0; color: #475569; font-size: .9rem; }
+.task-actions { display: flex; gap: .6rem; margin: .8rem 0; }
+.task-dialog { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: .9rem 1rem; margin: .6rem 0; display: flex; flex-direction: column; gap: .6rem; }
+.task-dialog textarea, .task-dialog input, .task-dialog select { width: 100%; padding: .5rem .7rem; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
+.dialog-btns { display: flex; gap: .6rem; }
+.task-conclusion { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: .6rem .8rem; margin: .4rem 0; font-size: .85rem; }
+.task-conclusion strong { color: #0f172a; }
+.task-todos { color: #b45309; margin-top: .3rem; font-size: .82rem; }
+.task-risks { color: #b91c1c; margin-top: .2rem; font-size: .82rem; }
+.task-history { display: flex; flex-direction: column; gap: .35rem; font-size: .83rem; }
+.history-row { display: flex; gap: .7rem; align-items: center; color: #475569; }
+.history-action { font-size: .72rem; font-weight: 700; padding: .05rem .45rem; border-radius: 999px; background: #e2e8f0; }
+.history-action.approved { background: #dcfce7; color: #15803d; }
+.history-action.returned { background: #fef3c7; color: #b45309; }
+.history-note { color: #64748b; font-style: italic; }
+.history-time { margin-left: auto; font-size: .72rem; color: #94a3b8; }
+.tasks-toolbar { display: flex; gap: .6rem; align-items: center; padding: .5rem 1.2rem; }
+.project-select { padding: .45rem .7rem; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+.empty-state { color: #94a3b8; text-align: center; padding: 2rem; }
