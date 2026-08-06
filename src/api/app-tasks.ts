@@ -1,0 +1,99 @@
+import type { BusinessTaskStore, TaskMutation } from "../tasks/business-task.ts";
+
+import type { AppDeps } from "./app-types.ts";
+
+export interface CreateTaskMethodInput {
+  projectId: string;
+  title: string;
+}
+
+export function createTaskMethods(
+  deps: AppDeps,
+): {
+  createTask(
+    principalId: string,
+    input: CreateTaskMethodInput,
+  ): Promise<BusinessTaskStore extends never ? never : Awaited<ReturnType<BusinessTaskStore["create"]>> | null>;
+  listTasks(
+    principalId: string,
+    filter: { projectId?: string; assignee?: string; archived?: boolean },
+  ): Promise<Awaited<ReturnType<BusinessTaskStore["list"]>>>;
+  getTask(
+    id: string,
+    principalId: string,
+  ): Promise<Awaited<ReturnType<BusinessTaskStore["get"]>> | null>;
+  advanceTask(
+    id: string,
+    principalId: string,
+    input: { step: Parameters<BusinessTaskStore["advance"]>[2]["step"]; conclusion: string; packet?: object },
+  ): Promise<TaskMutation>;
+  returnTask(
+    id: string,
+    principalId: string,
+    input: { toStep: Parameters<BusinessTaskStore["returnTask"]>[2]["toStep"]; reason: string },
+  ): Promise<TaskMutation>;
+  decideTask(
+    id: string,
+    principalId: string,
+    input: { approve: boolean; reason: string },
+  ): Promise<TaskMutation>;
+  archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
+} {
+  async function canAccessTask(
+    id: string,
+    principalId: string,
+  ): Promise<{ ok: true; projectId: string } | { ok: false }> {
+    const task = await deps.businessTasks?.get(id);
+    if (!task) return { ok: false };
+    const project = await deps.projects?.get(task.projectId);
+    if (!project || !project.memberIds.includes(principalId)) return { ok: false };
+    return { ok: true, projectId: task.projectId };
+  }
+
+  async function isProjectMember(projectId: string, principalId: string): Promise<boolean> {
+    const project = await deps.projects?.get(projectId);
+    return Boolean(project && project.memberIds.includes(principalId));
+  }
+
+  return {
+    async createTask(principalId, input) {
+      if (!(await isProjectMember(input.projectId, principalId))) return null;
+      return deps.businessTasks ? deps.businessTasks.create({ ...input, actorId: principalId }) : null;
+    },
+
+    async listTasks(principalId, filter) {
+      if (!deps.businessTasks) return [];
+      if (filter.projectId && !(await isProjectMember(filter.projectId, principalId))) return [];
+      return deps.businessTasks.list(filter);
+    },
+
+    async getTask(id, principalId) {
+      const access = await canAccessTask(id, principalId);
+      return access.ok ? deps.businessTasks!.get(id) : null;
+    },
+
+    async advanceTask(id, principalId, input) {
+      const access = await canAccessTask(id, principalId);
+      if (!access.ok) return { status: "forbidden" as const };
+      return deps.businessTasks!.advance(id, principalId, input);
+    },
+
+    async returnTask(id, principalId, input) {
+      const access = await canAccessTask(id, principalId);
+      if (!access.ok) return { status: "forbidden" as const };
+      return deps.businessTasks!.returnTask(id, principalId, input);
+    },
+
+    async decideTask(id, principalId, input) {
+      const access = await canAccessTask(id, principalId);
+      if (!access.ok) return { status: "forbidden" as const };
+      return deps.businessTasks!.decide(id, principalId, input);
+    },
+
+    async archiveTask(id, principalId, archived) {
+      const access = await canAccessTask(id, principalId);
+      if (!access.ok) return { status: "forbidden" as const };
+      return deps.businessTasks!.setArchived(id, principalId, archived);
+    },
+  };
+}

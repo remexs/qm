@@ -84,6 +84,43 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     match: (m, p) =>
+      (p === "/v1/tasks" && (m === "GET" || m === "POST")) ||
+      (/^\/v1\/tasks\/[^/]+$/.test(p) && m === "GET") ||
+      (/^\/v1\/tasks\/[^/]+\/(advance|return|decide|archive)$/.test(p) && m === "POST"),
+    guidance:
+      "Business approval tasks inside projects you belong to: create a task, advance it through its approval steps, return it to an earlier step, decide it at the final step, or archive it. Do not send principalId; the capability token always determines the person.",
+    routes: [
+      { method: "GET", path: "/v1/tasks", summary: "list business tasks in a project you belong to — query projectId, assignee, archived" },
+      {
+        method: "POST",
+        path: "/v1/tasks",
+        summary: "create a business task in a project you belong to — body {projectId, title}",
+      },
+      { method: "GET", path: "/v1/tasks/:id", summary: "read one business task you can see" },
+      {
+        method: "POST",
+        path: "/v1/tasks/:id/advance",
+        summary: "record the current step's conclusion and move to the next step — body {step, conclusion, packet?}",
+      },
+      {
+        method: "POST",
+        path: "/v1/tasks/:id/return",
+        summary: "return the task to an earlier step — body {toStep, reason}",
+      },
+      {
+        method: "POST",
+        path: "/v1/tasks/:id/decide",
+        summary: "decide the final step — body {approve, reason}",
+      },
+      {
+        method: "POST",
+        path: "/v1/tasks/:id/archive",
+        summary: "archive or unarchive the task — body {archived}",
+      },
+    ],
+  },
+  {
+    match: (m, p) =>
       (p === "/v1/crons" && (m === "POST" || m === "GET")) ||
       (m === "POST" &&
         p.startsWith("/v1/crons/") &&

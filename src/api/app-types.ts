@@ -89,6 +89,7 @@ import type { ModelProviderAvailability } from "../model/pi-models.ts";
 import type { RuntimeChoice } from "../harness/harness-router.ts";
 import { type ReachOpts, type ReachResolution, type ReachTarget } from "../reach/reach.ts";
 import { type Project, type ProjectStore } from "../projects/project-store.ts";
+import { type BusinessTaskStore, type TaskMutation } from "../tasks/business-task.ts";
 
 interface DeploymentVersionView {
   version: number;
@@ -273,6 +274,27 @@ export interface App {
   addProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
   removeProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
   renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
+  createTask(
+    principalId: string,
+    input: { projectId: string; title: string },
+  ): Promise<BusinessTaskStore extends never ? never : Awaited<ReturnType<BusinessTaskStore["create"]>> | null>;
+  listTasks(
+    principalId: string,
+    filter: { projectId?: string; assignee?: string; archived?: boolean },
+  ): Promise<Awaited<ReturnType<BusinessTaskStore["list"]>>>;
+  getTask(id: string, principalId: string): Promise<Awaited<ReturnType<BusinessTaskStore["get"]>> | null>;
+  advanceTask(
+    id: string,
+    principalId: string,
+    input: { step: Parameters<BusinessTaskStore["advance"]>[2]["step"]; conclusion: string; packet?: object },
+  ): Promise<TaskMutation>;
+  returnTask(
+    id: string,
+    principalId: string,
+    input: { toStep: Parameters<BusinessTaskStore["returnTask"]>[2]["toStep"]; reason: string },
+  ): Promise<TaskMutation>;
+  decideTask(id: string, principalId: string, input: { approve: boolean; reason: string }): Promise<TaskMutation>;
+  archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
   updateSession(
     sessionId: string,
     principalId: string,
@@ -480,6 +502,7 @@ export interface AppDeps {
   deliveries: DeliveryStore;
   directory: DirectoryStore;
   projects?: ProjectStore;
+  businessTasks?: BusinessTaskStore;
   deploy: DeployService;
   deploymentLayer?: DeploymentLayerRuntime;
   files: FileArtifactStore;
