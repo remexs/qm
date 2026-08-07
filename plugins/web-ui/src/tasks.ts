@@ -385,9 +385,9 @@ async function requestAgentReview(task: TaskView): Promise<void> {
             const t = e?.payload?.text ?? "";
             if (!t) continue;
             const isWebPost = e.type === "tool_call" && e.payload?.tool === "web" && e.payload?.action === "post";
-            const isChineseAssistant = e.type === "assistant" && /[\u4e00-\u9fff]/.test(t) && !/^(Replied in thread|已回复)/i.test(t);
+            const isChineseAssistant = e.type === "assistant" && /[\u4e00-\u9fff]/.test(t) && !/^Replied/i.test(t);
             if (isWebPost || isChineseAssistant) {
-              advanceConclusion = t.replace(/^(Replied in thread|已回复) —?\s*/, "").slice(0, 800);
+              advanceConclusion = t.replace(/^(Replied[^\n]*|已回复) —?\s*/, "").slice(0, 800);
               break;
             }
           }
