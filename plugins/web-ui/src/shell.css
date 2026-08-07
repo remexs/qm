@@ -6892,3 +6892,4 @@ h3.ambient-field-label {
 
 .task-board.mine .board-col { flex: 0 0 220px; }
 .btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+.agent-reviewing { color: #3b82f6; font-size: .85rem; padding: .3rem 0; }

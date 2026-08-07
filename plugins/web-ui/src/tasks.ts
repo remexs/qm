@@ -49,6 +49,7 @@ let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
 let viewMode: "list" | "board" = "board";
 let viewTab: "flow" | "mine" = "flow";
+let agentReviewing = false;
 const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
 let conversationLoading = false;
 
@@ -197,7 +198,7 @@ function detailView(task: TaskView): TemplateResult {
     ${stepBar(task)}
     <div class="task-actions">
       ${task.status === "in_review" || task.status === "returned"
-        ? html`<button class="btn primary" type="button" @click=${() => { advancingTask = { id: task.id, step: task.currentStep }; advanceConclusion = ""; drawTasksPage(); }}>
+        ? html`<button class="btn primary" type="button" @click=${() => { advancingTask = { id: task.id, step: task.currentStep }; advanceConclusion = ""; drawTasksPage(); void requestAgentReview(task); }}>
             ${icon(ArrowRight, 16)}${t("推进环节")}
           </button>
           <button class="btn" type="button" @click=${() => { returningTask = { id: task.id, step: task.currentStep }; returnReason = ""; drawTasksPage(); }}>
@@ -208,7 +209,8 @@ function detailView(task: TaskView): TemplateResult {
     ${advancingTask?.id === task.id
       ? html`<div class="task-dialog">
           <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${STEP_LABELS[APPROVAL_STEPS[APPROVAL_STEPS.indexOf(advancingTask.step) + 1] ?? "done"] ?? t("完成")}</label>
-          <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("本环节结论（agent 审核意见）")}></textarea>
+          ${agentReviewing ? html`<div class="agent-reviewing">${t("agent 审核中…")}</div>` : nothing}
+          <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("本环节结论（agent 审核意见，自动填入后可修改）")}></textarea>
           <div class="dialog-btns">
             <button class="btn primary" type="button" @click=${() => void advanceTask()}>${t("确认推进")}</button>
             <button class="btn" type="button" @click=${() => { advancingTask = null; drawTasksPage(); }}>${t("取消")}</button>
@@ -253,6 +255,46 @@ function detailView(task: TaskView): TemplateResult {
       </div>`)}
     </div>
   </div>`;
+}
+
+async function requestAgentReview(task: TaskView): Promise<void> {
+  agentReviewing = true;
+  drawTasksPage();
+  try {
+    const scopeId = `group:web-project-${task.projectId}`;
+    const msg = `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】的处理材料，给出审核意见（结论/待办/风险），作为本环节交接依据。`;
+    await api("/api/turn", {
+      method: "POST",
+      body: JSON.stringify({ text: msg, model: "deepseek-v4-flash", scopeId, threadRef: task.threadRef }),
+    });
+    const deadline = Date.now() + 240000;
+    let before = 0;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 12000));
+      try {
+        const sessions = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
+        const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
+        if (!found) continue;
+        const det = await api<{ entries: Array<{ type: string; payload?: { text?: string } }> }>(`/api/sessions/${found.id}`);
+        const ais = (det.entries ?? []).filter((e) => e.type === "assistant");
+        if (ais.length > before) {
+          before = ais.length;
+          const last = ais[ais.length - 1]?.payload?.text ?? "";
+          if (last) {
+            advanceConclusion = last.replace(/^Replied in thread —?\s*/, "").slice(0, 800);
+            break;
+          }
+        }
+      } catch {
+        void 0;
+      }
+    }
+  } catch {
+    void 0;
+  } finally {
+    agentReviewing = false;
+    drawTasksPage();
+  }
 }
 
 async function loadConversation(task: TaskView): Promise<void> {
