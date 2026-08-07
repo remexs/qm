@@ -813,8 +813,8 @@ class PaneTab implements ITabRenderer {
     this.element.title = title;
     render(
       html`
-        ${working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title={t("Agent is working")}></span>` : nothing}
-        ${awaiting ? html`<span class="awaiting-dot" title={t("Waiting for your reply")} aria-label={t("Waiting for your reply")}></span>` : nothing}
+        ${working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title=${t("Agent is working")}></span>` : nothing}
+        ${awaiting ? html`<span class="awaiting-dot" title=${t("Waiting for your reply")} aria-label=${t("Waiting for your reply")}></span>` : nothing}
         ${
           background
             ? html`<span
@@ -834,8 +834,8 @@ class PaneTab implements ITabRenderer {
             ? html`<button
                 class="icon-btn subtle split-tab-close"
                 type="button"
-                title={t("Close pane")}
-                aria-label={t("Close pane")}
+                title=${t("Close pane")}
+                aria-label=${t("Close pane")}
                 @click=${(e: Event) => {
                   e.stopPropagation();
                   closePanels([panel]);

@@ -370,7 +370,7 @@ function creatorPane() {
           id="skill-create-name"
           class="skill-desc-input"
           type="text"
-          placeholder={t("watch-pipeline")}
+          placeholder=${t("watch-pipeline")}
           data-focus-key="skill-create-name"
           .value=${c.name}
           ?disabled=${creatingSaving}
@@ -400,7 +400,7 @@ function creatorPane() {
         <input
           class="skill-desc-input"
           type="text"
-          placeholder={t("One line: what it does / when to use it")}
+          placeholder=${t("One line: what it does / when to use it")}
           data-focus-key="skill-create-description"
           .value=${c.description}
           ?disabled=${creatingSaving}
@@ -415,7 +415,7 @@ function creatorPane() {
         <textarea
           class="skill-body-input"
           spellcheck="false"
-          placeholder={t("The SKILL.md contents — the steps to follow when this skill is used.")}
+          placeholder=${t("The SKILL.md contents — the steps to follow when this skill is used.")}
           data-focus-key="skill-create-body"
           ?disabled=${creatingSaving}
           @input=${(ev: Event) => {
@@ -513,7 +513,7 @@ function drawSkills(loading = false): void {
         },
       },
       filters: html`<div class="skill-registry-controls">
-          <div class="resource-tabs" role="group" aria-label={t("Filter by skill status")}>
+          <div class="resource-tabs" role="group" aria-label=${t("Filter by skill status")}>
             ${(
               [
                 ["active", t("Active"), counts.active],

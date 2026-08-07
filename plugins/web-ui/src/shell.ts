@@ -379,7 +379,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
         spellcheck="false"
         required
         autofocus
-        placeholder={t("you@org.com")}
+        placeholder=${t("you@org.com")}
         .value=${gate.value ?? ""}
         ?disabled=${gate.pending === true}
       />
@@ -429,14 +429,14 @@ export function mountShell(): void {
     html`
       ${banner ?? nothing}
       <div class="layout ${sidebarOpen ? "" : "sidebar-closed"} ${banner ? "bannered" : ""}">
-        <aside class="sidebar" aria-label={t("Navigation")} @keydown=${onSidebarKeydown}>
+        <aside class="sidebar" aria-label=${t("Navigation")} @keydown=${onSidebarKeydown}>
           <div class="brand">
             <div class="brand-lockup">${brandMark()}<span class="brand-name">${brandName()}</span></div>
             <button
               class="icon-btn subtle sidebar-toggle sidebar-collapse-toggle"
               type="button"
-              title={t("Hide sidebar")}
-              aria-label={t("Hide sidebar")}
+              title=${t("Hide sidebar")}
+              aria-label=${t("Hide sidebar")}
               @click=${toggleSidebar}
             >
               ${icon(PanelLeft, 17)}
@@ -449,22 +449,22 @@ export function mountShell(): void {
               <span class="avatar">${initials(appState.me?.user ?? "?")}</span>
               <span class="user-name">${appState.me?.user ?? ""}</span>
             </div>
-            <a class="icon-btn subtle" href=${ADMIN_HOME_URL} title={t("Back to admin")} aria-label={t("Back to admin")}
+            <a class="icon-btn subtle" href=${ADMIN_HOME_URL} title=${t("Back to admin")} aria-label=${t("Back to admin")}
               >${icon(ArrowLeft, 17)}</a
             >
-            <theme-toggle .includeSystem=${true} title={t("Color scheme: light / dark / system")}></theme-toggle>
-            <button class="icon-btn subtle" title={t("Sign out")} aria-label={t("Sign out")} @click=${signOut}>
+            <theme-toggle .includeSystem=${true} title=${t("Color scheme: light / dark / system")}></theme-toggle>
+            <button class="icon-btn subtle" title=${t("Sign out")} aria-label=${t("Sign out")} @click=${signOut}>
               ${icon(LogOut, 17)}
             </button>
           </div>
         </aside>
-        <button class="sidebar-scrim" type="button" aria-label={t("Close sidebar")} @click=${toggleSidebar}></button>
+        <button class="sidebar-scrim" type="button" aria-label=${t("Close sidebar")} @click=${toggleSidebar}></button>
         <div
           class="sidebar-resize-handle"
           role="separator"
           aria-orientation="vertical"
-          aria-label={t("Resize sidebar")}
-          title={t("Drag to resize · double-click to reset")}
+          aria-label=${t("Resize sidebar")}
+          title=${t("Drag to resize · double-click to reset")}
           @pointerdown=${startSidebarResize}
           @dblclick=${resetSidebarWidth}
         ></div>

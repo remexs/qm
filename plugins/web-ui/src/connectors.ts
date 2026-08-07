@@ -294,7 +294,7 @@ function addCredentialCard(): TemplateResult {
                 ><span>${t("Service")}</span
                 ><input
                   class="skill-desc-input"
-                  placeholder={t("Stripe")}
+                  placeholder=${t("Stripe")}
                   autocomplete="off"
                   ?disabled=${keychainOperations.dropInFlight}
                   .value=${draft.service}
@@ -319,7 +319,7 @@ function addCredentialCard(): TemplateResult {
                 ><span>${t("Purpose")}</span
                 ><input
                   class="skill-desc-input"
-                  placeholder={t("What may the agent use this credential for?")}
+                  placeholder=${t("What may the agent use this credential for?")}
                   ?disabled=${keychainOperations.dropInFlight}
                   .value=${draft.purpose}
                   @input=${(e: Event) => {
@@ -497,8 +497,8 @@ function drawConnectors(loading = false): void {
             <button
               class="pane-refresh"
               type="button"
-              aria-label={t("Refresh keychain")}
-              title={t("Refresh keychain")}
+              aria-label=${t("Refresh keychain")}
+              title=${t("Refresh keychain")}
               @click=${() => {
                 connectorNotice = "";
                 void renderConnectors();
@@ -519,7 +519,7 @@ function drawConnectors(loading = false): void {
             </button>
           </div>
         </header>
-        <div class="kc-summary" aria-label={t("Keychain summary")}>
+        <div class="kc-summary" aria-label=${t("Keychain summary")}>
           <div><span>${loading ? "—" : summary.connected}</span><small>${t("Connected accounts")}</small></div>
           <div><span>${loading ? "—" : keychainCredentials.length}</span><small>${t("Stored credentials")}</small></div>
           <div><span>${loading ? "—" : summary.activeGrants}</span><small>${t("Active grants")}</small></div>

@@ -205,7 +205,7 @@ function botRow(b: BotPolicyView, i: number): TemplateResult {
         class="project-icon-button danger"
         type="button"
         aria-label=${`Remove ${b.name} from the ledger`}
-        title={t("Remove")}
+        title=${t("Remove")}
         ?disabled=${ambientPolicyState.saving}
         @click=${() => {
           ambientPolicyState.bots = ambientPolicyState.bots.filter((_, j) => j !== i);
@@ -266,7 +266,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
           class="ambient-orders"
           rows="4"
           aria-describedby="ambient-orders-hint"
-          placeholder={t("For example: Flag anything that could delay the launch.")}
+          placeholder=${t("For example: Flag anything that could delay the launch.")}
           .value=${ambientPolicyState.orders}
           ?disabled=${ambientPolicyState.saving}
           @input=${(e: InputEvent) => {
@@ -293,9 +293,9 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
             data-focus-key="ambient-bot-name"
             type="text"
             maxlength="120"
-            aria-label={t("Bot name")}
+            aria-label=${t("Bot name")}
             required
-            placeholder={t("Bot name")}
+            placeholder=${t("Bot name")}
             .value=${ambientPolicyState.newBotName}
             ?disabled=${ambientPolicyState.saving}
             @input=${(e: InputEvent) => {

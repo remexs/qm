@@ -399,7 +399,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                                 <button
                                   type="button"
                                   class="chip-open"
-                                  title={t("View pasted text")}
+                                  title=${t("View pasted text")}
                                   @click=${() => openPasteView(a.id, agent)}
                                 >
                                   ${icon(FileText, 14)}
@@ -411,7 +411,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                         <button
                           type="button"
                           class="chip-x"
-                          title={t("Remove")}
+                          title=${t("Remove")}
                           @click=${() => removeAttachment(a.id, agent)}
                         >
                           ${icon(X, 13)}
@@ -445,7 +445,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
               !ctx.pane && ctx.chat.state.sessionId && can("admin")
                 ? html`<a
                     class="icon-btn"
-                    title={t("View session log (admin)")}
+                    title=${t("View session log (admin)")}
                     href=${adminSessionLogUrl(ctx.chat.state.sessionId, ctx.chat.state.scopeId ?? `org:${appState.me?.org ?? ""}`)}
                     target="_blank"
                     rel="noreferrer"
@@ -464,7 +464,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
             <button
               class="icon-btn"
               type="button"
-              title={t("Attach files")}
+              title=${t("Attach files")}
               ?disabled=${attachingDisabled}
               @click=${() => pickFiles()}
             >
@@ -518,9 +518,9 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                         ? html`<button
                             class="runtime-default-btn"
                             type="button"
-                            aria-label={t("Make default")}
-                            data-mobile-label={t("Default")}
-                            title={t("Use this harness and model as the default for this scope")}
+                            aria-label=${t("Make default")}
+                            data-mobile-label=${t("Default")}
+                            title=${t("Use this harness and model as the default for this scope")}
                             ?disabled=${inputBlocked}
                             @click=${() => changeScopeRuntime({ harnessId: selectedModel.harnessId, modelId: selectedModel.model.id }, agent)}
                           >
@@ -533,8 +533,8 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                         ? html`<button
                             class="runtime-default-btn"
                             type="button"
-                            aria-label={t("Use org default")}
-                            data-mobile-label={t("Org default")}
+                            aria-label=${t("Use org default")}
+                            data-mobile-label=${t("Org default")}
                             ?disabled=${inputBlocked}
                             @click=${() => changeScopeRuntime({ inherit: true }, agent)}
                           >
@@ -588,7 +588,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
         <div class="project-dialog paste-dialog" role="dialog" aria-modal="true" aria-labelledby="paste-dialog-title">
           <div class="project-dialog-head">
             <div><h2 id="paste-dialog-title">${t("Pasted text")}</h2></div>
-            <button class="chip-x" type="button" aria-label={t("Close")} title={t("Close")} @click=${() => closePasteView(agent)}>
+            <button class="chip-x" type="button" aria-label=${t("Close")} title=${t("Close")} @click=${() => closePasteView(agent)}>
               ${icon(X, 16)}
             </button>
           </div>
@@ -653,7 +653,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
 
   function sendControls(agent: Agent): TemplateResult {
     if (!agent.state.isStreaming) {
-      return html`<button class="send-btn" type="submit" title={t("Send")} ?disabled=${!composerCanSend()}>
+      return html`<button class="send-btn" type="submit" title=${t("Send")} ?disabled=${!composerCanSend()}>
         ${icon(ArrowUp, 17)}
       </button>`;
     }
@@ -662,7 +662,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
       ? "Steer the running task (attachments stay for your next message)"
       : "Steer the running task";
     return html`
-      <button class="stop-btn" type="button" title={t("Stop")} aria-label={t("Stop")} @click=${() => stopStreaming(agent)}>
+      <button class="stop-btn" type="button" title=${t("Stop")} aria-label=${t("Stop")} @click=${() => stopStreaming(agent)}>
         ${icon(Square, 16)}
       </button>
       <button class="send-btn" type="submit" title=${steerTitle} aria-label=${steerTitle} ?disabled=${!canSteer}>
@@ -676,7 +676,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
     const decide = (decision: ApprovalDecision): void => {
       if (!busy) ctx.chat.resolveCommandApproval(decision);
     };
-    return html`<div class="composer-approval-panel" role="group" aria-label={t("Command approval")}>
+    return html`<div class="composer-approval-panel" role="group" aria-label=${t("Command approval")}>
       ${approvals.map(
         (a) =>
           html`<div class="composer-approval">
@@ -776,7 +776,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                     `,
                   )}
                   <div class="menu-title">${t("Harness")}</div>
-                  <div class="settings-seg" role="group" aria-label={t("Harness")}>
+                  <div class="settings-seg" role="group" aria-label=${t("Harness")}>
                     ${getHarnessOptions(scopeKey()).map(
                       (option) => html`
                         <button
@@ -794,7 +794,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
                     harnessSupportsEffort(selected.harnessId)
                       ? html`
                           <div class="menu-title">${t("Effort")}</div>
-                          <div class="settings-seg" role="group" aria-label={t("Effort")}>
+                          <div class="settings-seg" role="group" aria-label=${t("Effort")}>
                             ${EFFORT_LEVELS.map(
                               (option) => html`
                                 <button
@@ -983,7 +983,7 @@ export function createComposerSurface(ctx: ConvCtx): ComposerSurface {
     }
     const active = clampedActive(slash.matches.length);
     return html`
-      <div class="slash-popover" role="listbox" aria-label={t("Skills")}>
+      <div class="slash-popover" role="listbox" aria-label=${t("Skills")}>
         <div class="menu-title">${t("Skills")}</div>
         ${slash.matches.map((m, i) => slashRow(m, i === active, agent))}
       </div>

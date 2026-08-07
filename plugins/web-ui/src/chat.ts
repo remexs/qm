@@ -819,7 +819,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
     const snippet = last ? messageText(last).trim() : "";
     if (tier === "strip") {
       return html`
-        <button type="button" class="pane-strip" title={t("Expand this pane")} @click=${() => ctx.onExpand?.()}>
+        <button type="button" class="pane-strip" title=${t("Expand this pane")} @click=${() => ctx.onExpand?.()}>
           <span class="pane-strip-text">${now ?? snippet}</span>
           ${icon(Maximize2, 13)}
         </button>
@@ -961,7 +961,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
             chatState.sessionId && can("admin")
               ? html`<a
                   class="icon-btn subtle"
-                  title={t("View session log (admin)")}
+                  title=${t("View session log (admin)")}
                   href=${adminSessionLogUrl(chatState.sessionId, chatState.scopeId ?? `org:${appState.me?.org ?? ""}`)}
                   target="_blank"
                   rel="noreferrer"
@@ -971,7 +971,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
           }
           <button
             class="icon-btn subtle"
-            title={t("Refresh conversations")}
+            title=${t("Refresh conversations")}
             @click=${() => void refreshSessions({ refreshContexts: true })}
           >
             ${icon(RefreshCw, 17)}
@@ -1088,8 +1088,8 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
             ? html`<button
                 class="msg-copy"
                 type="button"
-                title={t("Copy")}
-                aria-label={t("Copy message")}
+                title=${t("Copy")}
+                aria-label=${t("Copy message")}
                 @click=${(e: Event) => void copyMessage(text, e.currentTarget as HTMLButtonElement)}
               >
                 ${icon(Copy, 13)}
@@ -1101,8 +1101,8 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
             ? html`<button
                 class="msg-copy msg-fork"
                 type="button"
-                title={t("Fork conversation from here")}
-                aria-label={t("Fork conversation from here")}
+                title=${t("Fork conversation from here")}
+                aria-label=${t("Fork conversation from here")}
                 @click=${() => void forkFromMessage(index)}
               >
                 ${icon(GitFork, 13)}
@@ -1492,7 +1492,7 @@ export function createChatSurface(ctx: ConvCtx): ChatSurface {
   function backgroundPanelBody(): TemplateResult {
     const d = bgPanel.detail;
     const empty = d && d.jobs.length === 0 && d.watches.length === 0;
-    return html`<div class="bg-panel" role="region" aria-label={t("Background activity")}>
+    return html`<div class="bg-panel" role="region" aria-label=${t("Background activity")}>
       ${bgPanel.error ? html`<div class="bg-panel-note">${bgPanel.error}</div>` : nothing}
       ${!d && bgPanel.loading ? html`<div class="bg-panel-note">${t("Loading…")}</div>` : nothing}
       ${empty && !bgPanel.error ? html`<div class="bg-panel-note">${t("Nothing running here anymore.")}</div>` : nothing}

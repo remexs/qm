@@ -299,7 +299,7 @@ function cronEmptyRow(text: string): TemplateResult {
 function cronTabs(counts: Record<CronTab, number>): TemplateResult {
   const tabs = CRON_TABS.filter((t) => t.value === "yours" || counts[t.value] > 0 || cronTab === t.value);
   return html`
-    <div class="cron-list-controls" role="tablist" aria-label={t("Cron view")}>
+    <div class="cron-list-controls" role="tablist" aria-label=${t("Cron view")}>
       ${tabs.map(
         (t) => html`
           <button
@@ -363,8 +363,8 @@ function cronRowActions(c: CronView): TemplateResult {
     <button
       class="icon-btn subtle cron-action-btn"
       type="button"
-      title={t("Enable")}
-      aria-label={t("Enable cron")}
+      title=${t("Enable")}
+      aria-label=${t("Enable cron")}
       @click=${() => void setCronEnabled(c.id, true)}
     >
       ${icon(Play, 14)}
@@ -375,8 +375,8 @@ function cronRowActions(c: CronView): TemplateResult {
       <button
         class="icon-btn subtle cron-action-btn"
         type="button"
-        title={t("Unarchive")}
-        aria-label={t("Unarchive cron")}
+        title=${t("Unarchive")}
+        aria-label=${t("Unarchive cron")}
         @click=${() => void archiveCron(c.id, false)}
       >
         ${icon(RotateCcw, 14)}
@@ -387,8 +387,8 @@ function cronRowActions(c: CronView): TemplateResult {
       <button
         class="icon-btn subtle cron-action-btn"
         type="button"
-        title={t("Disable")}
-        aria-label={t("Disable cron")}
+        title=${t("Disable")}
+        aria-label=${t("Disable cron")}
         @click=${() => void setCronEnabled(c.id, false)}
       >
         ${icon(Pause, 14)}
@@ -396,12 +396,12 @@ function cronRowActions(c: CronView): TemplateResult {
     `;
   }
   return html`
-    <div class="cron-row-actions" aria-label={t("Cron actions")}>
+    <div class="cron-row-actions" aria-label=${t("Cron actions")}>
       <button
         class="icon-btn subtle cron-action-btn"
         type="button"
-        title={t("Edit")}
-        aria-label={t("Edit cron")}
+        title=${t("Edit")}
+        aria-label=${t("Edit cron")}
         @click=${() => {
           openCron(c);
           showCronDialog("rename", c);
@@ -417,8 +417,8 @@ function cronRowActions(c: CronView): TemplateResult {
               <button
                 class="icon-btn subtle cron-action-btn"
                 type="button"
-                title={t("Archive")}
-                aria-label={t("Archive cron")}
+                title=${t("Archive")}
+                aria-label=${t("Archive cron")}
                 @click=${() => void archiveCron(c.id, true)}
               >
                 ${icon(Archive, 14)}
@@ -805,7 +805,7 @@ function cronForm() {
         <textarea
           name="text"
           rows="4"
-          placeholder={t("Every weekday at 9am, summarize my unread email and DM me the highlights.")}
+          placeholder=${t("Every weekday at 9am, summarize my unread email and DM me the highlights.")}
           required
         ></textarea>
       </label>

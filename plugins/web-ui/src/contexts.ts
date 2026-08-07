@@ -347,8 +347,8 @@ function gridTpl(): TemplateResult {
           <button
             class="pane-refresh"
             type="button"
-            aria-label={t("Refresh projects")}
-            title={t("Refresh projects")}
+            aria-label=${t("Refresh projects")}
+            title=${t("Refresh projects")}
             @click=${() => void renderContexts()}
           >
             ${icon(RefreshCw, 17)}
@@ -356,8 +356,8 @@ function gridTpl(): TemplateResult {
           <button
             class="btn primary project-create-button"
             type="button"
-            aria-label={t("New project")}
-            title={t("New project")}
+            aria-label=${t("New project")}
+            title=${t("New project")}
             @click=${openCreateProject}
           >
             ${icon(FolderPlus, 15)}<span>${t("New project")}</span>
@@ -370,8 +370,8 @@ function gridTpl(): TemplateResult {
           ><input
             data-focus-key="contexts-search"
             type="search"
-            aria-label={t("Search projects")}
-            placeholder={t("Search projects…")}
+            aria-label=${t("Search projects")}
+            placeholder=${t("Search projects…")}
             .value=${contextsQuery}
             @input=${(event: InputEvent) => {
               contextsQuery = (event.currentTarget as HTMLInputElement).value;
@@ -407,7 +407,7 @@ function contextCard(c: CoreContext): TemplateResult {
       <div class="card-head">
         <span class="context-glyph">${icon(glyph, 17)}</span>
         <h2 class="card-title">${title}</h2>
-        ${c.isPrivate ? html`<span class="context-lock" title={t("Private channel")}>${icon(Lock, 13)}</span>` : nothing}
+        ${c.isPrivate ? html`<span class="context-lock" title=${t("Private channel")}>${icon(Lock, 13)}</span>` : nothing}
         <span class="badge">${access}</span>
       </div>
       <div class="card-meta context-card-sub">${sub}</div>
@@ -430,7 +430,7 @@ function detailTpl(c: CoreContext): TemplateResult {
         <div class="context-detail-titles">
           <h1 class="pane-title">
             ${title}
-            ${c.isPrivate ? html`<span class="context-lock" title={t("Private channel")}>${icon(Lock, 14)}</span>` : nothing}
+            ${c.isPrivate ? html`<span class="context-lock" title=${t("Private channel")}>${icon(Lock, 14)}</span>` : nothing}
           </h1>
           <div class="context-sub">
             ${c.project ? sub : `${sub} The agent's files and memory here are separate from your other contexts.`}
@@ -575,7 +575,7 @@ function memberPicker(context: CoreContext): TemplateResult {
           type="search"
           autocomplete="off"
           maxlength="80"
-          placeholder={t("Search by name or handle")}
+          placeholder=${t("Search by name or handle")}
           .value=${contextsState.memberQuery}
           ?disabled=${contextsState.memberBusy}
           @input=${(event: InputEvent) => {
@@ -586,8 +586,8 @@ function memberPicker(context: CoreContext): TemplateResult {
         <button
           class="project-icon-button"
           type="submit"
-          aria-label={t("Search")}
-          title={t("Search")}
+          aria-label=${t("Search")}
+          title=${t("Search")}
           ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
         >
           ${icon(Search, 15)}
@@ -595,8 +595,8 @@ function memberPicker(context: CoreContext): TemplateResult {
         <button
           class="project-icon-button"
           type="button"
-          aria-label={t("Close")}
-          title={t("Close")}
+          aria-label=${t("Close")}
+          title=${t("Close")}
           ?disabled=${contextsState.memberBusy}
           @click=${closeMemberPicker}
         >
@@ -853,8 +853,8 @@ function createProjectDialog(): TemplateResult | typeof nothing {
           <button
             class="project-icon-button"
             type="button"
-            aria-label={t("Close new project")}
-            title={t("Close")}
+            aria-label=${t("Close new project")}
+            title=${t("Close")}
             @click=${closeCreateProject}
           >
             ${icon(X, 16)}
@@ -868,7 +868,7 @@ function createProjectDialog(): TemplateResult | typeof nothing {
             name="name"
             maxlength="200"
             autocomplete="off"
-            placeholder={t("launch cohort")}
+            placeholder=${t("launch cohort")}
             .value=${contextsState.createName}
             ?disabled=${contextsState.createSaving}
             @input=${(event: InputEvent) => {
@@ -1181,7 +1181,7 @@ function contextSessionRow(s: CoreSession): TemplateResult {
       <span class="context-session-title">${groupDmTitle(s)}</span>
       <span class="context-session-meta">
         ${surface === "slack" ? html`<span class="surface surface-slack">${slackLogo(13)}</span>` : html`<span class="badge">${surface}</span>`}
-        ${readOnly ? html`<span class="ro-lock" title={t("Read-only — replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
+        ${readOnly ? html`<span class="ro-lock" title=${t("Read-only — replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
         <span>${relTime(activityOf(s))}</span>
       </span>
     </button>

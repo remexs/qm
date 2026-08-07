@@ -125,7 +125,7 @@ function deployTabs(): TemplateResult {
   ) as Record<DeploymentTab, number>;
   const tabs = DEPLOY_TABS.filter((tab) => tab.value === "yours" || counts[tab.value] > 0 || deployTab === tab.value);
   return html`
-    <div class="cron-list-controls" role="tablist" aria-label={t("App view")}>
+    <div class="cron-list-controls" role="tablist" aria-label=${t("App view")}>
       ${tabs.map(
         (tab) => html`
           <button
@@ -166,7 +166,7 @@ function deploymentRow(d: DeploymentView): TemplateResult {
           <span>${deployedLabel(d)}</span>
         </span>
       </button>
-      <div class="deploy-row-actions" aria-label={t("App actions")}>
+      <div class="deploy-row-actions" aria-label=${t("App actions")}>
         ${
           running && d.webUrl
             ? html`<a class="btn deploy-open" href=${withBase(d.webUrl)} target="_blank" rel="noreferrer"
@@ -179,8 +179,8 @@ function deploymentRow(d: DeploymentView): TemplateResult {
             ? html`<button
                 class="icon-btn subtle"
                 type="button"
-                title={t("Copy app URL")}
-                aria-label={t("Copy app URL")}
+                title=${t("Copy app URL")}
+                aria-label=${t("Copy app URL")}
                 @click=${(event: Event) => void copyText(new URL(withBase(d.webUrl!), window.location.href).href, event.currentTarget as HTMLButtonElement)}
               >
                 ${icon(Copy, 14)}
@@ -432,8 +432,8 @@ function drawDeployDetail(d: DeploymentView, loading = false): void {
                     ><button
                       class="icon-btn subtle"
                       type="button"
-                      title={t("Copy Git remote")}
-                      aria-label={t("Copy Git remote")}
+                      title=${t("Copy Git remote")}
+                      aria-label=${t("Copy Git remote")}
                       @click=${(event: Event) => void copyText(d.gitUrl!, event.currentTarget as HTMLButtonElement)}
                     >
                       ${icon(Copy, 14)}
@@ -545,14 +545,14 @@ function deployEditForm(d: DeploymentView, field: "displayName" | "name"): Templ
           />${slug ? html`<span>/</span>` : nothing}</span
         >
       </label>
-      <button class="icon-btn" type="submit" title={t("Save")} aria-label={t("Save")} ?disabled=${deploySaving}>
+      <button class="icon-btn" type="submit" title=${t("Save")} aria-label=${t("Save")} ?disabled=${deploySaving}>
         ${icon(Check, 14)}
       </button>
       <button
         class="icon-btn"
         type="button"
-        title={t("Cancel")}
-        aria-label={t("Cancel")}
+        title=${t("Cancel")}
+        aria-label=${t("Cancel")}
         ?disabled=${deploySaving}
         @click=${cancelEditDeploy}
       >
@@ -817,8 +817,8 @@ function undoToast(toast: { deployment: DeploymentView; text: string; undo?: boo
     >${archived ? html`<button type="button" ?disabled=${deploySaving} @click=${() => void restoreDeploy(toast.deployment)}>${t("Undo")}</button>` : nothing}<button
       class="icon-btn"
       type="button"
-      title={t("Dismiss")}
-      aria-label={t("Dismiss notification")}
+      title=${t("Dismiss")}
+      aria-label=${t("Dismiss notification")}
       @click=${() => {
         deployToast = null;
         drawCurrentDeployView();

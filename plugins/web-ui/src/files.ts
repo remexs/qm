@@ -130,8 +130,8 @@ function drawFiles(loading = false): void {
           ><span class="sr-only">${t("Search files")}</span
           ><input
             type="search"
-            aria-label={t("Search files")}
-            placeholder={t("Search file names and types…")}
+            aria-label=${t("Search files")}
+            placeholder=${t("Search file names and types…")}
             .value=${filesQuery}
             @input=${(e: Event) => {
               filesQuery = (e.currentTarget as HTMLInputElement).value;

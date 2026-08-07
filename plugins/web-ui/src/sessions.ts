@@ -343,7 +343,7 @@ function recentItem(item: RecentItem): TemplateResult {
                   class="session-menu-btn"
                   data-menu-id=${menuKey}
                   type="button"
-                  title={t("Project options")}
+                  title=${t("Project options")}
                   aria-label=${`Options for ${name}`}
                   aria-haspopup="menu"
                   aria-expanded=${menuOpen ? "true" : "false"}
@@ -489,7 +489,7 @@ export function drawChatsPage(): void {
         },
       },
       filters: html`<div class="chat-filters">
-        <div class="resource-tabs" role="tablist" aria-label={t("Conversation status")}>
+        <div class="resource-tabs" role="tablist" aria-label=${t("Conversation status")}>
           ${(
             [
               ["active", "Active"],
@@ -570,9 +570,9 @@ function sessionWorking(s: CoreSession): boolean {
 
 function statusMarks(s: CoreSession): TemplateResult {
   const ind = rowIndicators(s, liveThreads());
-  return html`${ind.working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title={t("Agent is working")} aria-label={t("Agent is working")}></span>` : nothing}${
+  return html`${ind.working ? html`<span class="working-dot" ${ref(syncWorkingPulse)} title=${t("Agent is working")} aria-label=${t("Agent is working")}></span>` : nothing}${
     ind.awaiting
-      ? html`<span class="awaiting-dot" title={t("Waiting for your reply")} aria-label={t("Waiting for your reply")}></span>`
+      ? html`<span class="awaiting-dot" title=${t("Waiting for your reply")} aria-label=${t("Waiting for your reply")}></span>`
       : nothing
   }${
     ind.background
@@ -623,7 +623,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
         <span class="list-row-meta">
           ${scopeChip(s.scopeId, s.channelName ?? null)}
           ${surfaceOf(s) === "slack" ? html`<span class="surface surface-slack">${slackLogo(13)}</span>` : nothing}
-          ${readOnly ? html`<span class="ro-lock" title={t("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
+          ${readOnly ? html`<span class="ro-lock" title=${t("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
         </span>
       </button>
@@ -633,7 +633,7 @@ function chatPageRow(s: CoreSession): TemplateResult {
               <button
                 class="icon-btn"
                 type="button"
-                title={t("Copy link")}
+                title=${t("Copy link")}
                 aria-label=${`Copy link to ${sessionTitle(s)}`}
                 @click=${() => void copyText(sessionLink(location.origin, UI_BASE, s.id))}
               >
@@ -798,7 +798,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         }}
       >
         <div class="title" aria-live="polite">
-          ${statusMarks(s)}${surfaceGlyph(s)}${readOnly ? html`<span class="ro-lock" title={t("Read-only")}>${icon(Lock, 12)}</span>` : nothing}<span
+          ${statusMarks(s)}${surfaceGlyph(s)}${readOnly ? html`<span class="ro-lock" title=${t("Read-only")}>${icon(Lock, 12)}</span>` : nothing}<span
             class="tl"
             >${titleContent}</span
           >${context ? html`<span class="row-context" title=${context}>${context}</span>` : nothing}
@@ -823,7 +823,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
                 class="session-menu-btn"
                 data-menu-id=${s.id}
                 type="button"
-                title={t("Conversation options")}
+                title=${t("Conversation options")}
                 aria-haspopup="menu"
                 aria-expanded=${menuOpen ? "true" : "false"}
                 @click=${(e: Event) => toggleSessionMenu(e, s.id)}
@@ -900,7 +900,7 @@ function sessionColorRow(s: CoreSession): TemplateResult {
   const current = s.color?.toLowerCase() ?? null;
   const isPreset = SESSION_COLORS.includes(current as (typeof SESSION_COLORS)[number]);
   return html`
-    <div class="session-menu-colors" role="group" aria-label={t("Row color")}>
+    <div class="session-menu-colors" role="group" aria-label=${t("Row color")}>
       ${SESSION_COLORS.map(
         (c) => html`
           <button
@@ -914,10 +914,10 @@ function sessionColorRow(s: CoreSession): TemplateResult {
           ></button>
         `,
       )}
-      <label class="color-swatch custom ${current && !isPreset ? "selected" : ""}" title={t("Custom color (RGB picker)")}>
+      <label class="color-swatch custom ${current && !isPreset ? "selected" : ""}" title=${t("Custom color (RGB picker)")}>
         <input
           type="color"
-          aria-label={t("Custom row color")}
+          aria-label=${t("Custom row color")}
           value=${current ?? "#6366f1"}
           @click=${(e: Event) => e.stopPropagation()}
           @input=${(e: InputEvent) => previewColor(s, (e.currentTarget as HTMLInputElement).value)}
@@ -929,8 +929,8 @@ function sessionColorRow(s: CoreSession): TemplateResult {
           ? html`<button
               class="color-swatch clear"
               type="button"
-              title={t("Clear color")}
-              aria-label={t("Clear row color")}
+              title=${t("Clear color")}
+              aria-label=${t("Clear row color")}
               @click=${() => setColor(s, null)}
             >
               ${icon(X, 12)}

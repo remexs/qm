@@ -34,8 +34,8 @@ export function listPageTpl(o: ListPageOpts): TemplateResult {
             ? html`<button
                 class="pane-refresh"
                 type="button"
-                title={t("Refresh")}
-                aria-label={t("Refresh")}
+                title=${t("Refresh")}
+                aria-label=${t("Refresh")}
                 @click=${o.onRefresh}
               >
                 ${icon(RefreshCw, 17)}

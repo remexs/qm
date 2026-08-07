@@ -88,8 +88,8 @@ function drawMemory(loading = false): void {
           <button
             class="pane-refresh"
             type="button"
-            aria-label={t("Refresh memory")}
-            title={t("Refresh memory")}
+            aria-label=${t("Refresh memory")}
+            title=${t("Refresh memory")}
             @click=${() => void renderMemory(true)}
           >
             ${icon(RefreshCw, 17)}
@@ -118,9 +118,9 @@ function drawMemory(loading = false): void {
             : html` <label class="memory-search"
                   >${icon(Search, 16)}<input
                     data-focus-key="memory-search"
-                    aria-label={t("Search memory")}
+                    aria-label=${t("Search memory")}
                     type="search"
-                    placeholder={t("Search remembered facts")}
+                    placeholder=${t("Search remembered facts")}
                     .value=${search}
                     @input=${(e: Event) => {
                       search = (e.target as HTMLInputElement).value;
@@ -140,8 +140,8 @@ function drawMemory(loading = false): void {
                               <button
                                 class="icon-btn"
                                 type="button"
-                                aria-label={t("Forget this fact")}
-                                title={t("Forget this fact")}
+                                aria-label=${t("Forget this fact")}
+                                title=${t("Forget this fact")}
                                 @click=${() => removeFact(fact.line)}
                               >
                                 ${icon(Trash2, 15)}
