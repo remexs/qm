@@ -371,7 +371,7 @@ async function requestAgentReview(task: TaskView): Promise<void> {
     });
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 12000));
+      await new Promise((r) => setTimeout(r, 5000));
       try {
         const sessions = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
         const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
