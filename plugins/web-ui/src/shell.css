@@ -6893,3 +6893,15 @@ h3.ambient-field-label {
 .task-board.mine .board-col { flex: 0 0 220px; }
 .btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
 .agent-reviewing { color: #3b82f6; font-size: .85rem; padding: .3rem 0; }
+
+.workflows-wrap { padding: .5rem 1.2rem 1.5rem; }
+.workflows-toolbar { display: flex; gap: .6rem; align-items: flex-start; margin-bottom: 1rem; }
+.workflows-toolbar textarea { flex: 1; min-height: 90px; padding: .6rem .8rem; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-size: .82rem; font-family: ui-monospace, Consolas, monospace; }
+.workflow-list { display: flex; flex-direction: column; gap: .7rem; }
+.workflow-card { border: 1px solid #e2e8f0; border-radius: 12px; padding: .8rem 1rem; background: #fff; }
+.workflow-card-head { display: flex; align-items: center; gap: .7rem; margin-bottom: .4rem; }
+.workflow-card-head strong { color: #0f172a; }
+.workflow-card-head code { background: #f1f5f9; border-radius: 5px; padding: .1rem .4rem; font-size: .78rem; }
+.workflow-card-head .btn { margin-left: auto; }
+.workflow-steps { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .82rem; color: #475569; }
+.workflow-steps span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: .15rem .6rem; }

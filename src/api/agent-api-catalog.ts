@@ -120,7 +120,9 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    match: (m, p) => (p === "/v1/workflows" && (m === "GET" || m === "POST")),
+    match: (m, p) =>
+      (p === "/v1/workflows" && (m === "GET" || m === "POST")) ||
+      (/^\/v1\/workflows\/[^/]+$/.test(p) && m === "DELETE"),
     guidance:
       "Workflow definitions: list the available workflow types, or register a new one from a YAML definition with {yaml}.",
     routes: [
@@ -129,6 +131,11 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/workflows",
         summary: "register a workflow from a YAML definition — body {yaml}",
+      },
+      {
+        method: "DELETE",
+        path: "/v1/workflows/:id",
+        summary: "delete a custom workflow (builtins cannot be deleted)",
       },
     ],
   },

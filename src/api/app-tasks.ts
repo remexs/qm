@@ -43,6 +43,7 @@ export function createTaskMethods(
   archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
   listWorkflows(): Promise<Awaited<ReturnType<WorkflowStore["list"]>>>;
   putWorkflow(definition: WorkflowDefinition): Promise<WorkflowDefinition | null>;
+  deleteWorkflow(id: string): Promise<boolean>;
 } {
   async function canAccessTask(
     id: string,
@@ -143,6 +144,10 @@ export function createTaskMethods(
       if (!deps.workflows) return null;
       await deps.workflows.put(definition);
       return definition;
+    },
+
+    async deleteWorkflow(id) {
+      return deps.workflows ? deps.workflows.delete(id) : false;
     },
   };
 }

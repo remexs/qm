@@ -877,6 +877,13 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return relay(res, r);
     }
 
+    const delWorkflow = path.match(/^\/api\/workflows\/([^/]+)$/);
+    if (method === "DELETE" && delWorkflow) {
+      const id = decodeURIComponent(delWorkflow[1]!);
+      const r = await coreFetch("DELETE", `/v1/workflows/${encodeURIComponent(id)}`);
+      return relay(res, r);
+    }
+
     if (method === "GET" && path === "/api/tasks") {
       const q = new URLSearchParams(url.search);
       const r = await coreFetch("GET", `/v1/tasks?principalId=${encodeURIComponent(user)}${q.get("projectId") ? `&projectId=${encodeURIComponent(q.get("projectId")!)}` : ""}${q.get("assignee") ? `&assignee=${encodeURIComponent(q.get("assignee")!)}` : ""}${q.get("archived") ? `&archived=${encodeURIComponent(q.get("archived")!)}` : ""}`);

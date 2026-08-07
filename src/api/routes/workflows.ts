@@ -18,7 +18,15 @@ async function putWorkflow(ctx: ApiCtx): Promise<void> {
   return saved ? sendJson(ctx.res, 201, { workflow: saved }) : sendJson(ctx.res, 400, { error: "bad_request" });
 }
 
+async function deleteWorkflow(ctx: ApiCtx): Promise<void> {
+  const id = ctx.params.id!;
+  if (!id || id.includes("/")) return sendJson(ctx.res, 404, { error: "not_found" });
+  const deleted = await ctx.app.deleteWorkflow(id);
+  return deleted ? sendJson(ctx.res, 200, { ok: true }) : sendJson(ctx.res, 400, { error: "bad_request", message: "builtin workflows cannot be deleted" });
+}
+
 export const workflowRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "GET", path: "/v1/workflows", auth: "either", handle: listWorkflows },
   { method: "POST", path: "/v1/workflows", auth: "either", handle: putWorkflow },
+  { method: "DELETE", path: "/v1/workflows/:id", auth: "either", handle: deleteWorkflow },
 ];

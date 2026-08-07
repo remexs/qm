@@ -50,7 +50,51 @@ let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
 let viewMode: "list" | "board" = "board";
-let viewTab: "flow" | "mine" = "flow";
+let viewTab: "flow" | "mine" | "workflows" = "flow";
+interface WorkflowView {
+  id: string;
+  name: string;
+  steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }>;
+  builtin?: boolean;
+}
+let workflowList: WorkflowView[] = [];
+let workflowYaml = "";
+let workflowNotice: string | null = null;
+
+async function refreshWorkflows(): Promise<void> {
+  try {
+    const d = await api<{ workflows: WorkflowView[] }>("/api/workflows");
+    const builtin = new Set(["site-approval", "purchase-approval"]);
+    workflowList = (d.workflows ?? []).map((w) => ({ ...w, builtin: builtin.has(w.id) }));
+  } catch (error) {
+    workflowNotice = errMessage(error, t("加载工作流失败"));
+  }
+}
+
+async function addWorkflow(): Promise<void> {
+  if (!workflowYaml.trim()) return;
+  try {
+    await api("/api/workflows", { method: "POST", body: JSON.stringify({ yaml: workflowYaml }) });
+    workflowYaml = "";
+    workflowNotice = null;
+    await refreshWorkflows();
+    drawTasksPage();
+  } catch (error) {
+    workflowNotice = errMessage(error, t("添加工作流失败"));
+    drawTasksPage();
+  }
+}
+
+async function removeWorkflow(id: string): Promise<void> {
+  try {
+    await api(`/api/workflows/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await refreshWorkflows();
+    drawTasksPage();
+  } catch (error) {
+    workflowNotice = errMessage(error, t("删除失败"));
+    drawTasksPage();
+  }
+}
 let agentReviewing = false;
 const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
 let conversationLoading = false;
@@ -385,6 +429,37 @@ function boardView(): TemplateResult {
   </div>`;
 }
 
+function workflowsView(): TemplateResult {
+  return html`<div class="workflows-wrap">
+    <div class="workflows-toolbar">
+      <textarea
+        .value=${workflowYaml}
+        @input=${(e: Event) => { workflowYaml = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }}
+        placeholder=${t("粘贴 YAML 工作流定义（id/name/steps/assignee/agentReview）…")}
+      ></textarea>
+      <button class="btn primary" type="button" @click=${() => void addWorkflow()} disabled=${!workflowYaml.trim()}>${t("注册工作流")}</button>
+    </div>
+    ${workflowNotice ? html`<div class="notice error">${workflowNotice}</div>` : nothing}
+    <div class="workflow-list">
+      ${workflowList.map(
+        (w) => html`<div class="workflow-card">
+          <div class="workflow-card-head">
+            <strong>${w.name}</strong>
+            <code>${w.id}</code>
+            ${w.builtin ? html`<span class="task-status approved">${t("内置")}</span>` : nothing}
+            <button class="btn" type="button" @click=${() => void removeWorkflow(w.id)} disabled=${w.builtin}>${t("删除")}</button>
+          </div>
+          <div class="workflow-steps">
+            ${w.steps.map(
+              (s, i) => html`<span>${i + 1}. ${s.name}${s.assignee ? `（${s.assignee}）` : ""}${s.agentReview ? " 🤖" : ""}</span>`,
+            )}
+          </div>
+        </div>`,
+      )}
+    </div>
+  </div>`;
+}
+
 function listContentView(): TemplateResult {
   if (viewTab === "mine") return html`<div class="task-board-wrap mine">${mineBoard()}</div>`;
   if (viewMode === "board") return html`<div class="task-board-wrap">${boardView()}</div>`;
@@ -476,6 +551,7 @@ function drawTasksPage(): void {
           </select>
           <button class="btn ${viewTab === "flow" ? "active" : ""}" type="button" @click=${() => { viewTab = "flow"; drawTasksPage(); }}>${t("任务流转")}</button>
           <button class="btn ${viewTab === "mine" ? "active" : ""}" type="button" @click=${() => { viewTab = "mine"; drawTasksPage(); }}>${t("我的任务")}</button>
+          <button class="btn ${viewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { viewTab = "workflows"; drawTasksPage(); }}>${t("流程管理")}</button>
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
@@ -493,7 +569,7 @@ function drawTasksPage(): void {
             </div>`
           : nothing}
         ${taskNotice ? html`<div class="notice error">${taskNotice}</div>` : nothing}
-        ${listContentView()}
+        ${viewTab === "workflows" ? workflowsView() : listContentView()}
       `;
   render(
     html`<div class="list-page-head">
@@ -516,6 +592,7 @@ let tasksPageHost: HTMLDivElement | null = null;
 
 export async function renderTasksPage(): Promise<void> {
   if (appState.currentView !== "tasks") return;
+  void refreshWorkflows();
   await ensureContexts();
   const projects = contextsState.list.filter((c) => c.project?.id);
   if (projects.length && !selectedProjectId) selectedProjectId = projects[0]!.project!.id;

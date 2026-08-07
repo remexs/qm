@@ -298,6 +298,7 @@ export interface App {
   archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
   listWorkflows(): Promise<WorkflowDefinition[]>;
   putWorkflow(definition: WorkflowDefinition): Promise<WorkflowDefinition | null>;
+  deleteWorkflow(id: string): Promise<boolean>;
   updateSession(
     sessionId: string,
     principalId: string,

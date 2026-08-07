@@ -18,6 +18,7 @@ export interface WorkflowStore {
   get(id: string): Promise<WorkflowDefinition | undefined>;
   list(): Promise<WorkflowDefinition[]>;
   put(definition: WorkflowDefinition): Promise<void>;
+  delete(id: string): Promise<boolean>;
 }
 
 export const DEFAULT_WORKFLOW_ID = "site-approval";
@@ -100,7 +101,7 @@ export function workflowFromJson(value: unknown): WorkflowDefinition | null {
   };
 }
 
-export function createWorkflowStore(backing: { get(id: string): Promise<WorkflowDefinition | null>; all(): Promise<WorkflowDefinition[]>; put(id: string, value: WorkflowDefinition): Promise<void> }): WorkflowStore {
+export function createWorkflowStore(backing: { get(id: string): Promise<WorkflowDefinition | null>; all(): Promise<WorkflowDefinition[]>; put(id: string, value: WorkflowDefinition): Promise<void>; delete(id: string): Promise<void> }): WorkflowStore {
   return {
     async get(id) {
       const stored = await backing.get(id);
@@ -114,6 +115,13 @@ export function createWorkflowStore(backing: { get(id: string): Promise<Workflow
     },
     async put(definition) {
       await backing.put(definition.id, definition);
+    },
+    async delete(id) {
+      if (BUILTIN_WORKFLOWS.some((w) => w.id === id)) return false;
+      const existing = await backing.get(id);
+      if (!existing) return false;
+      await backing.delete(id);
+      return true;
     },
   };
 }
