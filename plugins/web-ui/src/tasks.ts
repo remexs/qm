@@ -608,9 +608,13 @@ function drawTasksPage(): void {
         </div>
         ${creatingTask
           ? html`<div class="task-dialog">
+              <select class="project-select" @change=${(e: Event) => { selectedProjectId = (e.target as HTMLSelectElement).value || null; drawTasksPage(); }}>
+                <option value="">${t("选择项目…")}</option>
+                ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
+              </select>
               <input .value=${newTaskTitle} @input=${(e: Event) => { newTaskTitle = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("任务标题（如：XX工地审批）")} />
               <div class="dialog-btns">
-                <button class="btn primary" type="button" @click=${() => void createTask()} disabled=${!selectedProjectId}>${t("创建")}</button>
+                <button class="btn primary" type="button" @click=${() => void createTask()} .disabled=${!selectedProjectId || !newTaskTitle.trim()}>${t("创建")}</button>
                 <button class="btn" type="button" @click=${() => { creatingTask = false; drawTasksPage(); }}>${t("取消")}</button>
               </div>
             </div>`
