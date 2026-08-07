@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBusinessTaskStore } from "../src/tasks/business-task.ts";
 
+import { BUILTIN_WORKFLOWS } from "../src/tasks/workflow.ts";
+
 function store() {
   let seq = 0;
   return createBusinessTaskStore(undefined, {
@@ -10,9 +12,11 @@ function store() {
   });
 }
 
+const wf = () => BUILTIN_WORKFLOWS[0]!;
+
 test("task lifecycle: create → advance through steps → approved", async () => {
   const s = store();
-  const created = await s.create({ projectId: "p1", title: "工地A审批", actorId: "kance-manager" });
+  const created = await s.create({ projectId: "p1", title: "工地A审批", actorId: "kance-manager" }, wf());
   assert.ok(created);
   assert.equal(created.currentStep, "filing");
   assert.equal(created.currentAssignee, "kance-manager");
@@ -33,7 +37,7 @@ test("task lifecycle: create → advance through steps → approved", async () =
 
 test("advance rejects wrong step order and unknown steps", async () => {
   const s = store();
-  const created = (await s.create({ projectId: "p1", title: "t", actorId: "a" }))!;
+  const created = (await s.create({ projectId: "p1", title: "t", actorId: "a" }, wf()))!;
   const wrong = await s.advance(created.id, "a", { step: "survey", conclusion: "x" });
   assert.equal(wrong.status, "bad_request");
   const notFound = await s.advance("nope", "a", { step: "filing", conclusion: "x" });
@@ -42,7 +46,7 @@ test("advance rejects wrong step order and unknown steps", async () => {
 
 test("return task to earlier step, then decide final", async () => {
   const s = store();
-  const created = (await s.create({ projectId: "p1", title: "t", actorId: "a" }))!;
+  const created = (await s.create({ projectId: "p1", title: "t", actorId: "a" }, wf()))!;
   await s.advance(created.id, "a", { step: "filing", conclusion: "ok" });
   await s.advance(created.id, "a", { step: "survey", conclusion: "ok" });
   const ret = await s.returnTask(created.id, "a", { toStep: "filing", reason: "缺材料" });
@@ -69,8 +73,8 @@ test("return task to earlier step, then decide final", async () => {
 
 test("list filters by assignee and archived", async () => {
   const s = store();
-  await s.create({ projectId: "p1", title: "t1", actorId: "a" });
-  const t2 = (await s.create({ projectId: "p1", title: "t2", actorId: "a" }))!;
+  await s.create({ projectId: "p1", title: "t1", actorId: "a" }, wf());
+  const t2 = (await s.create({ projectId: "p1", title: "t2", actorId: "a" }, wf()))!;
   await s.setArchived(t2.id, "a", true);
 
   const active = await s.list({ projectId: "p1", archived: false });

@@ -1,7 +1,6 @@
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { type ApiCtx, type Route } from "./route.ts";
-import { APPROVAL_STEPS } from "../../tasks/business-task.ts";
 
 function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
   if (!ctx.capability) return requested;
@@ -35,9 +34,10 @@ async function createTask(ctx: ApiCtx): Promise<void> {
   if (principalId === null) return;
   const projectId = typeof body.projectId === "string" ? body.projectId.trim() : "";
   const title = typeof body.title === "string" ? body.title.trim() : "";
+  const workflowId = typeof body.workflowId === "string" ? body.workflowId.trim() : undefined;
   if (!principalId || !projectId || !title)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId, projectId and title required" });
-  const task = await ctx.app.createTask(principalId, { projectId, title });
+  const task = await ctx.app.createTask(principalId, { projectId, title, workflowId });
   return task ? sendJson(ctx.res, 201, { task }) : sendJson(ctx.res, 403, { error: "forbidden" });
 }
 
@@ -56,8 +56,8 @@ async function advanceTask(ctx: ApiCtx): Promise<void> {
   if (principalId === null) return;
   const step = typeof body.step === "string" ? body.step : "";
   const conclusion = typeof body.conclusion === "string" ? body.conclusion : "";
-  if (!principalId || !APPROVAL_STEPS.includes(step as never) || !conclusion) {
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId, valid step and conclusion required" });
+  if (!principalId || !step || !conclusion) {
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId, step and conclusion required" });
   }
   const packet = isObj(body.packet)
     ? {
@@ -82,8 +82,8 @@ async function returnTask(ctx: ApiCtx): Promise<void> {
   if (principalId === null) return;
   const toStep = typeof body.toStep === "string" ? body.toStep : "";
   const reason = typeof body.reason === "string" ? body.reason : "";
-  if (!principalId || !APPROVAL_STEPS.includes(toStep as never)) {
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and valid toStep required" });
+  if (!principalId || !toStep) {
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and toStep required" });
   }
   const outcome = await ctx.app.returnTask(ctx.params.id!, principalId, { toStep: toStep as never, reason });
   if (outcome.status === "not_found") return sendJson(ctx.res, 404, { error: "not_found" });

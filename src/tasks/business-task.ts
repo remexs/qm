@@ -1,25 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
+import { type WorkflowDefinition, type WorkflowStep } from "./workflow.ts";
 
-export const APPROVAL_STEPS = [
-  "filing",
-  "survey",
-  "chief_review",
-  "handoff",
-  "qualification",
-  "final_review",
-  "done",
-] as const;
-export type ApprovalStep = (typeof APPROVAL_STEPS)[number];
-
-export const STEP_ASSIGNEES: Partial<Record<ApprovalStep, string>> = {
-  filing: "kance-manager",
-  survey: "kance-surveyor",
-  chief_review: "kance-chief",
-  qualification: "zhili-agent",
-  final_review: "zhili-chief",
-};
+export type ApprovalStep = string;
 
 export type TaskStatus = "in_review" | "approved" | "rejected" | "returned";
 
@@ -46,6 +30,8 @@ export interface BusinessTask {
   projectId: string;
   title: string;
   status: TaskStatus;
+  workflowId: string;
+  steps: WorkflowStep[];
   currentStep: ApprovalStep;
   currentAssignee: string | null;
   stepConclusions: Partial<Record<ApprovalStep, string>>;
@@ -61,6 +47,7 @@ export interface CreateTaskInput {
   projectId: string;
   title: string;
   actorId: string;
+  workflowId?: string;
   threadRef?: string;
 }
 
@@ -80,7 +67,7 @@ export interface TaskFilter {
 export interface BusinessTaskStore {
   get(id: string): Promise<BusinessTask | null>;
   list(filter: TaskFilter): Promise<BusinessTask[]>;
-  create(input: CreateTaskInput): Promise<BusinessTask | null>;
+  create(input: CreateTaskInput, workflow: WorkflowDefinition): Promise<BusinessTask | null>;
   advance(
     id: string,
     actorId: string,
@@ -91,10 +78,10 @@ export interface BusinessTaskStore {
   setArchived(id: string, actorId: string, archived: boolean): Promise<TaskMutation>;
 }
 
-function nextStep(step: ApprovalStep): ApprovalStep | null {
-  const index = APPROVAL_STEPS.indexOf(step);
-  if (index < 0 || index >= APPROVAL_STEPS.length - 1) return null;
-  return APPROVAL_STEPS[index + 1]!;
+function nextStep(steps: readonly WorkflowStep[], step: ApprovalStep): WorkflowStep | null {
+  const index = steps.findIndex((s) => s.id === step);
+  if (index < 0 || index >= steps.length - 1) return null;
+  return steps[index + 1]!;
 }
 
 export function createBusinessTaskStore(
@@ -106,17 +93,20 @@ export function createBusinessTaskStore(
   const queue = createKeyedQueue<string>();
   const withLock = <T>(id: string, fn: () => Promise<T>): Promise<T> => queue(id, fn);
 
-  function freshTask(input: CreateTaskInput): BusinessTask {
-    const step: ApprovalStep = "filing";
+  function freshTask(input: CreateTaskInput, workflow: WorkflowDefinition): BusinessTask {
     const at = now();
     const id = nextId();
+    const steps = workflow.steps.map((s) => ({ ...s }));
+    const step = steps[0]!.id;
     return {
       id,
       projectId: input.projectId,
       title: input.title,
+      workflowId: workflow.id,
+      steps,
       status: "in_review",
       currentStep: step,
-      currentAssignee: STEP_ASSIGNEES[step] ?? null,
+      currentAssignee: steps[0]!.assignee ?? null,
       stepConclusions: {},
       handoffPackets: {},
       threadRef: input.threadRef ?? `web:${input.actorId}:task-${id.slice(0, 8)}`,
@@ -145,9 +135,9 @@ export function createBusinessTaskStore(
         .sort((a, b) => b.updatedAt - a.updatedAt);
     },
 
-    async create(input) {
-      if (!input.projectId || !input.title.trim()) return null;
-      const task = freshTask(input);
+    async create(input, workflow) {
+      if (!input.projectId || !input.title.trim() || !workflow?.steps?.length) return null;
+      const task = freshTask(input, workflow);
       await backing.put(task.id, task);
       return task;
     },
@@ -162,8 +152,7 @@ export function createBusinessTaskStore(
             outcome = { status: "bad_request", message: `task is ${task.status}` };
             return task;
           }
-          const expected = APPROVAL_STEPS.indexOf(task.currentStep);
-          if (expected < 0 || APPROVAL_STEPS[expected] !== input.step) {
+          if (task.currentStep !== input.step) {
             outcome = { status: "bad_request", message: `step mismatch: expected ${task.currentStep}` };
             return task;
           }
@@ -178,15 +167,21 @@ export function createBusinessTaskStore(
           task.stepConclusions[input.step] = input.conclusion;
           task.handoffPackets[input.step] = packet;
           if (task.status === "returned") task.status = "in_review";
-          const next = nextStep(input.step);
-          if (!next || next === "done") {
+          const next = nextStep(task.steps, input.step);
+          const finalAction = task.steps.length && task.steps[task.steps.length - 1]!.id === input.step ? "approve-or-reject" : null;
+          const finishByAdvance = !next || finalAction === null || (task.steps.length === 1 && finalAction !== "approve-or-reject");
+          if (finishByAdvance && !next) {
             task.status = "approved";
             task.currentAssignee = null;
             task.history.push({ step: input.step, assignee: actorId, action: "approved", at: now(), by: actorId });
-          } else {
-            task.currentStep = next;
-            task.currentAssignee = STEP_ASSIGNEES[next] ?? null;
+          } else if (next) {
+            task.currentStep = next.id;
+            task.currentAssignee = next.assignee ?? null;
             task.history.push({ step: input.step, assignee: actorId, action: "advanced", at: now(), by: actorId });
+          } else {
+            task.status = "approved";
+            task.currentAssignee = null;
+            task.history.push({ step: input.step, assignee: actorId, action: "approved", at: now(), by: actorId });
           }
           task.updatedAt = now();
           outcome = { status: "ok", task: { ...task } };
@@ -202,13 +197,14 @@ export function createBusinessTaskStore(
         let outcome: TaskMutation = { status: "not_found" };
         await backing.update(id, (task) => {
           if (!task) return task;
-          if (!APPROVAL_STEPS.includes(input.toStep)) {
+          const target = task.steps.find((s) => s.id === input.toStep);
+          if (!target) {
             outcome = { status: "bad_request", message: "unknown step" };
             return task;
           }
           task.status = "returned";
           task.currentStep = input.toStep;
-          task.currentAssignee = STEP_ASSIGNEES[input.toStep] ?? null;
+          task.currentAssignee = target.assignee ?? null;
           task.history.push({
             step: input.toStep,
             assignee: actorId,

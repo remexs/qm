@@ -120,6 +120,19 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    match: (m, p) => (p === "/v1/workflows" && (m === "GET" || m === "POST")),
+    guidance:
+      "Workflow definitions: list the available workflow types, or register a new one from a YAML definition with {yaml}.",
+    routes: [
+      { method: "GET", path: "/v1/workflows", summary: "list workflow definitions" },
+      {
+        method: "POST",
+        path: "/v1/workflows",
+        summary: "register a workflow from a YAML definition — body {yaml}",
+      },
+    ],
+  },
+  {
     match: (m, p) =>
       (p === "/v1/crons" && (m === "POST" || m === "GET")) ||
       (m === "POST" &&

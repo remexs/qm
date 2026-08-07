@@ -2,10 +2,12 @@ import type { BusinessTaskStore, TaskMutation } from "../tasks/business-task.ts"
 
 import type { AppDeps } from "./app-types.ts";
 import { projectScopeId } from "../projects/project-store.ts";
+import { DEFAULT_WORKFLOW_ID, type WorkflowDefinition, type WorkflowStore } from "../tasks/workflow.ts";
 
 export interface CreateTaskMethodInput {
   projectId: string;
   title: string;
+  workflowId?: string;
 }
 
 export function createTaskMethods(
@@ -39,6 +41,8 @@ export function createTaskMethods(
     input: { approve: boolean; reason: string },
   ): Promise<TaskMutation>;
   archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
+  listWorkflows(): Promise<Awaited<ReturnType<WorkflowStore["list"]>>>;
+  putWorkflow(definition: WorkflowDefinition): Promise<WorkflowDefinition | null>;
 } {
   async function canAccessTask(
     id: string,
@@ -59,7 +63,10 @@ export function createTaskMethods(
   return {
     async createTask(principalId, input) {
       if (!(await isProjectMember(input.projectId, principalId))) return null;
-      const task = deps.businessTasks ? await deps.businessTasks.create({ ...input, actorId: principalId }) : null;
+      if (!deps.businessTasks) return null;
+      const workflow = await deps.workflows?.get(input.workflowId ?? DEFAULT_WORKFLOW_ID);
+      if (!workflow) return null;
+      const task = await deps.businessTasks.create({ ...input, actorId: principalId, workflowId: workflow.id }, workflow);
       if (task && deps.sessions) {
         try {
           const session = await deps.sessions.getOrCreateByThread(
@@ -110,6 +117,16 @@ export function createTaskMethods(
       const access = await canAccessTask(id, principalId);
       if (!access.ok) return { status: "forbidden" as const };
       return deps.businessTasks!.setArchived(id, principalId, archived);
+    },
+
+    async listWorkflows() {
+      return deps.workflows ? deps.workflows.list() : [];
+    },
+
+    async putWorkflow(definition) {
+      if (!deps.workflows) return null;
+      await deps.workflows.put(definition);
+      return definition;
     },
   };
 }

@@ -90,6 +90,7 @@ import type { RuntimeChoice } from "../harness/harness-router.ts";
 import { type ReachOpts, type ReachResolution, type ReachTarget } from "../reach/reach.ts";
 import { type Project, type ProjectStore } from "../projects/project-store.ts";
 import { type BusinessTaskStore, type TaskMutation } from "../tasks/business-task.ts";
+import { type WorkflowDefinition, type WorkflowStore } from "../tasks/workflow.ts";
 
 interface DeploymentVersionView {
   version: number;
@@ -276,7 +277,7 @@ export interface App {
   renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
   createTask(
     principalId: string,
-    input: { projectId: string; title: string },
+    input: { projectId: string; title: string; workflowId?: string },
   ): Promise<BusinessTaskStore extends never ? never : Awaited<ReturnType<BusinessTaskStore["create"]>> | null>;
   listTasks(
     principalId: string,
@@ -295,6 +296,8 @@ export interface App {
   ): Promise<TaskMutation>;
   decideTask(id: string, principalId: string, input: { approve: boolean; reason: string }): Promise<TaskMutation>;
   archiveTask(id: string, principalId: string, archived: boolean): Promise<TaskMutation>;
+  listWorkflows(): Promise<WorkflowDefinition[]>;
+  putWorkflow(definition: WorkflowDefinition): Promise<WorkflowDefinition | null>;
   updateSession(
     sessionId: string,
     principalId: string,
@@ -503,6 +506,7 @@ export interface AppDeps {
   directory: DirectoryStore;
   projects?: ProjectStore;
   businessTasks?: BusinessTaskStore;
+  workflows?: WorkflowStore;
   deploy: DeployService;
   deploymentLayer?: DeploymentLayerRuntime;
   files: FileArtifactStore;

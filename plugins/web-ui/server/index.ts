@@ -858,6 +858,25 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return relay(res, r);
     }
 
+    if (method === "GET" && path === "/api/workflows") {
+      const r = await coreFetch("GET", `/v1/workflows`);
+      return relay(res, r);
+    }
+
+    if (method === "POST" && path === "/api/workflows") {
+      let yaml = "";
+      try {
+        const p = JSON.parse((await readBody(req)) || "{}") as { yaml?: unknown };
+        if (typeof p.yaml === "string") yaml = p.yaml;
+      } catch (e) {
+        if (e instanceof PayloadTooLargeError) throw e;
+        return json(res, 400, { error: "bad_request" });
+      }
+      if (!yaml) return json(res, 400, { error: "bad_request", message: "yaml required" });
+      const r = await coreFetch("POST", "/v1/workflows", JSON.stringify({ yaml }));
+      return relay(res, r);
+    }
+
     if (method === "GET" && path === "/api/tasks") {
       const q = new URLSearchParams(url.search);
       const r = await coreFetch("GET", `/v1/tasks?principalId=${encodeURIComponent(user)}${q.get("projectId") ? `&projectId=${encodeURIComponent(q.get("projectId")!)}` : ""}${q.get("assignee") ? `&assignee=${encodeURIComponent(q.get("assignee")!)}` : ""}${q.get("archived") ? `&archived=${encodeURIComponent(q.get("archived")!)}` : ""}`);
@@ -867,16 +886,22 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "POST" && path === "/api/tasks") {
       let projectId = "";
       let title = "";
+      let workflowId: string | undefined;
       try {
-        const p = JSON.parse((await readBody(req)) || "{}") as { projectId?: unknown; title?: unknown };
+        const p = JSON.parse((await readBody(req)) || "{}") as { projectId?: unknown; title?: unknown; workflowId?: unknown };
         if (typeof p.projectId === "string") projectId = p.projectId.trim();
         if (typeof p.title === "string") title = p.title.trim().slice(0, 200);
+        if (typeof p.workflowId === "string" && p.workflowId.trim()) workflowId = p.workflowId.trim();
       } catch (e) {
         if (e instanceof PayloadTooLargeError) throw e;
         return json(res, 400, { error: "bad_request" });
       }
       if (!projectId || !title) return json(res, 400, { error: "bad_request", message: "projectId and title required" });
-      const r = await coreFetch("POST", "/v1/tasks", JSON.stringify({ principalId: user, projectId, title }));
+      const r = await coreFetch(
+        "POST",
+        "/v1/tasks",
+        JSON.stringify({ principalId: user, projectId, title, ...(workflowId ? { workflowId } : {}) }),
+      );
       return relay(res, r);
     }
 

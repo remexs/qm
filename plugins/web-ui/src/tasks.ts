@@ -28,6 +28,8 @@ interface TaskView {
   id: string;
   projectId: string;
   title: string;
+  workflowId?: string;
+  steps?: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }>;
   status: string;
   currentStep: string;
   currentAssignee: string | null;
@@ -148,16 +150,17 @@ async function archiveTask(task: TaskView): Promise<void> {
 }
 
 function stepBar(task: TaskView): TemplateResult {
+  const steps = task.steps?.length ? task.steps : APPROVAL_STEPS.map((id) => ({ id, name: STEP_LABELS[id] ?? id }));
   return html`<div class="task-steps">
-    ${APPROVAL_STEPS.map((step) => {
-      const idx = APPROVAL_STEPS.indexOf(step);
-      const curIdx = APPROVAL_STEPS.indexOf(task.currentStep);
-      const done = idx < curIdx || (task.status === "approved" && step !== "done");
+    ${steps.map((step) => {
+      const idx = steps.findIndex((s) => s.id === step.id);
+      const curIdx = steps.findIndex((s) => s.id === task.currentStep);
+      const done = idx < curIdx || task.status === "approved";
       const current = idx === curIdx && task.status !== "approved";
       let marker = "○";
       if (done) marker = "✓";
       else if (current) marker = "●";
-      return html`<span class="task-step ${done ? "done" : ""} ${current ? "current" : ""}" title=${STEP_LABELS[step] ?? step}>
+      return html`<span class="task-step ${done ? "done" : ""} ${current ? "current" : ""}" title=${step.name ?? step.id}>
         ${marker}
       </span>`;
     })}
@@ -208,7 +211,7 @@ function detailView(task: TaskView): TemplateResult {
     </div>
     ${advancingTask?.id === task.id
       ? html`<div class="task-dialog">
-          <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${STEP_LABELS[APPROVAL_STEPS[APPROVAL_STEPS.indexOf(advancingTask.step) + 1] ?? "done"] ?? t("完成")}</label>
+          <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${nextStepLabel(task, advancingTask.step)}</label>
           ${agentReviewing ? html`<div class="agent-reviewing">${t("agent 审核中…")}</div>` : nothing}
           <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("本环节结论（agent 审核意见，自动填入后可修改）")}></textarea>
           <div class="dialog-btns">
@@ -221,7 +224,7 @@ function detailView(task: TaskView): TemplateResult {
       ? html`<div class="task-dialog">
           <label>${t("退回至")}</label>
           <select .value=${returningTask.step} @change=${(e: Event) => { returningTask!.step = (e.target as HTMLSelectElement).value; drawTasksPage(); }}>
-            ${APPROVAL_STEPS.filter((s) => s !== "done").map((s) => html`<option value=${s} .selected=${s === returningTask!.step}>${STEP_LABELS[s] ?? s}</option>`)}
+            ${(task.steps?.length ? task.steps : APPROVAL_STEPS.map((id) => ({ id, name: STEP_LABELS[id] ?? id }))).map((s) => html`<option value=${s.id} .selected=${s.id === returningTask!.step}>${s.name ?? s.id}</option>`)}
           </select>
           <input .value=${returnReason} @input=${(e: Event) => { returnReason = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("退回原因")} />
           <div class="dialog-btns">
@@ -231,12 +234,12 @@ function detailView(task: TaskView): TemplateResult {
         </div>`
       : nothing}
     <h4>${t("各环节结论")}</h4>
-    ${APPROVAL_STEPS.filter((s) => s !== "done").map((step) => {
-      const conclusion = task.stepConclusions[step];
-      const packet = task.handoffPackets[step];
+    ${(task.steps?.length ? task.steps : APPROVAL_STEPS.map((id) => ({ id, name: STEP_LABELS[id] ?? id }))).map((step) => {
+      const conclusion = task.stepConclusions[step.id];
+      const packet = task.handoffPackets[step.id];
       if (!conclusion && !packet) return nothing;
       return html`<div class="task-conclusion">
-        <strong>${STEP_LABELS[step] ?? step}</strong>
+        <strong>${step.name ?? step.id}</strong>
         <p>${conclusion ?? packet?.conclusion ?? "—"}</p>
         ${packet?.todos?.length ? html`<div class="task-todos">${t("待办")}: ${packet.todos.join("；")}</div>` : nothing}
         ${packet?.risks?.length ? html`<div class="task-risks">${t("风险")}: ${packet.risks.join("；")}</div>` : nothing}
@@ -411,6 +414,13 @@ function mineBoard(): TemplateResult {
       </div>
     </div>`)}
   </div>`;
+}
+
+function nextStepLabel(task: TaskView, step: string): string {
+  const steps = task.steps?.length ? task.steps : APPROVAL_STEPS.map((id) => ({ id, name: STEP_LABELS[id] ?? id }));
+  const idx = steps.findIndex((s) => s.id === step);
+  const next = idx >= 0 ? steps[idx + 1] : undefined;
+  return next ? (next.name ?? next.id) : t("完成");
 }
 
 function tasksForColumn(key: string): TaskView[] {
