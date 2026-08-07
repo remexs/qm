@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { openTaskFromProject, type TaskView } from "./tasks";
 import { t } from "../../chassis/src/i18n.ts";
 import {
   ArrowLeft,
@@ -307,6 +308,9 @@ function drawContexts(): void {
   const selected = contextsState.selected
     ? contextsState.list.find((c) => c.scopeId === contextsState.selected)
     : undefined;
+  if (selected?.project?.id && !projectTasksLoading.has(selected.project.id)) {
+    void loadProjectTasks(selected.project.id);
+  }
   render(selected ? detailTpl(selected) : gridTpl(), host);
   replacePanePreservingFocus(host);
   const dialog = host.querySelector<HTMLDialogElement>(".project-dialog");
@@ -475,6 +479,7 @@ function detailTpl(c: CoreContext): TemplateResult {
                         : html`<div class="context-inline-empty">${t("No conversations yet.")}</div>`
                     }
                   </section>
+                  ${projectTasksSection(c)}
                   ${resourceSections(c.scopeId)}
                 `
           }
@@ -908,6 +913,98 @@ export async function renameProject(project: CoreProject, name: string): Promise
   } catch {
     return false;
   }
+}
+
+const projectTasks = new Map<string, TaskView[]>();
+const projectTasksLoading = new Set<string>();
+let projectTaskNotice: string | null = null;
+let creatingProjectTask: { title: string; workflowId: string } | null = null;
+let projectTaskWorkflows: Array<{ id: string; name: string }> = [];
+
+async function loadProjectTasks(projectId: string): Promise<void> {
+  if (projectTasksLoading.has(projectId)) return;
+  projectTasksLoading.add(projectId);
+  try {
+    const d = await api<{ tasks: TaskView[] }>(`/api/tasks?projectId=${encodeURIComponent(projectId)}`);
+    projectTasks.set(projectId, d.tasks ?? []);
+  } catch (error) {
+    projectTaskNotice = errMessage(error, t("加载任务失败"));
+  } finally {
+    projectTasksLoading.delete(projectId);
+  }
+}
+
+async function ensureProjectWorkflows(): Promise<void> {
+  if (projectTaskWorkflows.length) return;
+  try {
+    const d = await api<{ workflows: Array<{ id: string; name: string }> }>("/api/workflows");
+    projectTaskWorkflows = d.workflows ?? [];
+  } catch {
+    projectTaskWorkflows = [];
+  }
+}
+
+async function createProjectTask(projectId: string): Promise<void> {
+  const form = creatingProjectTask;
+  if (!form?.title.trim()) return;
+  try {
+    await api("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({ projectId, title: form.title.trim(), workflowId: form.workflowId || undefined }),
+    });
+    creatingProjectTask = null;
+    await loadProjectTasks(projectId);
+  } catch (error) {
+    projectTaskNotice = errMessage(error, t("创建任务失败"));
+  }
+  drawContexts();
+}
+
+function projectTaskStepName(task: TaskView): string {
+  const step = task.steps?.find((s) => s.id === task.currentStep);
+  return step?.name ?? task.currentStep;
+}
+
+function projectTasksSection(context: CoreContext): TemplateResult {
+  const project = context.project;
+  if (!project) return nothing;
+  const tasks = projectTasks.get(project.id) ?? [];
+  return html`<section class="context-panel context-tasks">
+      <div class="context-panel-heading">
+        <h2 class="context-panel-title">${t("任务")}</h2>
+        ${tasks.length ? html`<span class="context-panel-count">${tasks.length}</span>` : nothing}
+        <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows(); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
+      </div>
+      ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
+      ${
+        tasks.length
+          ? html`<div class="context-task-list">
+              ${tasks.map(
+                (task) => html`<button type="button" class="context-task-row" @click=${() => openTaskFromProject(project.id, task.id)}>
+                  <span class="context-task-title">${task.title}</span>
+                  <span class="context-task-meta">${projectTaskStepName(task)} · ${task.status}</span>
+                </button>`,
+              )}
+            </div>`
+          : html`<div class="context-inline-empty">${t("暂无任务")}</div>`
+      }
+      ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
+    </section>`;
+}
+
+function projectTaskCreateForm(projectId: string): TemplateResult {
+  const form = creatingProjectTask;
+  if (!form) return nothing;
+  return html`<div class="project-task-form">
+      <select @change=${(e: Event) => { if (creatingProjectTask) { creatingProjectTask = { ...creatingProjectTask, workflowId: (e.target as HTMLSelectElement).value }; drawContexts(); } }}>
+        ${projectTaskWorkflows.length ? projectTaskWorkflows.map((w) => html`<option value=${w.id} .selected=${w.id === form.workflowId}>${w.name}</option>`) : html`<option value="site-approval">${t("工地审批")}</option>`}
+      </select>
+      <input .value=${form.title} @input=${(e: Event) => { if (creatingProjectTask) { creatingProjectTask = { ...creatingProjectTask, title: (e.target as HTMLInputElement).value }; drawContexts(); } }} placeholder=${t("任务标题（如：XX工地审批）")} />
+      <div class="dialog-btns">
+        <button class="btn primary" type="button" @click=${() => void createProjectTask(projectId)} .disabled=${!form.title.trim()}>${t("创建")}</button>
+        <button class="btn" type="button" @click=${() => { creatingProjectTask = null; drawContexts(); }}>${t("取消")}</button>
+      </div>
+    </div>`;
 }
 
 function projectFromResponse(response: unknown): CoreProject | null {

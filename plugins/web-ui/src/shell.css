@@ -6909,3 +6909,17 @@ h3.ambient-field-label {
 .workflow-edit { border: 1px solid #e2e8f0; border-radius: 12px; padding: .9rem 1rem; margin-bottom: 1rem; background: #f8fafc; }
 .workflow-edit textarea { width: 100%; min-height: 220px; padding: .6rem .8rem; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-size: .82rem; font-family: ui-monospace, Consolas, monospace; margin: .5rem 0; }
 .workflow-card-head .btn { margin-left: 0; }
+
+.context-tasks { margin-top: .5rem; }
+.context-tasks .context-panel-heading { display: flex; align-items: center; gap: .5rem; }
+.context-tasks .context-panel-heading .btn { margin-left: auto; }
+.context-task-list { display: flex; flex-direction: column; gap: .35rem; margin-top: .5rem; }
+.context-task-row { display: flex; flex-direction: column; gap: .15rem; padding: .5rem .65rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; cursor: pointer; text-align: left; font: inherit; }
+.context-task-row:hover { border-color: #c7d2fe; background: #f8faff; }
+.context-task-title { font-weight: 600; color: #0f172a; font-size: .84rem; }
+.context-task-meta { color: #64748b; font-size: .76rem; }
+.project-task-form { display: flex; flex-direction: column; gap: .5rem; margin-top: .6rem; padding: .7rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+.project-task-form select, .project-task-form input { padding: .45rem .6rem; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: .82rem; }
+.task-dialog { display: flex; flex-direction: column; gap: .55rem; padding: .9rem 1rem; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; margin-bottom: .6rem; }
+.task-dialog select, .task-dialog input { padding: .5rem .65rem; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: .84rem; }
+.task-dialog .dialog-btns { display: flex; gap: .5rem; }

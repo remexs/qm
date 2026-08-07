@@ -5,7 +5,7 @@ import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
 import { ensureContexts, contextsState } from "./contexts";
-import { appState } from "./shell";
+import { appState, switchView } from "./shell";
 
 const APPROVAL_STEPS = ["filing", "survey", "chief_review", "handoff", "qualification", "final_review", "done"];
 const STEP_LABELS: Record<string, string> = {
@@ -24,7 +24,7 @@ const STATUS_LABELS: Record<string, string> = {
   returned: t("已退回"),
 };
 
-interface TaskView {
+export interface TaskView {
   id: string;
   projectId: string;
   title: string;
@@ -45,6 +45,7 @@ let selectedTaskId: string | null = null;
 let taskNotice: string | null = null;
 let creatingTask = false;
 let newTaskTitle = "";
+let selectedWorkflowId: string | null = null;
 let advancingTask: { id: string; step: string } | null = null;
 let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
@@ -165,8 +166,9 @@ async function createTask(): Promise<void> {
   const title = (input?.value ?? newTaskTitle).trim();
   if (!title) return;
   try {
-    await api("/api/tasks", { method: "POST", body: JSON.stringify({ projectId: selectedProjectId, title }) });
+    await api("/api/tasks", { method: "POST", body: JSON.stringify({ projectId: selectedProjectId, title, workflowId: selectedWorkflowId ?? undefined }) });
     newTaskTitle = "";
+    selectedWorkflowId = null;
     creatingTask = false;
     await refreshTasks();
     drawTasksPage();
@@ -602,7 +604,7 @@ function drawTasksPage(): void {
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
-          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; drawTasksPage(); }}>
+          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; selectedWorkflowId = workflowList[0]?.id ?? "site-approval"; drawTasksPage(); }}>
             ${icon(Plus, 16)}${t("新建任务")}
           </button>
         </div>
@@ -611,6 +613,9 @@ function drawTasksPage(): void {
               <select class="project-select" @change=${(e: Event) => { selectedProjectId = (e.target as HTMLSelectElement).value || null; drawTasksPage(); }}>
                 <option value="">${t("选择项目…")}</option>
                 ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
+              </select>
+              <select class="workflow-select" @change=${(e: Event) => { selectedWorkflowId = (e.target as HTMLSelectElement).value || null; drawTasksPage(); }}>
+                ${workflowList.map((w) => html`<option value=${w.id} .selected=${w.id === selectedWorkflowId}>${w.name}</option>`)}
               </select>
               <input .value=${newTaskTitle} @input=${(e: Event) => { newTaskTitle = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("任务标题（如：XX工地审批）")} />
               <div class="dialog-btns">
@@ -650,6 +655,13 @@ export async function renderTasksPage(): Promise<void> {
   drawTasksPage();
   await refreshTasks();
   drawTasksPage();
+}
+
+export function openTaskFromProject(projectId: string, taskId: string): void {
+  selectedProjectId = projectId;
+  selectedTaskId = taskId;
+  switchView("tasks");
+  void renderTasksPage();
 }
 
 export function resetTasksView(): void {
