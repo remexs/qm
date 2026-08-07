@@ -64,8 +64,7 @@ let workflowNotice: string | null = null;
 async function refreshWorkflows(): Promise<void> {
   try {
     const d = await api<{ workflows: WorkflowView[] }>("/api/workflows");
-    const builtin = new Set(["site-approval", "purchase-approval"]);
-    workflowList = (d.workflows ?? []).map((w) => ({ ...w, builtin: builtin.has(w.id) }));
+    workflowList = d.workflows ?? [];
   } catch (error) {
     workflowNotice = errMessage(error, t("加载工作流失败"));
   }
@@ -447,7 +446,7 @@ function workflowsView(): TemplateResult {
             <strong>${w.name}</strong>
             <code>${w.id}</code>
             ${w.builtin ? html`<span class="task-status approved">${t("内置")}</span>` : nothing}
-            <button class="btn" type="button" @click=${() => void removeWorkflow(w.id)} disabled=${w.builtin}>${t("删除")}</button>
+            <button class="btn" type="button" @click=${() => void removeWorkflow(w.id)}>${t("删除")}</button>
           </div>
           <div class="workflow-steps">
             ${w.steps.map(

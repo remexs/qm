@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBusinessTaskStore } from "../src/tasks/business-task.ts";
 
-import { BUILTIN_WORKFLOWS } from "../src/tasks/workflow.ts";
+import { seedWorkflowsFromYaml } from "../src/tasks/workflow.ts";
 
 function store() {
   let seq = 0;
@@ -12,7 +12,7 @@ function store() {
   });
 }
 
-const wf = () => BUILTIN_WORKFLOWS[0]!;
+const wf = () => seedWorkflowsFromYaml()[0]!;
 
 test("task lifecycle: create → advance through steps → approved", async () => {
   const s = store();
