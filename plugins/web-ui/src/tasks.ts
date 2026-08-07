@@ -269,8 +269,8 @@ async function requestAgentReview(task: TaskView): Promise<void> {
     const ta = document.querySelector(".task-dialog textarea") as HTMLTextAreaElement | null;
     const material = (ta?.value ?? advanceConclusion).trim();
     const msg = material
-      ? `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】的以下材料，给出审核意见（结论/待办/风险）：\n${material.slice(0, 1500)}`
-      : `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】，给出审核意见（结论/待办/风险），作为本环节交接依据。`;
+      ? `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】的以下材料，给出审核意见（结论/待办/风险），请用中文回复：\n${material.slice(0, 1500)}`
+      : `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】，给出审核意见（结论/待办/风险），请用中文回复，作为本环节交接依据。`;
     await api("/api/turn", {
       method: "POST",
       body: JSON.stringify({ text: msg, model: "deepseek-v4-flash", scopeId, threadRef: task.threadRef }),
@@ -321,7 +321,7 @@ async function loadConversation(task: TaskView): Promise<void> {
         .filter((e) => e.type === "user" || e.type === "assistant")
         .map((e) => ({
           role: e.type === "user" ? "user" : "agent",
-          text: e.payload?.text ?? "",
+          text: (e.payload?.text ?? "").replace(/^Replied in thread —?\s*/, ""),
           at: e.createdAt ?? 0,
         })),
     );
