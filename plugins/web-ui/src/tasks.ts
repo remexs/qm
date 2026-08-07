@@ -60,6 +60,8 @@ interface WorkflowView {
 let workflowList: WorkflowView[] = [];
 let workflowYaml = "";
 let workflowNotice: string | null = null;
+let editingWorkflow: WorkflowView | null = null;
+let editYaml = "";
 
 async function refreshWorkflows(): Promise<void> {
   try {
@@ -67,6 +69,42 @@ async function refreshWorkflows(): Promise<void> {
     workflowList = d.workflows ?? [];
   } catch (error) {
     workflowNotice = errMessage(error, t("加载工作流失败"));
+  }
+}
+
+function workflowToYaml(w: WorkflowView): string {
+  return `id: ${w.id}
+name: ${w.name}
+steps:
+${w.steps
+  .map(
+    (s) =>
+      `  - id: ${s.id}
+    name: ${s.name}
+    ${s.assignee ? `assignee: ${s.assignee}` : `assignee: ""`}
+    agentReview: ${s.agentReview}`,
+  )
+  .join("\n")}
+finalAction: auto-approve`;
+}
+
+function startEditWorkflow(w: WorkflowView): void {
+  editingWorkflow = w;
+  editYaml = workflowToYaml(w);
+  drawTasksPage();
+}
+
+async function saveWorkflowEdit(): Promise<void> {
+  if (!editingWorkflow || !editYaml.trim()) return;
+  try {
+    await api("/api/workflows", { method: "POST", body: JSON.stringify({ yaml: editYaml }) });
+    editingWorkflow = null;
+    editYaml = "";
+    await refreshWorkflows();
+    drawTasksPage();
+  } catch (error) {
+    workflowNotice = errMessage(error, t("保存失败"));
+    drawTasksPage();
   }
 }
 
@@ -439,13 +477,23 @@ function workflowsView(): TemplateResult {
       <button class="btn primary" type="button" @click=${() => void addWorkflow()} disabled=${!workflowYaml.trim()}>${t("注册工作流")}</button>
     </div>
     ${workflowNotice ? html`<div class="notice error">${workflowNotice}</div>` : nothing}
+    ${editingWorkflow
+      ? html`<div class="workflow-edit">
+          <label>${t("编辑流程")}: ${editingWorkflow.name}（${editingWorkflow.id}）</label>
+          <textarea .value=${editYaml} @input=${(e: Event) => { editYaml = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }}></textarea>
+          <div class="dialog-btns">
+            <button class="btn primary" type="button" @click=${() => void saveWorkflowEdit()}>${t("保存")}</button>
+            <button class="btn" type="button" @click=${() => { editingWorkflow = null; drawTasksPage(); }}>${t("取消")}</button>
+          </div>
+        </div>`
+      : nothing}
     <div class="workflow-list">
       ${workflowList.map(
         (w) => html`<div class="workflow-card">
           <div class="workflow-card-head">
             <strong>${w.name}</strong>
             <code>${w.id}</code>
-            ${w.builtin ? html`<span class="task-status approved">${t("内置")}</span>` : nothing}
+            <button class="btn" type="button" @click=${() => startEditWorkflow(w)}>${t("编辑")}</button>
             <button class="btn" type="button" @click=${() => void removeWorkflow(w.id)}>${t("删除")}</button>
           </div>
           <div class="workflow-steps">

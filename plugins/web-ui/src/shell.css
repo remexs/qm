@@ -6905,3 +6905,7 @@ h3.ambient-field-label {
 .workflow-card-head .btn { margin-left: auto; }
 .workflow-steps { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .82rem; color: #475569; }
 .workflow-steps span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: .15rem .6rem; }
+
+.workflow-edit { border: 1px solid #e2e8f0; border-radius: 12px; padding: .9rem 1rem; margin-bottom: 1rem; background: #f8fafc; }
+.workflow-edit textarea { width: 100%; min-height: 220px; padding: .6rem .8rem; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-size: .82rem; font-family: ui-monospace, Consolas, monospace; margin: .5rem 0; }
+.workflow-card-head .btn { margin-left: 0; }
