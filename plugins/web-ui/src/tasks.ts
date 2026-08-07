@@ -359,10 +359,8 @@ async function requestAgentReview(task: TaskView): Promise<void> {
       const sessions0 = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
       const found0 = sessions0.sessions?.find((s) => s.threadRef === task.threadRef);
       if (found0) {
-        const det0 = await api<{ entries: Array<{ type: string; payload?: { tool?: string; action?: string } }> }>(`/api/sessions/${found0.id}`);
-        before = (det0.entries ?? []).filter(
-          (e) => e.type === "tool_call" && e.payload?.tool === "web" && e.payload?.action === "post",
-        ).length;
+        const det0 = await api<{ entries: Array<{ type: string }> }>(`/api/sessions/${found0.id}`);
+        before = (det0.entries ?? []).length;
       }
     } catch {
       void 0;
@@ -379,15 +377,19 @@ async function requestAgentReview(task: TaskView): Promise<void> {
         const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
         if (!found) continue;
         const det = await api<{ entries: Array<{ type: string; payload?: { text?: string; tool?: string; action?: string } }> }>(`/api/sessions/${found.id}`);
-        const posts = (det.entries ?? []).filter(
-          (e) => e.type === "tool_call" && e.payload?.tool === "web" && e.payload?.action === "post",
-        );
-        if (posts.length > before) {
-          before = posts.length;
-          const last = posts[posts.length - 1]?.payload?.text ?? "";
-          if (last) {
-            advanceConclusion = last.replace(/^Replied in thread —?\s*/, "").slice(0, 800);
-            break;
+        const entries = det.entries ?? [];
+        if (entries.length > before) {
+          before = entries.length;
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const e = entries[i];
+            const t = e?.payload?.text ?? "";
+            if (!t) continue;
+            const isWebPost = e.type === "tool_call" && e.payload?.tool === "web" && e.payload?.action === "post";
+            const isChineseAssistant = e.type === "assistant" && /[\u4e00-\u9fff]/.test(t) && !/^(Replied in thread|已回复)/i.test(t);
+            if (isWebPost || isChineseAssistant) {
+              advanceConclusion = t.replace(/^(Replied in thread|已回复) —?\s*/, "").slice(0, 800);
+              break;
+            }
           }
         }
       } catch {
@@ -426,7 +428,7 @@ async function loadConversation(task: TaskView): Promise<void> {
             const m = /<message[^>]*>([\s\S]*?)<\/message>/.exec(text);
             return {
               role: "user",
-              text: (m ? m[1].trim() : text).replace(/^Replied in thread —?\s*/, ""),
+              text: (m ? m[1].trim() : text).replace(/^(Replied in thread|已回复) —?\s*/, ""),
               at: e.createdAt ?? 0,
             };
           }
