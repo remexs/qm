@@ -168,12 +168,12 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     const esc = likeEscape(qn);
     let pool2 = await q(
-      `SELECT ${cols} ${from} AND ${labelLcCol} LIKE $2 ESCAPE '\\' ORDER BY ${labelLcCol}, ${idCol} LIMIT ${MAX_CANDIDATES + 1}`,
+      `SELECT ${cols} ${from} AND (${labelLcCol} LIKE $2 ESCAPE '\\' OR lower(${idCol}) LIKE $2 ESCAPE '\\') ORDER BY ${labelLcCol}, ${idCol} LIMIT ${MAX_CANDIDATES + 1}`,
       [orgId, `${esc}%`],
     );
     if (!pool2.length) {
       pool2 = await q(
-        `SELECT ${cols} ${from} AND ${labelLcCol} LIKE $2 ESCAPE '\\' ORDER BY ${labelLcCol}, ${idCol} LIMIT ${MAX_CANDIDATES + 1}`,
+        `SELECT ${cols} ${from} AND (${labelLcCol} LIKE $2 ESCAPE '\\' OR lower(${idCol}) LIKE $2 ESCAPE '\\') ORDER BY ${labelLcCol}, ${idCol} LIMIT ${MAX_CANDIDATES + 1}`,
         [orgId, `%${esc}%`],
       );
     }
