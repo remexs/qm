@@ -1344,5 +1344,18 @@ export const zhCN: Record<string, string> = {
   "Credential changed, but the latest state could not be loaded. Refresh the page before deleting.": "凭据已更改，但无法加载最新状态。删除前请刷新页面。",
   "Deletion immediately revokes every grant and removes the stored secret. Existing agent work that depends on “": "删除会立即撤销所有授权并移除存储的机密。使用它的现有 Agent 工作将停止。",
   "— no identity provider, signed in as {user}": "— 未配置身份提供方，以 {user} 登录",
+  "Cron updated.": "定时任务已更新。",
+  "Drop files": "拖放文件",
+  "Drop files here or choose files": "将文件拖到此处或选择文件",
+  "Enter a project name.": "输入项目名称。",
+  "Tasks": "任务",
+  "the schedule, timezone, destination, or run mode": "计划、时区、目的地或运行方式",
+  "Search projects…": "搜索项目…",
+  "Search by name or handle": "按名称或账号搜索",
+  "Launch cohort": "启动批次",
+  "Steer the running task…": "引导运行中的任务…",
+  "Loading runtime…": "加载运行时…",
+  "Approve or deny to continue": "批准或拒绝以继续",
+  "you@org.com": "you@org.com",
 };
 registerLocale("zh-CN", zhCN);
