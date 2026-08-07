@@ -134,6 +134,7 @@ async function removeWorkflow(id: string): Promise<void> {
   }
 }
 let agentReviewing = false;
+let reviewStartedAt = 0;
 const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
 let conversationLoading = false;
 
@@ -295,7 +296,12 @@ function detailView(task: TaskView): TemplateResult {
     ${advancingTask?.id === task.id
       ? html`<div class="task-dialog">
           <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${nextStepLabel(task, advancingTask.step)}</label>
-          ${agentReviewing ? html`<div class="agent-reviewing">${t("agent 审核中…")}</div>` : nothing}
+          ${agentReviewing
+            ? html`<div class="agent-reviewing">
+                <span>${t("agent 审核中…")}</span> <span class="agent-review-elapsed"></span>
+                <div class="agent-review-progress"><div class="agent-review-progress-bar"></div></div>
+              </div>`
+            : nothing}
           <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("先填写本环节处理内容/材料，再请求 agent 审核；agent 意见自动填入后可修改")}></textarea>
           <div class="dialog-btns">
             <button class="btn" type="button" @click=${() => void requestAgentReview(task)} .disabled=${agentReviewing}>${t("请求 agent 审核")}</button>
@@ -346,7 +352,16 @@ function detailView(task: TaskView): TemplateResult {
 
 async function requestAgentReview(task: TaskView): Promise<void> {
   agentReviewing = true;
+  reviewStartedAt = Date.now();
   drawTasksPage();
+  const interval = setInterval(() => {
+    if (!agentReviewing) {
+      clearInterval(interval);
+      return;
+    }
+    const el = document.querySelector(".agent-review-elapsed");
+    if (el) el.textContent = `${t("已等待")} ${Math.round((Date.now() - reviewStartedAt) / 1000)}s`;
+  }, 1000);
   try {
     const scopeId = `group:web-project-${task.projectId}`;
     const ta = document.querySelector(".task-dialog textarea") as HTMLTextAreaElement | null;
