@@ -213,8 +213,9 @@ function detailView(task: TaskView): TemplateResult {
       ? html`<div class="task-dialog">
           <label>${t("推进")}: ${STEP_LABELS[advancingTask.step] ?? advancingTask.step} → ${nextStepLabel(task, advancingTask.step)}</label>
           ${agentReviewing ? html`<div class="agent-reviewing">${t("agent 审核中…")}</div>` : nothing}
-          <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("本环节结论（agent 审核意见，自动填入后可修改）")}></textarea>
+          <textarea .value=${advanceConclusion} @input=${(e: Event) => { advanceConclusion = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }} placeholder=${t("先填写本环节处理内容/材料，再请求 agent 审核；agent 意见自动填入后可修改")}></textarea>
           <div class="dialog-btns">
+            <button class="btn" type="button" @click=${() => void requestAgentReview(task)} disabled=${agentReviewing}>${t("请求 agent 审核")}</button>
             <button class="btn primary" type="button" @click=${() => void advanceTask()}>${t("确认推进")}</button>
             <button class="btn" type="button" @click=${() => { advancingTask = null; drawTasksPage(); }}>${t("取消")}</button>
           </div>
@@ -265,7 +266,11 @@ async function requestAgentReview(task: TaskView): Promise<void> {
   drawTasksPage();
   try {
     const scopeId = `group:web-project-${task.projectId}`;
-    const msg = `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】的处理材料，给出审核意见（结论/待办/风险），作为本环节交接依据。`;
+    const ta = document.querySelector(".task-dialog textarea") as HTMLTextAreaElement | null;
+    const material = (ta?.value ?? advanceConclusion).trim();
+    const msg = material
+      ? `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】的以下材料，给出审核意见（结论/待办/风险）：\n${material.slice(0, 1500)}`
+      : `请审核任务「${task.title}」当前环节【${STEP_LABELS[task.currentStep] ?? task.currentStep}】，给出审核意见（结论/待办/风险），作为本环节交接依据。`;
     await api("/api/turn", {
       method: "POST",
       body: JSON.stringify({ text: msg, model: "deepseek-v4-flash", scopeId, threadRef: task.threadRef }),
