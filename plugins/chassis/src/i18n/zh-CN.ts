@@ -1353,6 +1353,7 @@ export const zhCN: Record<string, string> = {
   "Search projects…": "搜索项目…",
   "Search by name or handle": "按名称或账号搜索",
   "Launch cohort": "启动批次",
+  "launch cohort": "启动批次",
   "Steer the running task…": "引导运行中的任务…",
   "Loading runtime…": "加载运行时…",
   "Approve or deny to continue": "批准或拒绝以继续",
