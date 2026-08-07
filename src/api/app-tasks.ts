@@ -77,6 +77,22 @@ export function createTaskMethods(
             "web",
           );
           await deps.sessions.updateTitle(session.id, task.title);
+          const project = await deps.projects?.get(task.projectId);
+          for (const memberId of project?.memberIds ?? [principalId]) {
+            await deps.sessions.addParticipant(session.id, memberId).catch(() => void 0);
+          }
+          const { lease } = await deps.sessions.acquireLease(session.id, "fork");
+          if (lease) {
+            try {
+              await deps.sessions.append(lease, {
+                type: "system",
+                payload: { kind: "task_created", text: `任务「${task.title}」已创建，当前环节：${task.currentStep}` },
+                scopeLabel: session.scopeId,
+              });
+            } finally {
+              await deps.sessions.releaseLease(lease);
+            }
+          }
         } catch {
           void 0;
         }

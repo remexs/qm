@@ -312,18 +312,29 @@ async function loadConversation(task: TaskView): Promise<void> {
     const sessions = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
     const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
     if (!found) return;
-    const det = await api<{ entries: Array<{ type: string; payload?: { text?: string }; createdAt?: number }> }>(
+    const det = await api<{ entries: Array<{ type: string; payload?: { text?: string; tool?: string; action?: string }; createdAt?: number }> }>(
       `/api/sessions/${found.id}`,
     );
     conversationCache.set(
       task.id,
       (det.entries ?? [])
-        .filter((e) => e.type === "user" || e.type === "assistant")
-        .map((e) => ({
-          role: e.type === "user" ? "user" : "agent",
-          text: (e.payload?.text ?? "").replace(/^Replied in thread —?\s*/, ""),
-          at: e.createdAt ?? 0,
-        })),
+        .filter(
+          (e) =>
+            e.type === "user" ||
+            (e.type === "tool_call" && e.payload?.tool === "web" && e.payload?.action === "post"),
+        )
+        .map((e) => {
+          const text = e.payload?.text ?? "";
+          if (e.type === "user") {
+            const m = /<message[^>]*>([\s\S]*?)<\/message>/.exec(text);
+            return {
+              role: "user",
+              text: (m ? m[1].trim() : text).replace(/^Replied in thread —?\s*/, ""),
+              at: e.createdAt ?? 0,
+            };
+          }
+          return { role: "agent", text, at: e.createdAt ?? 0 };
+        }),
     );
   } catch {
     void 0;
