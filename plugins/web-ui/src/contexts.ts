@@ -466,6 +466,7 @@ function detailTpl(c: CoreContext): TemplateResult {
                       scoped to this project.
                     </p>
                   </section>
+                  ${projectTasksSection(c)}
                 `
               : html`
                   <section class="context-panel context-conversations" aria-labelledby="context-conversations-title">
