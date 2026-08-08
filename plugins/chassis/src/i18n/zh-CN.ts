@@ -425,7 +425,6 @@ export const zhCN: Record<string, string> = {
   "Drop files or folders to attach": "拖入文件或文件夹以附加",
   "Fast": "快速",
   "launch cohort": "launch cohort",
-  "you@org.com": "you@org.com",
   "watch-pipeline": "watch-pipeline",
   "API key": "API 密钥",
   "Accent color": "强调色",
