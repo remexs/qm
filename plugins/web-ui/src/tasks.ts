@@ -2,6 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
 import { Archive, ArrowRight, Plus, RotateCcw, X } from "lucide";
 import { api } from "./core-bridge";
+import { createWorkflowManager, type WorkflowView } from "./workflow-manager";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
 import { ensureContexts, contextsState } from "./contexts";
@@ -54,108 +55,8 @@ let advanceConclusion = "";
 let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
 let viewMode: "list" | "board" = "board";
-let viewTab: "flow" | "mine" | "workflows" = "flow";
-interface WorkflowView {
-  id: string;
-  name: string;
-  steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean; parallel?: Array<{ branch: string; steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }> }> }>;
-  builtin?: boolean;
-}
-let workflowList: WorkflowView[] = [];
-let workflowYaml = "";
-let workflowNotice: string | null = null;
-let editingWorkflow: WorkflowView | null = null;
-let editYaml = "";
-
-async function refreshWorkflows(): Promise<void> {
-  try {
-    const d = await api<{ workflows: WorkflowView[] }>("/api/workflows");
-    workflowList = d.workflows ?? [];
-  } catch (error) {
-    workflowNotice = errMessage(error, t("加载工作流失败"));
-  }
-}
-
-function workflowToYaml(w: WorkflowView): string {
-  return `id: ${w.id}
-name: ${w.name}
-steps:
-${w.steps
-  .map((s) => {
-    const base = `  - id: ${s.id}
-    name: ${s.name}
-    ${s.assignee ? `assignee: ${s.assignee}` : `assignee: ""`}
-    agentReview: ${s.agentReview}`;
-    if (s.parallel?.length) {
-      return `${base}
-    parallel:
-${s.parallel
-  .map(
-    (b) =>
-      `      - branch: ${b.branch}
-        steps:
-${b.steps
-  .map(
-    (ss) =>
-      `          - id: ${ss.id}
-            name: ${ss.name}
-            ${ss.assignee ? `assignee: ${ss.assignee}` : `assignee: ""`}
-            agentReview: ${ss.agentReview}`,
-  )
-  .join("\n")}`,
-  )
-  .join("\n")}`;
-    }
-    return base;
-  })
-  .join("\n")}
-finalAction: auto-approve`;
-}
-
-function startEditWorkflow(w: WorkflowView): void {
-  editingWorkflow = w;
-  editYaml = workflowToYaml(w);
-  drawTasksPage();
-}
-
-async function saveWorkflowEdit(): Promise<void> {
-  if (!editingWorkflow || !editYaml.trim()) return;
-  try {
-    await api("/api/workflows", { method: "POST", body: JSON.stringify({ yaml: editYaml }) });
-    editingWorkflow = null;
-    editYaml = "";
-    await refreshWorkflows();
-    drawTasksPage();
-  } catch (error) {
-    workflowNotice = errMessage(error, t("保存失败"));
-    drawTasksPage();
-  }
-}
-
-async function addWorkflow(): Promise<void> {
-  if (!workflowYaml.trim()) return;
-  try {
-    await api("/api/workflows", { method: "POST", body: JSON.stringify({ yaml: workflowYaml }) });
-    workflowYaml = "";
-    workflowNotice = null;
-    await refreshWorkflows();
-    drawTasksPage();
-  } catch (error) {
-    workflowNotice = errMessage(error, t("添加工作流失败"));
-    drawTasksPage();
-  }
-}
-
-async function removeWorkflow(id: string): Promise<void> {
-  try {
-    await api(`/api/workflows/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await refreshWorkflows();
-    drawTasksPage();
-  } catch (error) {
-    workflowNotice = errMessage(error, t("删除失败"));
-    drawTasksPage();
-  }
-}
+let viewTab: "flow" | "mine" = "flow";
+const workflowManager = createWorkflowManager(() => drawTasksPage());
 let agentReviewing = false;
 let reviewStartedAt = 0;
 const conversationCache = new Map<string, Array<{ role: string; text: string; at: number }>>();
@@ -549,50 +450,6 @@ function boardView(): TemplateResult {
   </div>`;
 }
 
-function workflowsView(): TemplateResult {
-  return html`<div class="workflows-wrap">
-    <div class="workflows-toolbar">
-      <textarea
-        .value=${workflowYaml}
-        @input=${(e: Event) => { workflowYaml = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }}
-        placeholder=${t("粘贴 YAML 工作流定义（id/name/steps/assignee/agentReview）…")}
-      ></textarea>
-      <button class="btn primary" type="button" @click=${() => void addWorkflow()} .disabled=${!workflowYaml.trim()}>${t("注册工作流")}</button>
-    </div>
-    ${workflowNotice ? html`<div class="notice error">${workflowNotice}</div>` : nothing}
-    ${editingWorkflow
-      ? html`<div class="workflow-edit">
-          <label>${t("编辑流程")}: ${editingWorkflow.name}（${editingWorkflow.id}）</label>
-          <textarea .value=${editYaml} @input=${(e: Event) => { editYaml = (e.target as HTMLTextAreaElement).value; drawTasksPage(); }}></textarea>
-          <div class="dialog-btns">
-            <button class="btn primary" type="button" @click=${() => void saveWorkflowEdit()}>${t("保存")}</button>
-            <button class="btn" type="button" @click=${() => { editingWorkflow = null; drawTasksPage(); }}>${t("取消")}</button>
-          </div>
-        </div>`
-      : nothing}
-    <div class="workflow-list">
-      ${workflowList.map(
-        (w) => html`<div class="workflow-card">
-          <div class="workflow-card-head">
-            <strong>${w.name}</strong>
-            <code>${w.id}</code>
-            <button class="btn" type="button" @click=${() => startEditWorkflow(w)}>${t("编辑")}</button>
-            <button class="btn" type="button" @click=${() => void removeWorkflow(w.id)}>${t("删除")}</button>
-          </div>
-          <div class="workflow-steps">
-            ${w.steps.map(
-              (s, i) =>
-                s.parallel?.length
-                  ? html`<span class="workflow-step-parallel" title=${s.parallel.map((b) => `${b.branch}: ${b.steps.map((ss) => ss.name).join(" → ")}`).join(" ║ ")}>${i + 1}. ${s.name} ⇄ ${s.parallel.map((b) => `${b.branch}(${b.steps.map((ss) => ss.name).join("→")})`).join(" ║ ")}${s.agentReview ? " 🤖" : ""}</span>`
-                  : html`<span>${i + 1}. ${s.name}${s.assignee ? `（${s.assignee}）` : ""}${s.agentReview ? " 🤖" : ""}</span>`,
-            )}
-          </div>
-        </div>`,
-      )}
-    </div>
-  </div>`;
-}
-
 function listContentView(): TemplateResult {
   if (viewTab === "mine") return html`<div class="task-board-wrap mine">${mineBoard()}</div>`;
   if (viewMode === "board") return html`<div class="task-board-wrap">${boardView()}</div>`;
@@ -684,11 +541,10 @@ function drawTasksPage(): void {
           </select>
           <button class="btn ${viewTab === "flow" ? "active" : ""}" type="button" @click=${() => { viewTab = "flow"; drawTasksPage(); }}>${t("任务流转")}</button>
           <button class="btn ${viewTab === "mine" ? "active" : ""}" type="button" @click=${() => { viewTab = "mine"; drawTasksPage(); }}>${t("我的任务")}</button>
-          <button class="btn ${viewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { viewTab = "workflows"; void refreshWorkflows().then(drawTasksPage); drawTasksPage(); }}>${t("流程管理")}</button>
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
-          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; selectedWorkflowId = workflowList[0]?.id ?? "site-approval"; drawTasksPage(); }}>
+          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; selectedWorkflowId = workflowManager.workflowList[0]?.id ?? "site-approval"; drawTasksPage(); }}>
             ${icon(Plus, 16)}${t("新建任务")}
           </button>
         </div>
@@ -699,7 +555,7 @@ function drawTasksPage(): void {
                 ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
               </select>
               <select class="workflow-select" @change=${(e: Event) => { selectedWorkflowId = (e.target as HTMLSelectElement).value || null; drawTasksPage(); }}>
-                ${workflowList.map((w) => html`<option value=${w.id} .selected=${w.id === selectedWorkflowId}>${w.name}</option>`)}
+                ${workflowManager.workflowList.map((w) => html`<option value=${w.id} .selected=${w.id === selectedWorkflowId}>${w.name}</option>`)}
               </select>
               <input .value=${newTaskTitle} @input=${(e: Event) => { newTaskTitle = (e.target as HTMLInputElement).value; drawTasksPage(); }} placeholder=${t("任务标题（如：XX工地审批）")} />
               <div class="dialog-btns">
@@ -709,7 +565,7 @@ function drawTasksPage(): void {
             </div>`
           : nothing}
         ${taskNotice ? html`<div class="notice error">${taskNotice}</div>` : nothing}
-        ${viewTab === "workflows" ? workflowsView() : listContentView()}
+        ${listContentView()}
       `;
   render(
     html`<div class="list-page-head">
@@ -732,7 +588,7 @@ let tasksPageHost: HTMLDivElement | null = null;
 
 export async function renderTasksPage(): Promise<void> {
   if (appState.currentView !== "tasks") return;
-  void refreshWorkflows();
+  void workflowManager.refreshWorkflows();
   await ensureContexts();
   const projects = contextsState.list.filter((c) => c.project?.id);
   if (projects.length && !selectedProjectId) selectedProjectId = projects[0]!.project!.id;

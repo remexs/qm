@@ -1,5 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { openTaskFromProject, type TaskView } from "./tasks";
+import { createWorkflowManager } from "./workflow-manager";
 import { t } from "../../chassis/src/i18n.ts";
 import {
   ArrowLeft,
@@ -923,6 +924,8 @@ export async function renameProject(project: CoreProject, name: string): Promise
 const projectTasks = new Map<string, TaskView[]>();
 const projectTasksLoading = new Set<string>();
 let projectTaskNotice: string | null = null;
+let projectViewTab: "tasks" | "workflows" = "tasks";
+const projectWorkflowManager = createWorkflowManager(() => drawContexts());
 let creatingProjectTask: { title: string; workflowId: string } | null = null;
 let projectTaskWorkflows: Array<{ id: string; name: string }> = [];
 
@@ -977,23 +980,31 @@ function projectTasksSection(context: CoreContext): TemplateResult {
   return html`<section class="context-panel context-tasks">
       <div class="context-panel-heading">
         <h2 class="context-panel-title">${t("任务")}</h2>
-        ${tasks.length ? html`<span class="context-panel-count">${tasks.length}</span>` : nothing}
-        <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
+        <button class="btn small ${projectViewTab === "tasks" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "tasks"; drawContexts(); }}>${t("任务")}</button>
+        <button class="btn small ${projectViewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "workflows"; void projectWorkflowManager.refreshWorkflows(); drawContexts(); }}>${t("流程管理")}</button>
+        ${projectViewTab === "tasks" && tasks.length ? html`<span class="context-panel-count">${tasks.length}</span>` : nothing}
+        ${projectViewTab === "tasks" ? html`<button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>` : nothing}
       </div>
-      ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
       ${
-        tasks.length
-          ? html`<div class="context-task-list">
-              ${tasks.map(
-                (task) => html`<button type="button" class="context-task-row" @click=${() => openTaskFromProject(project.id, task.id)}>
-                  <span class="context-task-title">${task.title}</span>
-                  <span class="context-task-meta">${projectTaskStepName(task)} · ${task.status}</span>
-                </button>`,
-              )}
-            </div>`
-          : html`<div class="context-inline-empty">${t("暂无任务")}</div>`
+        projectViewTab === "workflows"
+          ? projectWorkflowManager.workflowsView()
+          : html`
+              ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
+              ${
+                tasks.length
+                  ? html`<div class="context-task-list">
+                      ${tasks.map(
+                        (task) => html`<button type="button" class="context-task-row" @click=${() => openTaskFromProject(project.id, task.id)}>
+                          <span class="context-task-title">${task.title}</span>
+                          <span class="context-task-meta">${projectTaskStepName(task)} · ${task.status}</span>
+                        </button>`,
+                      )}
+                    </div>`
+                  : html`<div class="context-inline-empty">${t("暂无任务")}</div>`
+              }
+              ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
+            `
       }
-      ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
     </section>`;
 }
 
