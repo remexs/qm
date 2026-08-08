@@ -973,6 +973,64 @@ function projectTaskStepName(task: TaskView): string {
   return step?.name ?? task.currentStep;
 }
 
+const PROJECT_TASK_STATUS_LABELS: Record<string, string> = {
+  in_review: t("审批中"),
+  approved: t("已通过"),
+  rejected: t("已驳回"),
+  returned: t("已退回"),
+  branching: t("分支中"),
+};
+
+function projectMiniSteps(task: TaskView): TemplateResult {
+  const steps = task.steps?.length ? task.steps : [];
+  if (!steps.length) return html`<span class="context-task-mini-steps empty">—</span>`;
+  return html`<div class="context-task-mini-steps">
+    ${steps.map((s) => {
+      const idx = steps.findIndex((x) => x.id === s.id);
+      const curIdx = steps.findIndex((x) => x.id === task.currentStep);
+      const done = idx < curIdx || task.status === "approved";
+      const current = idx === curIdx && task.status !== "approved";
+      return html`<span class="context-step-dot ${done ? "done" : ""} ${current ? "current" : ""}" title=${s.name ?? s.id}></span>`;
+    })}
+  </div>`;
+}
+
+function projectTaskCard(task: TaskView, projectId: string): TemplateResult {
+  const statusLabel = PROJECT_TASK_STATUS_LABELS[task.status] ?? task.status;
+  return html`<button type="button" class="context-task-card status-${task.status}" @click=${() => openTaskFromProject(projectId, task.id)}>
+      <div class="context-task-card-head">
+        <span class="context-task-badge">${statusLabel}</span>
+        ${task.branch ? html`<span class="context-task-branch">${task.branch}</span>` : nothing}
+        <span class="context-task-card-title">${task.title}</span>
+      </div>
+      ${projectMiniSteps(task)}
+      <div class="context-task-card-meta">
+        <span>${projectTaskStepName(task)}</span>
+        <span>· ${task.currentAssignee ?? "—"}</span>
+        ${task.steps?.some((s) => s.agentReview) ? html`<span>· 🤖</span>` : nothing}
+      </div>
+    </button>`;
+}
+
+function projectTaskGroups(tasks: TaskView[], projectId: string): TemplateResult {
+  if (!tasks.length) return html`<div class="context-inline-empty">${t("暂无任务")}</div>`;
+  const active = tasks.filter((t) => t.status === "in_review" || t.status === "branching" || t.status === "returned");
+  const done = tasks.filter((t) => t.status === "approved");
+  const groups: Array<{ label: string; list: TaskView[] }> = [];
+  if (active.length) groups.push({ label: `${t("进行中")}（${active.length}）`, list: active });
+  if (done.length) groups.push({ label: `${t("已完成")}（${done.length}）`, list: done });
+  return html`<div class="context-task-groups">
+    ${groups.map(
+      (g) => html`<div class="context-task-group">
+        <div class="context-task-group-title">${g.label}</div>
+        <div class="context-task-cards">
+          ${g.list.map((task) => projectTaskCard(task, projectId))}
+        </div>
+      </div>`,
+    )}
+  </div>`;
+}
+
 function projectTasksSection(context: CoreContext): TemplateResult {
   const project = context.project;
   if (!project) return nothing;
@@ -990,18 +1048,7 @@ function projectTasksSection(context: CoreContext): TemplateResult {
           ? projectWorkflowManager.workflowsView()
           : html`
               ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
-              ${
-                tasks.length
-                  ? html`<div class="context-task-list">
-                      ${tasks.map(
-                        (task) => html`<button type="button" class="context-task-row" @click=${() => openTaskFromProject(project.id, task.id)}>
-                          <span class="context-task-title">${task.title}</span>
-                          <span class="context-task-meta">${projectTaskStepName(task)} · ${task.status}</span>
-                        </button>`,
-                      )}
-                    </div>`
-                  : html`<div class="context-inline-empty">${t("暂无任务")}</div>`
-              }
+              ${projectTaskGroups(tasks, project.id)}
               ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
             `
       }
