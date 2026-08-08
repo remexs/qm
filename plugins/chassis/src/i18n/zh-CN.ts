@@ -1368,5 +1368,6 @@ export const zhCN: Record<string, string> = {
   "Still syncing this conversation — try again in a moment": "此会话仍在同步 — 请稍后重试",
   "Your one-time page is ready.": "你的临时页面已就绪。",
   "no live URL for this app": "此应用无在线 URL",
+  "Use this harness, model, effort, and fast setting as the default for this scope": "将此 harness、模型、推理级别和快速设置设为该范围的默认值",
 };
 registerLocale("zh-CN", zhCN);

@@ -1,6 +1,7 @@
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { customProviders } from "./custom-providers.ts";
+import { providerBaseUrl } from "./provider-endpoints.ts";
+import { isCustomModelId, resolveCustomModel } from "./custom-providers.ts";
 
 const getModel = getBuiltinModel as unknown as (provider: string, id: string) => Model<Api> | undefined;
 
@@ -122,10 +123,21 @@ export const SELECTABLE_BASE_MODELS: ReadonlyArray<{ id: string; name: string }>
 
 function builtinModel(id: string): PiModel | undefined {
   const slash = id.indexOf("/");
-  if (slash > 0) return getModel(id.slice(0, slash), id.slice(slash + 1));
+  if (slash > 0) {
+    const provider = id.slice(0, slash);
+    const m = getModel(provider, id.slice(slash + 1));
+    if (!m) return undefined;
+    const override = providerBaseUrl(String(m.provider ?? provider));
+    return override ? { ...m, baseUrl: override } : m;
+  }
   for (const provider of MODEL_PROVIDERS) {
     const m = getModel(provider, id);
-    if (m) return m;
+    if (!m) continue;
+    // Endpoint overrides apply here, at the single choke point every
+    // resolution passes through — including clones, whose template is
+    // spread by cloneModel, so an overridden template covers its clones.
+    const override = providerBaseUrl(String(m.provider ?? provider));
+    return override ? { ...m, baseUrl: override } : m;
   }
   return undefined;
 }
@@ -145,12 +157,6 @@ function cloneModel(model: PiModel, id: string, name: string, overrides: Partial
 }
 
 export function resolveModel(id: string): PiModel | undefined {
-  const base = resolveBuiltinModel(id);
-  if (!base) return undefined;
-  return customVariantFor(id, base) ?? base;
-}
-
-function resolveBuiltinModel(id: string): PiModel | undefined {
   const entry = REGISTRY_BY_ID.get(id);
   if (entry?.clone) {
     const template = builtinModel(entry.clone.template);
@@ -167,13 +173,7 @@ function resolveBuiltinModel(id: string): PiModel | undefined {
         })
       : undefined;
   }
-  return builtinModel(id);
-}
-
-function customVariantFor(id: string, base: PiModel): PiModel | undefined {
-  const provider = customProviders().find((entry) => entry.models.includes(id));
-  if (!provider) return undefined;
-  return cloneModel(base, id, base.name, { provider: provider.id, baseUrl: provider.baseUrl });
+  return builtinModel(id) ?? (resolveCustomModel(id) as unknown as PiModel | undefined);
 }
 
 export function auxiliaryModelForProvider(provider: string): string | undefined {
@@ -199,6 +199,8 @@ export function contextTokenBudgetForModel(id: string): number | undefined {
 
 export function modelSupportedByHarness(id: string | undefined, harness: string): boolean {
   if (!id) return false;
+  if (isCustomModelId(id) && !REGISTRY_BY_ID.has(id))
+    return harness === "pi" || harness === "opencode" || harness === "mock";
   if (harness === "pi" || harness === "opencode" || harness === "mock") return Boolean(resolveModel(id));
   const provider = resolveModel(id)?.provider;
   if (harness === "claude") return provider === "anthropic" || /^claude-/i.test(id);
@@ -230,6 +232,7 @@ export interface ModelProviderAvailability {
 export function modelServiceable(id: string, providers: ModelProviderAvailability): boolean {
   const provider = resolveModel(id)?.provider;
   if (!provider) return false;
+  if (isCustomModelId(id) && !REGISTRY_BY_ID.has(id)) return true;
   if (provider === "openai") return providers.openai;
   if (provider === "anthropic") return providers.anthropic;
   if (provider === "openrouter") return providers.openrouter;
@@ -241,12 +244,7 @@ export function serviceableModelIds(ids: readonly string[], providers: ModelProv
   return ids.filter((id) => modelServiceable(id, providers));
 }
 
-export const ALL_PROVIDERS_AVAILABLE: ModelProviderAvailability = {
-  anthropic: true,
-  openai: true,
-  openrouter: true,
-  "opencode-go": true,
-};
+export const ALL_PROVIDERS_AVAILABLE: ModelProviderAvailability = { anthropic: true, openai: true, openrouter: true, "opencode-go": true };
 
 export function modelProviderAvailabilityFor(
   harness: string,

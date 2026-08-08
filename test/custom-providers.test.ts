@@ -1,63 +1,192 @@
-import { test } from "node:test";
+import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { setCustomProviders, parseProvidersEnv, apiKeyFor, renderModelsJson, type CustomProviderConfig } from "../src/model/custom-providers.ts";
-import { resolveModel } from "../src/model/pi-models.ts";
+import {
+  setCustomProviders,
+  resolveCustomModel,
+  isCustomModelId,
+  customModelCatalog,
+  validateCustomProviderSpec,
+} from "../src/model/custom-providers.ts";
+import { builtInModelCatalog } from "../src/model/model-catalog.ts";
+import { createCustomProviderStore } from "../src/model/custom-provider-store.ts";
+import { modelSupportedByHarness, modelServiceable, resolveModel } from "../src/model/pi-models.ts";
+import { createMemoryMap } from "../src/persistence/durable-map.ts";
+import type { StoredCustomProvider } from "../src/model/custom-provider-store.ts";
 
-const SAMPLE = [
-  {
-    id: "my-gateway",
-    name: "自建网关",
-    baseUrl: "https://gateway.example.com/v1",
-    apiKeyEnv: "GATEWAY_KEY",
-    models: ["deepseek-v4-flash", "deepseek-v4-pro"],
-  },
-] as CustomProviderConfig[];
+afterEach(() => setCustomProviders([]));
 
-test("parseProvidersEnv accepts array and record forms, rejects junk", () => {
-  const fromArray = parseProvidersEnv(JSON.stringify(SAMPLE));
-  assert.equal(fromArray.length, 1);
-  const first = fromArray[0]!;
-  assert.equal(first.id, "my-gateway");
-  assert.equal(first.baseUrl, "https://gateway.example.com/v1");
-  assert.deepEqual(first.models, ["deepseek-v4-flash", "deepseek-v4-pro"]);
-  assert.equal(first.api, "openai-completions");
+const GATEWAY = {
+  id: "acme-gateway",
+  name: "Acme Gateway",
+  protocol: "openai" as const,
+  baseUrl: "https://llm.acme.internal/v1",
+  models: [{ id: "acme-large", name: "Acme Large", contextWindow: 200_000, maxTokens: 16_000, input: 2, output: 8 }],
+};
 
-  const fromRecord = parseProvidersEnv(JSON.stringify({ gw: { baseUrl: "https://x/v1", models: ["gpt-5.6-sol"] } }));
-  assert.equal(fromRecord[0]!.id, "gw");
-
-  assert.deepEqual(parseProvidersEnv(undefined), []);
-  assert.deepEqual(parseProvidersEnv("not json"), []);
-  assert.deepEqual(parseProvidersEnv("[]"), []);
-  assert.deepEqual(parseProvidersEnv('[{"id":"x"}]'), []);
-  assert.deepEqual(parseProvidersEnv('[{"id":"x","baseUrl":"https://x","models":[]}]'), []);
+test("a registered custom model resolves with the provider's protocol and base URL", () => {
+  setCustomProviders([GATEWAY]);
+  const model = resolveCustomModel("acme-large");
+  assert.ok(model);
+  assert.equal(model.provider, "acme-gateway");
+  assert.equal(model.api, "openai-completions");
+  assert.equal(model.baseUrl, "https://llm.acme.internal/v1");
+  assert.equal(model.contextWindow, 200_000);
+  assert.equal(model.cost.input, 2);
 });
 
-test("resolveModel routes a declared model to its custom provider, inheriting capability metadata", () => {
-  setCustomProviders(SAMPLE);
-  const routed = resolveModel("deepseek-v4-flash");
-  assert.ok(routed);
-  assert.equal(routed.provider, "my-gateway");
-  assert.equal(routed.baseUrl, "https://gateway.example.com/v1");
-  assert.equal((routed.compat as { thinkingFormat?: string })?.thinkingFormat, "deepseek");
+test("anthropic-protocol providers produce anthropic-messages models with defaults", () => {
+  setCustomProviders([
+    {
+      id: "eu-anthropic",
+      name: "EU Anthropic-compatible",
+      protocol: "anthropic",
+      baseUrl: "https://eu.example.com",
+      models: [{ id: "eu-claude" }],
+    },
+  ]);
+  const model = resolveCustomModel("eu-claude");
+  assert.ok(model);
+  assert.equal(model.api, "anthropic-messages");
+  assert.equal(model.contextWindow, 128_000);
+  assert.equal(model.cost.input, 0);
+});
 
-  const untouched = resolveModel("claude-opus-5");
-  assert.ok(untouched);
-  assert.equal(untouched.provider, "anthropic");
+test("resolveModel falls back to custom models; built-ins shadow custom ids", () => {
+  setCustomProviders([{ ...GATEWAY, models: [{ id: "acme-large" }, { id: "claude-opus-5", name: "impostor" }] }]);
+  assert.equal(resolveModel("acme-large")?.provider, "acme-gateway");
+  // The built-in claude-opus-5 must win over a custom model claiming its id.
+  assert.equal(String(resolveModel("claude-opus-5")?.provider), "anthropic");
+});
 
+test("custom models are gated to pi and mock harnesses", () => {
+  setCustomProviders([GATEWAY]);
+  assert.equal(modelSupportedByHarness("acme-large", "pi"), true);
+  assert.equal(modelSupportedByHarness("acme-large", "mock"), true);
+  assert.equal(modelSupportedByHarness("acme-large", "claude"), false);
+  assert.equal(modelSupportedByHarness("acme-large", "codex"), false);
+  assert.equal(modelSupportedByHarness("acme-large", "opencode"), true);
+});
+
+test("a registered custom model is serviceable regardless of built-in key availability", () => {
+  setCustomProviders([GATEWAY]);
+  assert.equal(modelServiceable("acme-large", { anthropic: false, openai: false, openrouter: false, "opencode-go": false }), true);
+});
+
+test("catalog lists custom models; clearing the registry removes them", () => {
+  setCustomProviders([GATEWAY]);
+  assert.deepEqual(customModelCatalog(), [{ id: "acme-large", name: "Acme Large", provider: "acme-gateway" }]);
   setCustomProviders([]);
-  const restored = resolveModel("deepseek-v4-flash");
-  assert.ok(restored);
-  assert.equal(restored.provider, "opencode-go");
+  assert.equal(isCustomModelId("acme-large"), false);
+  assert.equal(resolveModel("acme-large"), undefined);
 });
 
-test("apiKeyFor reads the declared env and renderModelsJson emits the pi models.json shape", () => {
-  const key = "sk-test-123";
-  process.env.GATEWAY_KEY = key;
-  assert.equal(apiKeyFor(SAMPLE[0]!), key);
-  delete process.env.GATEWAY_KEY;
-  assert.equal(apiKeyFor(SAMPLE[0]!), undefined);
+test("spec validation rejects reserved ids, bad slugs, bad URLs, and empty model lists", () => {
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, id: "openai" }), /reserved/);
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, id: "Not A Slug" }), /slug/);
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, baseUrl: "ftp://x" }), /http/);
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, baseUrl: "https://x?y=1" }), /query/);
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, models: [] }), /at least one model/);
+  assert.throws(() => validateCustomProviderSpec({ ...GATEWAY, models: [{ id: "a" }, { id: "a" }] }), /duplicate/);
+});
 
-  const rendered = JSON.parse(renderModelsJson(SAMPLE));
-  assert.deepEqual(rendered.providers["my-gateway"].models, [{ id: "deepseek-v4-flash" }, { id: "deepseek-v4-pro" }]);
-  assert.equal(rendered.providers["my-gateway"].baseUrl, "https://gateway.example.com/v1");
+test("store round-trip: upsert encrypts the key, statuses never leak it, delete disables", async () => {
+  const backing = createMemoryMap<StoredCustomProvider>();
+  const store = createCustomProviderStore({ backing, keyMaterial: "test-key-material" });
+
+  await store.upsert(GATEWAY, "sk-secret-123", "admin@example.com");
+  const statuses = await store.statuses();
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0]!.hasKey, true);
+  assert.equal(JSON.stringify(statuses).includes("sk-secret-123"), false);
+
+  const raw = await backing.get("acme-gateway");
+  assert.ok(raw?.apiKeyEnc);
+  assert.equal(raw!.apiKeyEnc!.includes("sk-secret-123"), false);
+
+  assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
+  assert.deepEqual(await store.enabled(), [GATEWAY]);
+
+  // Upsert without a key keeps the existing one.
+  await store.upsert({ ...GATEWAY, name: "Renamed" }, undefined, "admin@example.com");
+  assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
+
+  assert.equal(await store.delete("acme-gateway", "admin@example.com"), true);
+  assert.equal(await store.resolveKey("acme-gateway"), null);
+  assert.deepEqual(await store.enabled(), []);
+  assert.equal((await store.statuses())[0]!.disabled, true);
+  assert.equal(await store.delete("never-existed", "admin@example.com"), false);
+});
+
+test("store validates specs on upsert", async () => {
+  const store = createCustomProviderStore({
+    backing: createMemoryMap<StoredCustomProvider>(),
+    keyMaterial: "k",
+  });
+  await assert.rejects(store.upsert({ ...GATEWAY, id: "anthropic" }, "k", "a@b.c"), /reserved/);
+});
+
+test("registered models surface in the catalog and vanish on unregister", () => {
+  setCustomProviders([
+    {
+      id: "deepseek",
+      name: "DeepSeek",
+      protocol: "openai",
+      baseUrl: "https://api.deepseek.com/v1",
+      models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }],
+    },
+  ]);
+  const catalog = builtInModelCatalog();
+  const entry = catalog.find((m) => m.id === "deepseek-chat");
+  assert.ok(entry, "custom model appears in the catalog");
+  assert.equal(entry!.provider, "deepseek");
+  setCustomProviders([]);
+  assert.ok(!builtInModelCatalog().some((m) => m.id === "deepseek-chat"));
+});
+
+test("opencode modelRef routes slashed custom model ids to the registered provider, not a phantom slash-prefix", async () => {
+  const { modelRef } = await import("../src/harness/opencode-harness.ts");
+  setCustomProviders([
+    {
+      id: "litellm",
+      name: "LiteLLM",
+      protocol: "openai",
+      baseUrl: "https://litellm.example.com/v1",
+      models: [{ id: "bedrock/claude-opus-5" }],
+    },
+  ]);
+  try {
+    assert.deepEqual(modelRef("bedrock/claude-opus-5"), { providerID: "litellm", modelID: "bedrock/claude-opus-5" });
+    // built-in slash convention untouched
+    assert.deepEqual(modelRef("openrouter/auto"), { providerID: "openrouter", modelID: "auto" });
+  } finally {
+    setCustomProviders([]);
+  }
+});
+
+test("catalog cache invalidates immediately when the custom registry changes", async () => {
+  const { selectableModelCatalog } = await import("../src/model/model-catalog.ts");
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({ data: [] }), { status: 200 });
+  setCustomProviders([]);
+  const before = await selectableModelCatalog(fetcher);
+  assert.ok(!before.some((m) => m.id === "fresh-model"));
+  setCustomProviders([
+    {
+      id: "freshco",
+      name: "FreshCo",
+      protocol: "openai",
+      baseUrl: "https://fresh.example.com/v1",
+      models: [{ id: "fresh-model" }],
+    },
+  ]);
+  try {
+    const after = await selectableModelCatalog(fetcher);
+    assert.ok(
+      after.some((m) => m.id === "fresh-model"),
+      "new registration visible without waiting out the TTL",
+    );
+  } finally {
+    setCustomProviders([]);
+  }
+  const cleared = await selectableModelCatalog(fetcher);
+  assert.ok(!cleared.some((m) => m.id === "fresh-model"), "removal visible immediately too");
 });

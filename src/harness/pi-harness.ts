@@ -10,7 +10,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
-import { apiKeyFor, customProviders, renderModelsJson } from "../model/custom-providers.ts";
 
 type LegacyThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const LEGACY_THINKING_LEVELS = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh"]);
@@ -49,6 +48,7 @@ import {
   modelSupportsFastMode,
   contextTokenBudgetForModel,
 } from "../model/pi-models.ts";
+import { customModelsJson, customProvidersVersion } from "../model/custom-providers.ts";
 import {
   defineHarness,
   type Harness,
@@ -86,7 +86,6 @@ export interface PiHarnessOptions {
   apiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
-  openaiBaseUrl?: string;
   resolveProviderKeys?: () => Promise<ProviderKeys>;
   tempDirPrefix?: string;
   captureRequests?: boolean;
@@ -112,7 +111,6 @@ export function piHarnessConfigOptions(config: Config): PiHarnessOptions {
     ...(config.anthropicApiKey ? { apiKey: config.anthropicApiKey } : {}),
     ...(config.openaiApiKey ? { openaiApiKey: config.openaiApiKey } : {}),
     ...(config.openrouterApiKey ? { openrouterApiKey: config.openrouterApiKey } : {}),
-    ...(config.openaiBaseUrl ? { openaiBaseUrl: config.openaiBaseUrl } : {}),
     captureRequests: config.piCaptureRequests,
     systemCacheSplit: config.piSystemCacheSplit,
     ...coreToolOptions(config),
@@ -978,37 +976,41 @@ export interface ProviderKeys {
   anthropic?: string;
   openai?: string;
   openrouter?: string;
+  /** Admin-registered custom providers, keyed by provider slug. */
+  [provider: string]: string | undefined;
+}
+
+// buildModelRuntime runs per turn; the models.json only changes when the
+// custom-provider registry does, so cache the materialized file per registry
+// version instead of leaking a temp dir per turn.
+let cachedCustomModels: { version: number; path: string | null } | null = null;
+function customModelsPath(): string | null {
+  const version = customProvidersVersion();
+  if (cachedCustomModels?.version === version) return cachedCustomModels.path;
+  const custom = customModelsJson();
+  let path: string | null = null;
+  if (custom) {
+    path = join(mkdtempSync(join(tmpdir(), "pi-custom-models-")), "models.json");
+    writeFileSync(path, JSON.stringify(custom));
+  }
+  cachedCustomModels = { version, path };
+  return path;
 }
 
 async function buildModelRuntime(keys: ProviderKeys | string): Promise<ModelRuntime> {
   const k: ProviderKeys = typeof keys === "string" ? { anthropic: keys } : keys;
+  // Custom providers must exist in the runtime's own registry — a runtime
+  // API key alone is invisible to its availability checks. models.json is
+  // the sanctioned vocabulary, so materialize one when any are registered.
+  const modelsPath = customModelsPath();
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
-    modelsPath: customModelsPath(),
+    modelsPath,
   });
-  if (k.anthropic) await runtime.setRuntimeApiKey("anthropic", k.anthropic, { allowNetwork: false });
-  if (k.openai) await runtime.setRuntimeApiKey("openai", k.openai, { allowNetwork: false });
-  if (k.openrouter) await runtime.setRuntimeApiKey("openrouter", k.openrouter, { allowNetwork: false });
-  for (const provider of customProviders()) {
-    const key = apiKeyFor(provider);
-    if (key) await runtime.setRuntimeApiKey(provider.id, key, { allowNetwork: false });
+  for (const [provider, apiKey] of Object.entries(k)) {
+    if (apiKey) await runtime.setRuntimeApiKey(provider, apiKey, { allowNetwork: false });
   }
   return runtime;
-}
-
-let modelsJsonPath: string | undefined;
-let modelsJsonContent: string | undefined;
-
-function customModelsPath(): string | undefined {
-  const providers = customProviders();
-  if (!providers.length) return undefined;
-  const content = renderModelsJson(providers);
-  if (modelsJsonContent !== content || !modelsJsonPath) {
-    modelsJsonPath = join(tmpdir(), `qm-models-${process.pid}.json`);
-    writeFileSync(modelsJsonPath, content);
-    modelsJsonContent = content;
-  }
-  return modelsJsonPath;
 }
 
 export async function oneShot(
@@ -1177,11 +1179,6 @@ function withFastModeHeaders(model: Model<Api>): Model<Api> {
   return { ...model, headers: { ...model.headers, "anthropic-beta": beta } };
 }
 
-function withCustomBaseUrl(model: Model<Api>, baseUrl: string | undefined): Model<Api> {
-  if (!baseUrl || model.provider !== "openai") return model;
-  return { ...model, baseUrl };
-}
-
 function applyEffortAliases(model: unknown): void {
   const mutable = model as { thinkingLevelMap?: Record<string, string | null> } | undefined;
   if (!mutable) return;
@@ -1235,8 +1232,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
     ...configuredProviderKeys,
     ...(await opts?.resolveProviderKeys?.()),
   });
-  const keyForModel = (keys: ProviderKeys, model: Model<Api>): string | undefined =>
-    keys[model.provider as keyof ProviderKeys];
+  const keyForModel = (keys: ProviderKeys, model: Model<Api>): string | undefined => keys[String(model.provider)];
   const captureRequests = opts?.captureRequests ?? true;
   const systemCacheSplit = opts?.systemCacheSplit ?? false;
   const scratchExec = opts?.scratchExec ?? false;
@@ -1491,18 +1487,12 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
 
           const desiredModelId = turn.model ?? resolveModelId(turn.scopeLabel);
           const wantFast = wantsFastMode(turn.fastMode, desiredModelId);
-          const current = entry.agentSession.model as { id?: string; headers?: Record<string, string>; baseUrl?: string } | undefined;
-          const desiredBase = opts?.openaiBaseUrl;
-          const needsBaseUrl =
-            desiredBase !== undefined && resolveModel(desiredModelId)?.provider === "openai" && current?.baseUrl !== desiredBase;
+          const current = entry.agentSession.model as { id?: string; headers?: Record<string, string> } | undefined;
           const currentFast = Boolean(current?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
-          if (current?.id !== desiredModelId || currentFast !== wantFast || needsBaseUrl) {
+          if (current?.id !== desiredModelId || currentFast !== wantFast) {
             try {
               const base = resolveModel(desiredModelId);
-              if (base) {
-                const prepared = withCustomBaseUrl(wantFast ? withFastModeHeaders(base) : base, opts?.openaiBaseUrl);
-                await entry.agentSession.setModel(prepared);
-              }
+              if (base) await entry.agentSession.setModel(wantFast ? withFastModeHeaders(base) : base);
             } catch (e) {
               swallow("pi: model switch", e);
             }
@@ -1757,7 +1747,7 @@ export function createPiHarness(opts?: PiHarnessOptions): Harness {
               `[pi] provider refusal — retrying on fallback model ${fromId} -> ${fallbackId} session=${turn.session.id}: ${refusal}`,
             );
             const wantFast = wantsFastMode(turn.fastMode, fallbackId);
-            await entry.agentSession.setModel(withCustomBaseUrl(wantFast ? withFastModeHeaders(fallback) : fallback, opts?.openaiBaseUrl));
+            await entry.agentSession.setModel(wantFast ? withFastModeHeaders(fallback) : fallback);
             const active = entry.agentSession.model as { headers?: Record<string, string> } | undefined;
             entry.ref.fast = Boolean(active?.headers?.["anthropic-beta"]?.includes(FAST_MODE_BETA));
             applyTurnEffort(entry.agentSession, turn.thinkingLevel ?? defaultInteractiveThinkingLevel(fallback));
