@@ -561,7 +561,10 @@ function workflowsView(): TemplateResult {
           </div>
           <div class="workflow-steps">
             ${w.steps.map(
-              (s, i) => html`<span>${i + 1}. ${s.name}${s.assignee ? `（${s.assignee}）` : ""}${s.agentReview ? " 🤖" : ""}</span>`,
+              (s, i) =>
+                s.parallel?.length
+                  ? html`<span class="workflow-step-parallel" title=${s.parallel.map((b) => `${b.branch}: ${b.steps.map((ss) => ss.name).join(" → ")}`).join(" ║ ")}>${i + 1}. ${s.name} ⇄ ${s.parallel.map((b) => `${b.branch}(${b.steps.map((ss) => ss.name).join("→")})`).join(" ║ ")}${s.agentReview ? " 🤖" : ""}</span>`
+                  : html`<span>${i + 1}. ${s.name}${s.assignee ? `（${s.assignee}）` : ""}${s.agentReview ? " 🤖" : ""}</span>`,
             )}
           </div>
         </div>`,

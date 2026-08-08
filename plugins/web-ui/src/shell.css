@@ -6943,3 +6943,5 @@ h3.ambient-field-label {
 .task-branch-name { font-weight: 600; color: #0f172a; font-size: .82rem; }
 .task-branch-meta { color: #64748b; font-size: .74rem; }
 .task-branch-wait { color: #8b5cf6; font-size: .82rem; padding: .2rem 0; }
+
+.workflow-step-parallel { background: #eef2ff !important; border-color: #c7d2fe !important; color: #4338ca !important; }
