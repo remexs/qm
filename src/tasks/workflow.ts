@@ -1,10 +1,16 @@
 import { parse as parseYaml } from "yaml";
 
+export interface WorkflowBranch {
+  branch: string;
+  steps: WorkflowStep[];
+}
+
 export interface WorkflowStep {
   id: string;
   name: string;
   assignee?: string;
   agentReview: boolean;
+  parallel?: WorkflowBranch[];
 }
 
 export interface WorkflowDefinition {
@@ -76,18 +82,31 @@ finalAction: approve-or-reject`,
 export function seedWorkflowsFromYaml(): WorkflowDefinition[] {
   return SEED_WORKFLOWS_YAML.map(parseWorkflowYaml).filter((w): w is WorkflowDefinition => w !== null);
 }
-function cleanStep(value: unknown): WorkflowStep | null {
-  if (typeof value !== "object" || value === null) return null;
-  const v = value as Record<string, unknown>;
-  const id = typeof v.id === "string" ? v.id.trim() : "";
-  if (!id) return null;
-  return {
-    id,
-    name: typeof v.name === "string" && v.name.trim() ? v.name.trim() : id,
-    ...(typeof v.assignee === "string" && v.assignee.trim() ? { assignee: v.assignee.trim() } : {}),
-    agentReview: v.agentReview !== false,
-  };
+function cleanStep(raw: unknown): WorkflowStep | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  const name = typeof r.name === "string" ? r.name.trim() : "";
+  if (!id || !name) return null;
+  const assignee = typeof r.assignee === "string" ? r.assignee : undefined;
+  const agentReview = r.agentReview === true;
+  let parallel: WorkflowBranch[] | undefined;
+  if (Array.isArray(r.parallel)) {
+    const branches = r.parallel
+      .map((b) => {
+        if (typeof b !== "object" || b === null) return null;
+        const br = b as Record<string, unknown>;
+        const branch = typeof br.branch === "string" ? br.branch.trim() : "";
+        const steps = Array.isArray(br.steps) ? br.steps.map(cleanStep).filter((s): s is WorkflowStep => s !== null) : [];
+        if (!branch || !steps.length) return null;
+        return { branch, steps };
+      })
+      .filter((b): b is WorkflowBranch => b !== null);
+    if (branches.length) parallel = branches;
+  }
+  return { id, name, assignee, agentReview, parallel };
 }
+
 
 export function parseWorkflowYaml(source: string): WorkflowDefinition | null {
   let parsed: unknown;

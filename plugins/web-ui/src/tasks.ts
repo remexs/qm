@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
-import { Archive, ArrowRight, ChevronLeft, Plus, RotateCcw, X } from "lucide";
+import { Archive, ArrowRight, Plus, RotateCcw, X } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
@@ -22,6 +22,7 @@ const STATUS_LABELS: Record<string, string> = {
   approved: t("已通过"),
   rejected: t("已驳回"),
   returned: t("已退回"),
+  branching: t("分支中"),
 };
 
 export interface TaskView {
@@ -29,7 +30,9 @@ export interface TaskView {
   projectId: string;
   title: string;
   workflowId?: string;
-  steps?: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }>;
+  parentId?: string;
+  branch?: string;
+  steps?: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean; parallel?: Array<{ branch: string; steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }> }> }>;
   status: string;
   currentStep: string;
   currentAssignee: string | null;
@@ -265,6 +268,35 @@ function taskCard(task: TaskView): TemplateResult {
   </button>`;
 }
 
+function actionButtons(task: TaskView): TemplateResult {
+  if (task.status !== "in_review" && task.status !== "returned") return nothing;
+  return html`<button class="btn primary" type="button" @click=${() => { advancingTask = { id: task.id, step: task.currentStep }; advanceConclusion = ""; agentReviewing = false; drawTasksPage(); }}>
+      ${icon(ArrowRight, 16)}${t("推进环节")}
+    </button>
+    <button class="btn" type="button" @click=${() => { returningTask = { id: task.id, step: task.currentStep }; returnReason = ""; drawTasksPage(); }}>
+      ${icon(RotateCcw, 16)}${t("退回")}
+    </button>`;
+}
+
+function parallelSection(task: TaskView): TemplateResult {
+  if (task.parentId) return nothing;
+  const parallelStep = task.steps?.find((s) => s.parallel?.length);
+  if (!parallelStep?.parallel?.length) return nothing;
+  const children = taskList.filter((t) => t.parentId === task.id);
+  const done = children.filter((t) => t.status === "approved").length;
+  return html`<div class="task-branch-section">
+      <h4>${t("并行分支")}: ${parallelStep.name}（${done}/${children.length}）</h4>
+      <div class="task-branch-list">
+        ${children.map(
+          (child) => html`<button class="task-branch-card ${child.status === "approved" ? "done" : ""}" type="button" @click=${() => void openTask(child.id)}>
+            <span class="task-branch-name">${child.branch}</span>
+            <span class="task-branch-meta">${STEP_LABELS[child.currentStep] ?? child.currentStep} · ${child.currentAssignee ?? "—"} · ${STATUS_LABELS[child.status] ?? child.status}</span>
+          </button>`,
+        )}
+      </div>
+    </div>`;
+}
+
 function detailView(task: TaskView): TemplateResult {
   const history = [...task.history].reverse();
   return html`<div class="task-detail">
@@ -285,15 +317,11 @@ function detailView(task: TaskView): TemplateResult {
       <span>${t("负责人")}: <strong>${task.currentAssignee ?? "—"}</strong></span>
     </div>
     ${stepBar(task)}
+    ${parallelSection(task)}
     <div class="task-actions">
-      ${task.status === "in_review" || task.status === "returned"
-        ? html`<button class="btn primary" type="button" @click=${() => { advancingTask = { id: task.id, step: task.currentStep }; advanceConclusion = ""; agentReviewing = false; drawTasksPage(); }}>
-            ${icon(ArrowRight, 16)}${t("推进环节")}
-          </button>
-          <button class="btn" type="button" @click=${() => { returningTask = { id: task.id, step: task.currentStep }; returnReason = ""; drawTasksPage(); }}>
-            ${icon(RotateCcw, 16)}${t("退回")}
-          </button>`
-        : nothing}
+      ${task.status === "branching"
+        ? html`<div class="task-branch-wait">${t("等待并行子任务完成…")}</div>`
+        : actionButtons(task)}
     </div>
     ${advancingTask?.id === task.id
       ? html`<div class="task-dialog">

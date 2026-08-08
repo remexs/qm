@@ -6933,3 +6933,13 @@ h3.ambient-field-label {
 .task-detail-head { display: flex; align-items: center; gap: .6rem; }
 .task-detail-head h3 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-detail-actions { display: flex; align-items: center; gap: .35rem; margin-left: auto; }
+
+.task-branch-section { margin: .7rem 0; padding: .6rem .7rem; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+.task-branch-section h4 { margin: 0 0 .5rem; font-size: .82rem; color: #334155; }
+.task-branch-list { display: flex; flex-direction: column; gap: .4rem; }
+.task-branch-card { display: flex; flex-direction: column; gap: .15rem; padding: .5rem .6rem; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; cursor: pointer; text-align: left; font: inherit; }
+.task-branch-card:hover { border-color: #c7d2fe; background: #f8faff; }
+.task-branch-card.done { border-color: #86efac; background: #f0fdf4; }
+.task-branch-name { font-weight: 600; color: #0f172a; font-size: .82rem; }
+.task-branch-meta { color: #64748b; font-size: .74rem; }
+.task-branch-wait { color: #8b5cf6; font-size: .82rem; padding: .2rem 0; }

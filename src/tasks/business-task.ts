@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
-import { type WorkflowDefinition, type WorkflowStep } from "./workflow.ts";
+import { type WorkflowBranch, type WorkflowDefinition, type WorkflowStep } from "./workflow.ts";
 
 export type ApprovalStep = string;
 
-export type TaskStatus = "in_review" | "approved" | "rejected" | "returned";
+export type TaskStatus = "in_review" | "approved" | "rejected" | "returned" | "archived" | "branching";
 
 export interface HandoffPacket {
   step: ApprovalStep;
@@ -19,7 +19,7 @@ export interface HandoffPacket {
 export interface TaskHistoryEntry {
   step: ApprovalStep;
   assignee: string;
-  action: "created" | "advanced" | "returned" | "approved" | "rejected" | "archived";
+  action: "created" | "advanced" | "returned" | "approved" | "rejected" | "archived" | "merged";
   at: number;
   by: string;
   note?: string;
@@ -31,6 +31,8 @@ export interface BusinessTask {
   title: string;
   status: TaskStatus;
   workflowId: string;
+  parentId?: string;
+  branch?: string;
   steps: WorkflowStep[];
   currentStep: ApprovalStep;
   currentAssignee: string | null;
@@ -117,6 +119,48 @@ export function createBusinessTaskStore(
     };
   }
 
+  function freshChildTask(parent: BusinessTask, branch: WorkflowBranch, input: CreateTaskInput): BusinessTask {
+    const at = now();
+    const id = nextId();
+    const steps = branch.steps.map((s) => ({ ...s }));
+    return {
+      id,
+      projectId: parent.projectId,
+      title: `${parent.title}｜${branch.branch}`,
+      workflowId: parent.workflowId,
+      parentId: parent.id,
+      branch: branch.branch,
+      steps,
+      status: "in_review",
+      currentStep: steps[0]!.id,
+      currentAssignee: steps[0]!.assignee ?? null,
+      stepConclusions: {},
+      handoffPackets: {},
+      threadRef: `web:${input.actorId}:task-${id.slice(0, 8)}`,
+      history: [{ step: steps[0]!.id, assignee: input.actorId, action: "created", at, by: input.actorId }],
+      archived: false,
+      createdAt: at,
+      updatedAt: at,
+    };
+  }
+
+  async function checkMerge(parentId: string): Promise<void> {
+    const parent = await backing.get(parentId);
+    if (!parent || parent.status !== "branching") return;
+    const children = (await backing.all()).filter((t) => t.parentId === parentId);
+    if (children.length && children.every((t) => t.status === "approved")) {
+      const next = nextStep(parent.steps, parent.currentStep);
+      if (next) {
+        parent.status = "in_review";
+        parent.currentStep = next.id;
+        parent.currentAssignee = next.assignee ?? null;
+        parent.history.push({ step: next.id, assignee: "merge", action: "merged", at: now(), by: "merge" });
+        parent.updatedAt = now();
+        await backing.put(parent.id, parent);
+      }
+    }
+  }
+
   return {
     async get(id) {
       return backing.get(id);
@@ -139,6 +183,14 @@ export function createBusinessTaskStore(
       if (!input.projectId || !input.title.trim() || !workflow?.steps?.length) return null;
       const task = freshTask(input, workflow);
       await backing.put(task.id, task);
+      for (const step of task.steps) {
+        if (step.parallel?.length) {
+          for (const branch of step.parallel) {
+            const child = freshChildTask(task, branch, input);
+            await backing.put(child.id, child);
+          }
+        }
+      }
       return task;
     },
 
@@ -174,7 +226,8 @@ export function createBusinessTaskStore(
             task.status = "approved";
             task.currentAssignee = null;
             task.history.push({ step: input.step, assignee: actorId, action: "approved", at: now(), by: actorId });
-          } else if (next) {
+            if (task.parentId) void checkMerge(task.parentId);
+          } else if (next && !next.parallel?.length) {
             task.currentStep = next.id;
             task.currentAssignee = next.assignee ?? null;
             task.history.push({ step: input.step, assignee: actorId, action: "advanced", at: now(), by: actorId });
