@@ -664,7 +664,7 @@ function drawTasksPage(): void {
           </select>
           <button class="btn ${viewTab === "flow" ? "active" : ""}" type="button" @click=${() => { viewTab = "flow"; drawTasksPage(); }}>${t("任务流转")}</button>
           <button class="btn ${viewTab === "mine" ? "active" : ""}" type="button" @click=${() => { viewTab = "mine"; drawTasksPage(); }}>${t("我的任务")}</button>
-          <button class="btn ${viewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { viewTab = "workflows"; drawTasksPage(); }}>${t("流程管理")}</button>
+          <button class="btn ${viewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { viewTab = "workflows"; void refreshWorkflows().then(drawTasksPage); drawTasksPage(); }}>${t("流程管理")}</button>
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
