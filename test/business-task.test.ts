@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBusinessTaskStore } from "../src/tasks/business-task.ts";
 
-import { seedWorkflowsFromYaml } from "../src/tasks/workflow.ts";
+import { parseWorkflowYaml } from "../src/tasks/workflow.ts";
 
 function store() {
   let seq = 0;
@@ -12,7 +12,33 @@ function store() {
   });
 }
 
-const wf = () => seedWorkflowsFromYaml()[0]!;
+const wf = () => parseWorkflowYaml(`id: site-approval
+name: 工地审批
+steps:
+  - id: filing
+    name: 备案
+    assignee: kance-manager
+    agentReview: true
+  - id: survey
+    name: 现场勘察
+    assignee: kance-surveyor
+    agentReview: true
+  - id: chief_review
+    name: 部长审批
+    assignee: kance-chief
+    agentReview: true
+  - id: handoff
+    name: 转治理部
+    agentReview: false
+  - id: qualification
+    name: 资质审核
+    assignee: zhili-agent
+    agentReview: true
+  - id: final_review
+    name: 最终审批
+    assignee: zhili-chief
+    agentReview: true
+finalAction: auto-approve`)!;
 
 test("task lifecycle: create → advance through steps → approved", async () => {
   const s = store();
