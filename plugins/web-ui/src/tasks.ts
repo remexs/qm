@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
-import { Archive, ArrowRight, ChevronLeft, Plus, RotateCcw } from "lucide";
+import { Archive, ArrowRight, ChevronLeft, Plus, RotateCcw, X } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
@@ -269,14 +269,16 @@ function detailView(task: TaskView): TemplateResult {
   const history = [...task.history].reverse();
   return html`<div class="task-detail">
     <div class="task-detail-head">
-      <button class="icon-btn" type="button" title=${t("Close")} @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
-        ${icon(ChevronLeft, 18)}
-      </button>
       <h3>${task.title}</h3>
       <span class="task-status ${task.status}">${STATUS_LABELS[task.status] ?? task.status}</span>
-      <button class="icon-btn" type="button" title=${task.archived ? t("Unarchive") : t("Archive")} @click=${() => void archiveTask(task)}>
-        ${icon(Archive, 18)}
-      </button>
+      <div class="task-detail-actions">
+        <button class="icon-btn" type="button" title=${task.archived ? t("Unarchive") : t("Archive")} @click=${() => void archiveTask(task)}>
+          ${icon(Archive, 18)}
+        </button>
+        <button class="icon-btn" type="button" title=${t("Close")} @click=${() => { selectedTaskId = null; drawTasksPage(); }}>
+          ${icon(X, 18)}
+        </button>
+      </div>
     </div>
     <div class="task-detail-meta">
       <span>${t("当前环节")}: <strong>${STEP_LABELS[task.currentStep] ?? task.currentStep}</strong></span>
