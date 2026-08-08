@@ -394,8 +394,7 @@ async function requestAgentReview(task: TaskView): Promise<void> {
         const det = await api<{ entries: Array<{ type: string; payload?: { text?: string; tool?: string; action?: string } }> }>(`/api/sessions/${found.id}`);
         const entries = det.entries ?? [];
         if (entries.length > before) {
-          before = entries.length;
-          for (let i = entries.length - 1; i >= 0; i--) {
+          for (let i = entries.length - 1; i >= before; i--) {
             const e = entries[i];
             const t = e?.payload?.text ?? "";
             if (!t) continue;
@@ -406,6 +405,7 @@ async function requestAgentReview(task: TaskView): Promise<void> {
               break;
             }
           }
+          before = entries.length;
         }
       } catch {
         void 0;
