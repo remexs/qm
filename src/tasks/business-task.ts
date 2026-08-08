@@ -246,6 +246,10 @@ export function createBusinessTaskStore(
           outcome = { status: "ok", task: { ...task } };
           return task;
         });
+        const result = outcome as TaskMutation;
+        if (result.status === "ok" && result.task.parentId && result.task.status === "approved") {
+          await checkMerge(result.task.parentId);
+        }
         return outcome;
       });
     },
