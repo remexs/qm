@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
 import { Archive, ArrowRight, Plus, RotateCcw, X } from "lucide";
 import { api } from "./core-bridge";
-import { createWorkflowManager, type WorkflowView } from "./workflow-manager";
+import { createWorkflowManager } from "./workflow-manager";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./ui";
 import { ensureContexts, contextsState } from "./contexts";
