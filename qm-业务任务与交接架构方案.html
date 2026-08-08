@@ -264,7 +264,69 @@ type StepId = "filing" | "survey" | "chief_review" | "handoff"
 <tr><td><strong>台阶 3（UI + 规模）</strong></td><td>任务看板 + 会话收纳 + 归档分页 + 我的待办</td><td>中等</td></tr>
 </table>
 
-<h2 id="accept">11. 验收口径</h2>
+<h2 id="parallel">11. 并行分支（多方协作）</h2>
+
+<p>线性流程之外，任务支持<strong>并行分支</strong>：一个任务在分支节点分叉为多个子任务，
+由不同部门/角色<strong>并行执行</strong>，全部完成后自动汇合继续。</p>
+
+<h3>11.1 流程定义（YAML）</h3>
+<pre><code>steps:
+  - id: filing
+    name: 备案
+    assignee: kance-manager
+  - id: parallel-check
+    name: 并行核查
+    parallel:                     <span class="hl">← 并行分支节点</span>
+      - branch: 现场核查
+        steps:
+          - id: survey        # kance-surveyor
+          - id: chief_review  # kance-chief
+      - branch: 合规审查
+        steps:
+          - id: qualification # zhili-agent
+          - id: disposal      # zhili-chief
+  - id: final_review
+    name: 最终审批
+    assignee: zhili-chief</code></pre>
+
+<h3>11.2 运行时模型（子任务并行）</h3>
+<pre><code>任务（父）推进到分支节点
+  → 自动生成 N 个子任务（每个分支一个：分支步骤 + 负责人）
+  → 父任务进入「分支中」（branching）等待
+  → 子任务【并行执行】：各分支由不同角色独立推进（互不阻塞）
+     · 现场核查：勘察 → 部长审批（勘察部）
+     · 合规审查：资质审核 → 消纳审查（治理部）
+  → 全部子任务 approved → 自动汇合（checkMerge）
+  → 父任务推进下一环节 → 最终审批 → approved</code></pre>
+
+<h3>11.3 状态机</h3>
+<table>
+<tr><th>状态</th><th>含义</th></tr>
+<tr><td><code>branching</code></td><td>父任务在分支节点等待子任务完成</td></tr>
+<tr><td><code>in_review / approved</code></td><td>子任务按分支步骤正常流转（复用同一状态机）</td></tr>
+</table>
+<p>子任务最后一步完成（approved）→ 触发 <code>checkMerge</code>：
+查同父全部子任务，全部完成则父任务 <code>branching → in_review</code> 并推进到分支节点下一环节。</p>
+
+<h3>11.4 数据模型</h3>
+<pre><code>business_tasks（jsonb 全量）：
+  父任务：steps 含 parallel 节点
+  子任务：parentId（父任务 id）+ branch（分支名）+ steps（分支步骤）</code></pre>
+
+<h3>11.5 前端</h3>
+<pre><code>任务详情：
+  并行分支区块：各分支子任务卡片（名称/负责人/当前环节/状态）+ 进度 N/M
+  分支中：显示「等待并行子任务完成…」
+  子任务卡片可点击进入子任务详情（独立步骤条/结论/对话记录）
+流程管理：YAML 定义显示 parallel 分支（⇄ 分支预览）
+编辑弹窗：YAML 完整生成 parallel（编辑不丢分支）</code></pre>
+
+<h3>11.6 验证</h3>
+<div class="result"><strong>已验证</strong>：二分支（现场核查║合规审查）与三分支（现场勘察║资质核验║设备核查）
+并行流程——子任务自动生成 → 各角色独立推进（agent 审核）→ 全部完成自动汇合 → 父任务最终审批 → approved。
+配置驱动：换 YAML 即换并行结构，引擎零改动。</div>
+
+<h2 id="accept">12. 验收口径</h2>
 
 <div class="result"><strong>验收</strong>：多工地并发审批（≥5 个同时流转）→ 每任务独立进度可见 → 各环节 agent 交接包自动提炼、下一步接续正确 → 会话列表始终干净（任务会话收纳）→ 100 任务/月归档后活跃看板保持少量 → 全流程数据 Postgres 持久化、重启不丢。</div>
 
