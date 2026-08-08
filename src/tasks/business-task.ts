@@ -231,6 +231,12 @@ export function createBusinessTaskStore(
             task.currentStep = next.id;
             task.currentAssignee = next.assignee ?? null;
             task.history.push({ step: input.step, assignee: actorId, action: "advanced", at: now(), by: actorId });
+          } else if (next?.parallel?.length) {
+            task.currentStep = next.id;
+            task.currentAssignee = null;
+            task.status = "branching";
+            task.history.push({ step: next.id, assignee: actorId, action: "advanced", at: now(), by: actorId });
+            void checkMerge(task.id);
           } else {
             task.status = "approved";
             task.currentAssignee = null;
