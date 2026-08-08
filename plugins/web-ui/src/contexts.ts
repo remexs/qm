@@ -974,7 +974,7 @@ function projectTasksSection(context: CoreContext): TemplateResult {
       <div class="context-panel-heading">
         <h2 class="context-panel-title">${t("任务")}</h2>
         ${tasks.length ? html`<span class="context-panel-count">${tasks.length}</span>` : nothing}
-        <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows(); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
+        <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
       </div>
       ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
       ${
