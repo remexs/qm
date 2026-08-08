@@ -174,6 +174,48 @@ messages, and screenshots for organization identifiers before it pushes. Nothing
 - [`.env.example`](./.env.example) — every knob, documented in place
 - [`plugins/`](./plugins) — the surfaces (Slack, web UI, admin, portal)
 
+## Fork 定制（本仓库）
+
+本 fork 基于 qm 做了以下定制（全部在 `i18n` 分支）：
+
+### 1. 界面汉化（zh-CN）
+- 全量汉化：web-ui / admin / portal / auth / core-Slack 界面
+- 词典：`plugins/chassis/src/i18n/zh-CN.ts`（1300+ 条目）
+- 模型/服务名等品牌保留英文
+
+### 2. DeepSeek V4 接入（opencode.ai/zen/go 网关）
+- 模型：`deepseek-v4-flash` / `deepseek-v4-pro`
+- 配置：`.env` 里 `OPENCODE_API_KEY`（opencode.ai 网关 key）
+- harness：pi（内置 opencode-go 模型定义，无需 opencode CLI）
+- 模型架构：`src/model/pi-models.ts` + 自定义供应商（`PROVIDERS` env）
+
+### 3. 业务任务 + 声明式工作流引擎
+- 任务实体：`business_tasks` 表（Postgres 持久化）
+- 工作流：YAML 定义（`src/tasks/workflow.ts`）→ `workflows` 表 → 流程管理界面注册
+- 内置流程：`site-approval`（工地审批 6 步线性）/ `site-approval-parallel`（并行分支）
+- **并行分支**：YAML `parallel:` 关键字 → 子任务自动生成 → 各分支独立流转（不同负责人 + agent 审核）→ 全部完成自动汇合 → 父任务继续
+- 每环节 agent 审核：填材料 → 请求审核（deepseek 中文意见：结论/待办/风险）→ 意见填入 → 推进
+- 前端：任务看板（8 列）/ 我的任务（个人四列）/ 项目页任务区 / 流程管理 / 任务详情（步骤条 + 并行分支区块 + 历史对话记录 + 进度条）
+
+### 4. 运行
+```bash
+# Postgres（docker compose）
+docker compose -f /home/remexs/postgres/docker-compose.yml up -d
+
+# core（8080）
+node --env-file-if-exists=.env src/index.ts
+
+# 各 surface
+node plugins/web-ui/server/index.ts   # web-ui 8096
+node plugins/admin/src/index.ts       # admin 8090（经 portal 8098/admin/ 访问）
+node plugins/portal/src/index.ts      # portal 8098
+```
+
+### 5. 环境
+- `SESSION_STORE=postgres` / `runStore=postgres`（会话/任务持久化，重启不丢）
+- 测试角色（internal）：kance-manager / kance-surveyor / kance-chief / zhili-agent / zhili-chief
+- 登录门：dev-principal 输入角色名 + 继续（或 portal alice org_admin）
+
 ## License
 
 Except where otherwise noted, QM is available under the [MIT License](./LICENSE).
