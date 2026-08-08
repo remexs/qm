@@ -376,7 +376,10 @@ async function loadConversation(task: TaskView): Promise<void> {
   try {
     const sessions = await api<{ sessions: Array<{ id: string; threadRef: string }> }>("/api/sessions");
     const found = sessions.sessions?.find((s) => s.threadRef === task.threadRef);
-    if (!found) return;
+    if (!found) {
+      conversationCache.set(task.id, []);
+      return;
+    }
     const det = await api<{ entries: Array<{ type: string; payload?: { text?: string; tool?: string; action?: string }; createdAt?: number }> }>(
       `/api/sessions/${found.id}`,
     );
@@ -412,7 +415,10 @@ async function loadConversation(task: TaskView): Promise<void> {
 function conversationSection(task: TaskView): TemplateResult {
   if (conversationLoading) return html`<div class="empty-state">${t("加载对话记录…")}</div>`;
   const entries = conversationCache.get(task.id);
-  if (entries?.length) return html`<div class="task-conversation">${entries.map(conversationRow)}</div>`;
+  if (entries !== undefined)
+    return html`<div class="task-conversation">
+      ${entries.length ? entries.map(conversationRow) : html`<div class="empty-state">${t("暂无对话记录")}</div>`}
+    </div>`;
   return html`<button class="btn" type="button" @click=${() => void loadConversation(task)}>${t("加载对话记录")}</button>`;
 }
 
