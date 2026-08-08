@@ -1357,5 +1357,16 @@ export const zhCN: Record<string, string> = {
   "Loading runtime…": "加载运行时…",
   "Approve or deny to continue": "批准或拒绝以继续",
   "you@org.com": "you@org.com",
+  "Access revoked ✓": "访问已撤销 ✓",
+  "Already open in a pane": "已在面板中打开",
+  "Another keychain change is still in progress.": "另一个密钥库变更仍在进行中。",
+  "Create skill": "创建技能",
+  "Deploy an app for me.": "帮我部署一个应用。",
+  "Encrypted at rest": "静态加密",
+  "Loading earlier messages…": "加载更早的消息…",
+  "Start the chat first, then open it full screen": "请先开始对话，再全屏打开",
+  "Still syncing this conversation — try again in a moment": "此会话仍在同步 — 请稍后重试",
+  "Your one-time page is ready.": "你的临时页面已就绪。",
+  "no live URL for this app": "此应用无在线 URL",
 };
 registerLocale("zh-CN", zhCN);
