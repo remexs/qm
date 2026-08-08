@@ -650,7 +650,7 @@ function nextStepLabel(task: TaskView, step: string): string {
 function tasksForColumn(key: string): TaskView[] {
   if (key === "approved") return taskList.filter((t) => t.status === "approved");
   if (key === "returned") return taskList.filter((t) => t.status === "returned");
-  return taskList.filter((t) => t.currentStep === key);
+  return taskList.filter((t) => t.currentStep === key && t.status !== "approved" && t.status !== "returned");
 }
 
 function boardCard(task: TaskView): TemplateResult {
