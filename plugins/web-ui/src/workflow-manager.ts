@@ -122,6 +122,18 @@ finalAction: auto-approve`;
   }
 
   function workflowsView(): TemplateResult {
+    if (editingWorkflow) {
+      return html`<div class="workflows-wrap">
+          <div class="workflow-edit">
+            <label>${t("编辑流程")}: ${editingWorkflow.name}（${editingWorkflow.id}）</label>
+            <textarea .value=${editYaml} @input=${(e: Event) => { editYaml = (e.target as HTMLTextAreaElement).value; refreshView(); }}></textarea>
+            <div class="dialog-btns">
+              <button class="btn primary" type="button" @click=${() => void saveWorkflowEdit()}>${t("保存")}</button>
+              <button class="btn" type="button" @click=${() => { editingWorkflow = null; refreshView(); }}>${t("取消")}</button>
+            </div>
+          </div>
+        </div>`;
+    }
     return html`<div class="workflows-wrap">
       <div class="workflows-toolbar">
         <textarea
@@ -132,16 +144,6 @@ finalAction: auto-approve`;
         <button class="btn primary" type="button" @click=${() => void addWorkflow()} .disabled=${!workflowYaml.trim()}>${t("注册工作流")}</button>
       </div>
       ${workflowNotice ? html`<div class="notice error">${workflowNotice}</div>` : nothing}
-      ${editingWorkflow
-        ? html`<div class="workflow-edit">
-            <label>${t("编辑流程")}: ${editingWorkflow.name}（${editingWorkflow.id}）</label>
-            <textarea .value=${editYaml} @input=${(e: Event) => { editYaml = (e.target as HTMLTextAreaElement).value; refreshView(); }}></textarea>
-            <div class="dialog-btns">
-              <button class="btn primary" type="button" @click=${() => void saveWorkflowEdit()}>${t("保存")}</button>
-              <button class="btn" type="button" @click=${() => { editingWorkflow = null; refreshView(); }}>${t("取消")}</button>
-            </div>
-          </div>`
-        : nothing}
       <div class="workflow-list">
         ${workflowList.map(
           (w) => html`<div class="workflow-card">
