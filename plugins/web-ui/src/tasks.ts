@@ -58,7 +58,7 @@ let viewTab: "flow" | "mine" | "workflows" = "flow";
 interface WorkflowView {
   id: string;
   name: string;
-  steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }>;
+  steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean; parallel?: Array<{ branch: string; steps: Array<{ id: string; name: string; assignee?: string; agentReview?: boolean }> }> }>;
   builtin?: boolean;
 }
 let workflowList: WorkflowView[] = [];
@@ -81,13 +81,33 @@ function workflowToYaml(w: WorkflowView): string {
 name: ${w.name}
 steps:
 ${w.steps
-  .map(
-    (s) =>
-      `  - id: ${s.id}
+  .map((s) => {
+    const base = `  - id: ${s.id}
     name: ${s.name}
     ${s.assignee ? `assignee: ${s.assignee}` : `assignee: ""`}
-    agentReview: ${s.agentReview}`,
+    agentReview: ${s.agentReview}`;
+    if (s.parallel?.length) {
+      return `${base}
+    parallel:
+${s.parallel
+  .map(
+    (b) =>
+      `      - branch: ${b.branch}
+        steps:
+${b.steps
+  .map(
+    (ss) =>
+      `          - id: ${ss.id}
+            name: ${ss.name}
+            ${ss.assignee ? `assignee: ${ss.assignee}` : `assignee: ""`}
+            agentReview: ${ss.agentReview}`,
   )
+  .join("\n")}`,
+  )
+  .join("\n")}`;
+    }
+    return base;
+  })
   .join("\n")}
 finalAction: auto-approve`;
 }
