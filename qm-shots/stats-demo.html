@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>工地审批统计面板</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f1f5f9; color: #0f172a; padding: 24px; }
+  .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+  .header h1 { font-size: 20px; }
+  .header .badge { background: #6366f1; color: #fff; padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; border: 1px solid #e2e8f0; }
+  .card .label { font-size: 12px; color: #64748b; }
+  .card .value { font-size: 26px; font-weight: 700; margin-top: 4px; }
+  .card .sub { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+  .panel { background: #fff; border-radius: 12px; padding: 16px; border: 1px solid #e2e8f0; }
+  .panel h2 { font-size: 14px; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #f1f5f9; }
+  th { color: #64748b; font-weight: 500; font-size: 12px; }
+  .status { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .status.approved { background: #dcfce7; color: #15803d; }
+  .status.in_review { background: #eef2ff; color: #4338ca; }
+  .bar { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #6366f1, #8b5cf6); border-radius: 4px; }
+  .dept { margin-bottom: 14px; }
+  .dept .name { font-size: 12px; color: #475569; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>🏗️ 工地审批统计面板</h1>
+    <span class="badge">Agent 部署应用 · 项目：工地审批</span>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="label">审批总数</div><div class="value">24</div><div class="sub">本月</div></div>
+    <div class="card"><div class="label">已通过</div><div class="value" style="color:#15803d">18</div><div class="sub">通过率 75%</div></div>
+    <div class="card"><div class="label">审批中</div><div class="value" style="color:#4338ca">5</div><div class="sub">含并行分支</div></div>
+    <div class="card"><div class="label">已退回</div><div class="value" style="color:#b91c1c">1</div><div class="sub">需补材料</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>最近审批任务</h2>
+      <table>
+        <tr><th>任务</th><th>环节</th><th>部门</th><th>状态</th></tr>
+        <tr><td>城东新区安置房项目</td><td>现场勘察</td><td>勘察部</td><td><span class="status in_review">审批中</span></td></tr>
+        <tr><td>西城市场渣土处置</td><td>部长审批</td><td>勘察部</td><td><span class="status in_review">审批中</span></td></tr>
+        <tr><td>南湖地块消纳审查</td><td>消纳审查</td><td>治理部</td><td><span class="status approved">已通过</span></td></tr>
+        <tr><td>北区商业综合体</td><td>资质审核</td><td>治理部</td><td><span class="status in_review">审批中</span></td></tr>
+        <tr><td>滨江道路工程</td><td>最终审批</td><td>治理部</td><td><span class="status approved">已通过</span></td></tr>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>部门工作量</h2>
+      <div class="dept">
+        <div class="name">勘察部（备案/勘察/部长）</div>
+        <div class="bar"><div style="width:72%"></div></div>
+        <div style="font-size:11px;color:#94a3b8">18 环节</div>
+      </div>
+      <div class="dept">
+        <div class="name">治理部（资质/消纳/最终）</div>
+        <div class="bar"><div style="width:56%"></div></div>
+        <div style="font-size:11px;color:#94a3b8">14 环节</div>
+      </div>
+      <div style="margin-top:12px">
+        <div class="name">平均审批时长</div>
+        <div style="font-size:22px;font-weight:700;margin-top:4px">2.4 天</div>
+        <div style="font-size:11px;color:#94a3b8">备案 → 最终审批</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

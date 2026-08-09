@@ -177,7 +177,7 @@ export function createExecBackup({
             `find ${flag}${start} ${pruneClause}-type f -print0 ` +
             `| tar ${deref}--null -T - -cf ${shq(tmp)} 2>/dev/null`;
           const archived = await exec(handle.id, script, 120);
-          if (archived.code !== 0) throw new Error(`${label} backup ${area} archive failed: ${archived.stderr}`);
+          if (archived.code !== 0) throw new Error(`${label} backup ${area} archive failed: code=${archived.code} stderr=${archived.stderr} stdout=${archived.stdout.slice(0, 200)}`);
           const raw = await readAbsBytes(handle.id, tmp);
           if (raw === null) throw new Error(`${label} backup ${area} read-back failed`);
           if (raw.length) entries.push(...(await parseTarBackup(area, raw, exclude)));
