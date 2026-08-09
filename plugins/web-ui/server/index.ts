@@ -18,7 +18,7 @@ import {
   PayloadTooLargeError,
   serveEmojiFavicon,
 } from "../../chassis/src/http.ts";
-import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
+import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { createBrandingCache, injectBranding } from "../../chassis/src/branding.ts";
 import {
   CORE_API_URL as CORE,
@@ -1990,7 +1990,11 @@ export const handler = async (req: IncomingMessage, res: ServerResponse) => {
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("x-frame-options", "DENY");
   const raw = req.headers[PORTAL_IDENTITY_HEADER];
-  const token = Array.isArray(raw) ? raw[0] : raw;
+  let token = Array.isArray(raw) ? raw[0] : raw;
+  if (!token && PORTAL_IDENTITY_SECRET) {
+    const user = cookie(req, "webuiuser");
+    if (user) token = mintPortalIdentity({ p: user, exp: Date.now() + 5 * 60 * 1000 }, PORTAL_IDENTITY_SECRET);
+  }
   try {
     await portalTokenStore.run(token, () => routeRequest(req, res));
   } catch (err) {
