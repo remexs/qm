@@ -438,17 +438,21 @@ function conversationRow(m: { role: string; text: string; at: number }): Templat
   </div>`;
 }
 
+function boardColumns(): Array<{ key: string; label: string }> {
+  const seen = new Set<string>();
+  const cols: Array<{ key: string; label: string }> = [];
+  for (const task of taskList) {
+    for (const step of task.steps ?? []) {
+      if (step.id === "done" || seen.has(step.id)) continue;
+      seen.add(step.id);
+      cols.push({ key: step.id, label: step.name ?? step.id });
+    }
+  }
+  return [...cols, { key: "approved", label: t("已通过") }, { key: "returned", label: t("已退回") }];
+}
+
 function boardView(): TemplateResult {
-  const columns = [
-    { key: "filing", label: t("备案") },
-    { key: "survey", label: t("勘察") },
-    { key: "chief_review", label: t("部长审批") },
-    { key: "handoff", label: t("转治理部") },
-    { key: "qualification", label: t("资质审核") },
-    { key: "final_review", label: t("最终审批") },
-    { key: "approved", label: t("已通过") },
-    { key: "returned", label: t("已退回") },
-  ];
+  const columns = boardColumns();
   return html`<div class="task-board">
     ${columns.map((col) => {
       const colTasks = tasksForColumn(col.key);
