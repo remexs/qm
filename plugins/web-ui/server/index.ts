@@ -1385,6 +1385,12 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return relay(res, r);
     }
 
+    if (method === "POST" && path === "/api/deployments") {
+      const body = await readBody(req);
+      const r = await coreFetch("POST", "/v1/deployments", body);
+      return relay(res, r);
+    }
+
     if (method === "GET" && path === "/api/deployments") {
       const r = await coreFetch("GET", `/v1/deployments?principalId=${encodeURIComponent(user)}`);
       if (r.status !== 200) {
