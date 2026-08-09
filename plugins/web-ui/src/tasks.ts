@@ -439,6 +439,13 @@ function conversationRow(m: { role: string; text: string; at: number }): Templat
   </div>`;
 }
 
+function projectWorkflows(): Array<{ id: string; name: string; steps: TaskView["steps"] }> {
+  const ids = new Set(taskList.map((t) => t.workflowId).filter((v): v is string => Boolean(v)));
+  const wfList = workflowManager.workflowList;
+  if (ids.size) return wfList.filter((w) => ids.has(w.id));
+  return wfList;
+}
+
 function boardColumns(): Array<{ key: string; label: string }> {
   const seen = new Set<string>();
   const cols: Array<{ key: string; label: string }> = [];
@@ -461,12 +468,6 @@ function boardColumns(): Array<{ key: string; label: string }> {
 function boardView(): TemplateResult {
   const columns = boardColumns();
   return html`<div class="task-board-wrap">
-    <div class="board-toolbar">
-      <select class="workflow-filter" @change=${(e: Event) => { boardWorkflow = (e.target as HTMLSelectElement).value || ""; drawTasksPage(); }}>
-        <option value="">${t("全部流程")}</option>
-        ${workflowManager.workflowList.map((w) => html`<option value=${w.id} .selected=${w.id === boardWorkflow}>${w.name}</option>`)}
-      </select>
-    </div>
     <div class="task-board">
     ${columns.map((col) => {
       const colTasks = tasksForColumn(col.key);
@@ -566,11 +567,16 @@ function drawTasksPage(): void {
             @change=${(e: Event) => {
               selectedProjectId = (e.target as HTMLSelectElement).value || null;
               selectedTaskId = null;
+              boardWorkflow = "";
               void refreshTasks().then(drawTasksPage);
             }}
           >
             <option value="">${t("选择项目…")}</option>
             ${contextsState.list.filter((c) => c.project?.id).map((c) => html`<option value=${c.project!.id} .selected=${c.project!.id === selectedProjectId}>${c.project!.name}</option>`)}
+          </select>
+          <select class="workflow-filter" .value=${boardWorkflow} @change=${(e: Event) => { boardWorkflow = (e.target as HTMLSelectElement).value || ""; drawTasksPage(); }}>
+            <option value="">${t("全部流程")}</option>
+            ${projectWorkflows().map((w) => html`<option value=${w.id} .selected=${w.id === boardWorkflow}>${w.name}</option>`)}
           </select>
           <button class="btn ${viewTab === "flow" ? "active" : ""}" type="button" @click=${() => { viewTab = "flow"; drawTasksPage(); }}>${t("任务流转")}</button>
           <button class="btn ${viewTab === "mine" ? "active" : ""}" type="button" @click=${() => { viewTab = "mine"; drawTasksPage(); }}>${t("我的任务")}</button>
