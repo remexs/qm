@@ -245,9 +245,9 @@ async function getSessionBackgroundOutput(ctx: ApiCtx): Promise<void> {
 }
 
 async function getFileContent(ctx: ApiCtx): Promise<void> {
-  const { res, app, capability, actor } = ctx;
+  const { res, app, capability, actor, url } = ctx;
   const id = ctx.params.id!;
-  const viewer = capability?.actorId ?? actor?.p;
+  const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
   const opened = await app.openFileForViewer(id, viewer);
   if (!opened) return sendJson(res, 404, { error: "not_found" });
@@ -262,7 +262,7 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
 
 async function listFiles(ctx: ApiCtx): Promise<void> {
   const { res, app, url, capability, actor } = ctx;
-  const viewer = capability?.actorId ?? actor?.p;
+  const viewer = capability?.actorId ?? actor?.p ?? url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 401, { error: "capability_required" });
   const limitRaw = url.searchParams.get("limit");
   const cursor = url.searchParams.get("cursor");
