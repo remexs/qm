@@ -1,6 +1,7 @@
 import type { Deployment, DeploymentVersion } from "./deploy-store.ts";
 import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
 import { spawnDockerExec } from "../sandbox/docker-exec.ts";
+import { execSync } from "node:child_process";
 
 const NETWORK = "agent-deploynet";
 const APP_PORT = 8080;
@@ -17,12 +18,23 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
   let nextPort = opts.basePort ?? 9200;
   const ports = new Map<string, number>();
   const freed: number[] = [];
+  const portInUse = (port: number): boolean => {
+    try {
+      return new RegExp(`:${port}\\b`).test(execSync("ss -tln", { stdio: ["ignore", "pipe", "ignore"] }).toString());
+    } catch {
+      return false;
+    }
+  };
   const allocPort = (n: string): number => {
     const existing = ports.get(n);
     if (existing !== undefined) return existing;
-    const port = freed.pop() ?? nextPort++;
-    ports.set(n, port);
-    return port;
+    while (true) {
+      const candidate = freed.pop() ?? nextPort++;
+      if (!portInUse(candidate)) {
+        ports.set(n, candidate);
+        return candidate;
+      }
+    }
   };
   const freePort = (n: string): void => {
     const p = ports.get(n);
@@ -72,6 +84,7 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
         version.entrypoint,
       ]);
       if (r.code !== 0) {
+        await dexec(["rm", "-f", name(d)]).catch(() => undefined);
         freePort(name(d));
         throw new Error(`deploy run failed: ${r.stderr.trim()}`);
       }
