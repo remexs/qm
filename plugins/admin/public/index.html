@@ -4858,6 +4858,7 @@
         slack: "Slack",
         judgments: "Judgments",
         ackemoji: "Ack emoji",
+        "llm-usage": "LLM Usage",
       };
       const SCOPED = new Set([
         "governance",
@@ -8317,21 +8318,21 @@
             ]);
             const head = document.createElement("div");
             head.className = "card head";
-            head.innerHTML = "<h1>LLM 用量</h1><p class=\"lead\">按 scope 聚合的模型调用用量（token / 成本）——agent 与外部应用统一计量</p>";
+            head.innerHTML = "<h1>LLM Usage</h1><p class=\"lead\">Per-scope LLM call usage (tokens / cost) — agents and external apps metered together</p>";
             root.appendChild(head);
             if (!rows.length) {
               const empty = document.createElement("p");
               empty.className = "lead";
-              empty.textContent = "暂无用量记录";
+              empty.textContent = "No records yet";
               root.appendChild(empty);
               return;
             }
             root.appendChild(
-              openableTable(["Scope", "调用次数", "输入 token", "输出 token", "总 token", "成本 USD"], rows, (r) => r, undefined, "暂无记录"),
+              openableTable(["Scope", "Calls", "Input tokens", "Output tokens", "Total tokens", "Cost USD"], rows, (r) => r, undefined, "No records yet"),
             );
           })
           .catch((e) => {
-            root.textContent = "加载用量失败: " + (e?.message ?? String(e));
+            root.textContent = "Failed to load usage" + ": " + (e?.message ?? String(e));
           });
       }
       function renderMetrics(root, d) {
