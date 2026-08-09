@@ -8,6 +8,7 @@ import type {
   LeaseAttempt,
   LeaseHolder,
   LlmRequestRecord,
+  LlmUsageAggregate,
   NewEntry,
   NewLlmRequest,
   NewTapeRecord,
@@ -250,6 +251,29 @@ export function createMemorySessionStore(opts: StoreOptions = {}): SessionStore 
             )
           : all;
       return filtered.map((r) => (opts?.omitRequest ? { ...r, request: null } : { ...r }));
+    },
+
+    async listLlmUsage(opts) {
+      const agg = new Map<string, LlmUsageAggregate>();
+      for (const records of llmRequests.values()) {
+        for (const r of records) {
+          if (opts?.scope && r.scopeLabel !== opts.scope) continue;
+          if (opts?.from !== undefined && r.createdAt < opts.from) continue;
+          if (opts?.to !== undefined && r.createdAt > opts.to) continue;
+          const usage = r.usage;
+          let a = agg.get(r.scopeLabel);
+          if (!a) {
+            a = { scopeLabel: r.scopeLabel, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0 };
+            agg.set(r.scopeLabel, a);
+          }
+          a.calls++;
+          a.inputTokens += usage?.input ?? 0;
+          a.outputTokens += usage?.output ?? 0;
+          a.totalTokens += usage?.totalTokens ?? 0;
+          a.costUsd += usage?.costUsd ?? 0;
+        }
+      }
+      return [...agg.values()].sort((a, b) => b.costUsd - a.costUsd);
     },
 
     async addParticipant(sessionId, principalId, title, opts) {

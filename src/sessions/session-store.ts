@@ -115,6 +115,15 @@ export interface LlmCallUsage {
   costUsd: number;
 }
 
+export interface LlmUsageAggregate {
+  scopeLabel: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
 export interface LlmTransportMeta {
   modelId?: string;
   headers?: Record<string, string>;
@@ -434,6 +443,7 @@ export interface SessionStore {
 
   recordLlmRequest(sessionId: string, rec: NewLlmRequest): Promise<LlmRequestRecord>;
   listLlmRequests(sessionId: string, opts?: ListLlmRequestsOptions): Promise<LlmRequestRecord[]>;
+  listLlmUsage(opts?: { scope?: string; from?: number; to?: number }): Promise<LlmUsageAggregate[]>;
 
   addParticipant(sessionId: string, principalId: string, title?: string, opts?: AddParticipantOptions): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;

@@ -563,6 +563,43 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows.map(rowToLlmRequest);
     },
 
+    async listLlmUsage(opts): Promise<LlmUsageAggregate[]> {
+      const conds: string[] = [];
+      const args: unknown[] = [];
+      if (opts?.scope) {
+        args.push(opts.scope);
+        conds.push(`scope_label = $${args.length}`);
+      }
+      if (opts?.from !== undefined) {
+        args.push(opts.from);
+        conds.push(`created_at >= $${args.length}`);
+      }
+      if (opts?.to !== undefined) {
+        args.push(opts.to);
+        conds.push(`created_at <= $${args.length}`);
+      }
+      const where = conds.length ? ` WHERE ${conds.join(" AND ")}` : "";
+      const rows = await q(
+        `SELECT scope_label,
+                count(*)::int AS calls,
+                COALESCE(sum((usage_json::jsonb->>'input')::int), 0) AS input_tokens,
+                COALESCE(sum((usage_json::jsonb->>'output')::int), 0) AS output_tokens,
+                COALESCE(sum((usage_json::jsonb->>'totalTokens')::int), 0) AS total_tokens,
+                COALESCE(sum((usage_json::jsonb->>'costUsd')::float8), 0) AS cost_usd
+           FROM session_llm_requests${where}
+          GROUP BY scope_label ORDER BY cost_usd DESC`,
+        args,
+      );
+      return rows.map((r) => ({
+        scopeLabel: String(r.scope_label),
+        calls: Number(r.calls),
+        inputTokens: Number(r.input_tokens),
+        outputTokens: Number(r.output_tokens),
+        totalTokens: Number(r.total_tokens),
+        costUsd: Number(r.cost_usd),
+      }));
+    },
+
     async addParticipant(sessionId, principalId, title, opts): Promise<void> {
       const includeHistory = opts?.includeHistory === true;
       await q(
