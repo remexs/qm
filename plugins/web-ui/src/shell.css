@@ -6997,3 +6997,10 @@ h3.ambient-field-label {
 .context-step-dot.done { background: #4ade80; }
 .context-step-dot.current { background: #818cf8; width: 18px; }
 .context-task-card-meta { display: flex; gap: .3rem; font-size: .72rem; color: #64748b; }
+
+.context-tabs { display: flex; gap: .3rem; border-bottom: 1px solid #e2e8f0; margin-bottom: .8rem; }
+.context-tab { padding: .45rem .9rem; border: none; background: none; cursor: pointer; font: inherit; font-size: .84rem; color: #64748b; border-bottom: 2px solid transparent; }
+.context-tab:hover { color: #334155; }
+.context-tab.active { color: #4338ca; border-bottom-color: #6366f1; font-weight: 600; }
+.context-tab-count { display: inline-block; margin-left: .3rem; padding: 0 .4rem; border-radius: 999px; background: #eef2ff; color: #4338ca; font-size: .72rem; }
+.context-task-bar { display: flex; justify-content: flex-end; margin-bottom: .5rem; }

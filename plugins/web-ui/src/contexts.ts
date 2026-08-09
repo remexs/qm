@@ -1036,17 +1036,17 @@ function projectTasksSection(context: CoreContext): TemplateResult {
   if (!project) return nothing;
   const tasks = projectTasks.get(project.id) ?? [];
   return html`<section class="context-panel context-tasks">
-      <div class="context-panel-heading">
-        <h2 class="context-panel-title">${t("任务")}</h2>
-        <button class="btn small ${projectViewTab === "tasks" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "tasks"; drawContexts(); }}>${t("任务")}</button>
-        <button class="btn small ${projectViewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "workflows"; void projectWorkflowManager.refreshWorkflows(); drawContexts(); }}>${t("流程管理")}</button>
-        ${projectViewTab === "tasks" && tasks.length ? html`<span class="context-panel-count">${tasks.length}</span>` : nothing}
-        ${projectViewTab === "tasks" ? html`<button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>` : nothing}
+      <div class="context-tabs">
+        <button class="context-tab ${projectViewTab === "tasks" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "tasks"; drawContexts(); }}>${t("任务")}${tasks.length ? html`<span class="context-tab-count">${tasks.length}</span>` : nothing}</button>
+        <button class="context-tab ${projectViewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "workflows"; void projectWorkflowManager.refreshWorkflows(); drawContexts(); }}>${t("流程管理")}</button>
       </div>
       ${
         projectViewTab === "workflows"
           ? projectWorkflowManager.workflowsView()
           : html`
+              <div class="context-task-bar">
+                <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
+              </div>
               ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
               ${projectTaskGroups(tasks, project.id)}
               ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
