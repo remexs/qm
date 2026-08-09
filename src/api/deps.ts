@@ -12,6 +12,7 @@ import type { BrokerFetch } from "./credential-broker.ts";
 import type { GitHttpFetch } from "./git-http-broker.ts";
 import type { AdminService } from "../admin/admin-service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { MetricsSink } from "../admin/metrics-sink.ts";
@@ -89,6 +90,8 @@ export interface ServerDeps {
   admin?: AdminService;
   rateLimiter?: RateLimiter;
   sessions?: SessionStore;
+  llmApiKeys?: DurableMap<LlmApiKeyRecord>;
+  llmBudgets?: DurableMap<LlmBudgetRecord>;
   auditLog?: AuditLog;
   errors?: ErrorLog;
   metrics?: MetricsSink;
@@ -126,4 +129,17 @@ export interface ServerDeps {
   secretDrops?: SecretDropStore;
   fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
   blobTransfer?: BlobTransferStore;
+}
+
+export interface LlmApiKeyRecord {
+  scope: string;
+  label: string;
+  createdBy: string;
+  createdAt: number;
+  revoked: boolean;
+}
+
+export interface LlmBudgetRecord {
+  usdPerWindow: number;
+  windowMs: number;
 }

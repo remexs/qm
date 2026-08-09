@@ -52,6 +52,8 @@ const server = createServer(built.app, {
   rateLimiter: built.rateLimiter,
   acl: built.acl,
   credentialUsage: built.credentialUsage,
+  llmApiKeys: built.llmApiKeys,
+  llmBudgets: built.llmBudgets,
   deviceFlowCutover: built.deviceFlowCutover,
   egressAudit: built.egressAudit,
   sessions: built.sessions,

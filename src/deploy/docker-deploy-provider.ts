@@ -71,6 +71,8 @@ export function createDockerDeployProvider(opts: DockerDeployProviderOptions = {
         "256",
         "-p",
         `127.0.0.1:${hostPort}:${APP_PORT}`,
+        "--add-host",
+        "host.docker.internal:host-gateway",
         "-v",
         `${version.snapshotDir}:/app:ro`,
         "-w",
