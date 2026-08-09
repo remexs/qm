@@ -4826,7 +4826,7 @@
       const SECTIONS = [
         { views: ["history", "slack", "judgments"] },
         { label: "Artifacts", views: ["files", "skills", "memory", "deployments", "crons"] },
-        { label: "System", views: ["metrics"] },
+        { label: "System", views: ["metrics", "llm-usage"] },
         { label: "Admin", views: ["onboarding", "governance", "connectors", "users", "keychain", "egress", "audit"] },
         { label: "Insights", views: ["retention"] },
       ];
@@ -8161,6 +8161,7 @@
         root.textContent = "";
         ({
           metrics: renderMetrics,
+          "llm-usage": renderLlmUsage,
           egress: renderEgress,
           history: renderHistory,
           files: renderFiles,
@@ -8302,6 +8303,36 @@
         line.setAttribute("stroke-width", "1.5");
         svg.appendChild(line);
         return svg;
+      }
+      function renderLlmUsage(root) {
+        api("GET", "/api/llm/usage")
+          .then((d) => {
+            const rows = ((d?.data?.usage) ?? []).map((u) => [
+              u.scopeLabel,
+              String(u.calls),
+              String(u.inputTokens),
+              String(u.outputTokens),
+              String(u.totalTokens),
+              "$" + u.costUsd.toFixed(6),
+            ]);
+            const head = document.createElement("div");
+            head.className = "card head";
+            head.innerHTML = "<h1>LLM 用量</h1><p class=\"lead\">按 scope 聚合的模型调用用量（token / 成本）——agent 与外部应用统一计量</p>";
+            root.appendChild(head);
+            if (!rows.length) {
+              const empty = document.createElement("p");
+              empty.className = "lead";
+              empty.textContent = "暂无用量记录";
+              root.appendChild(empty);
+              return;
+            }
+            root.appendChild(
+              openableTable(["Scope", "调用次数", "输入 token", "输出 token", "总 token", "成本 USD"], rows, (r) => r, undefined, "暂无记录"),
+            );
+          })
+          .catch((e) => {
+            root.textContent = "加载用量失败: " + (e?.message ?? String(e));
+          });
       }
       function renderMetrics(root, d) {
         const phaseSel = urlToState().phase;

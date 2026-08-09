@@ -358,6 +358,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!principal) return json(res, 401, { error: "signed_out" });
     return forward(req, res, principal, "GET", "/v1/admin/scopes");
   }
+  if (method === "GET" && pathname === "/api/llm/usage") {
+    if (!principal) return json(res, 401, { error: "signed_out" });
+    return forward(req, res, principal, "GET", `/v1/llm/usage${url.search}`);
+  }
   if (method === "GET" && pathname === "/api/resources") {
     if (!principal) return json(res, 401, { error: "signed_out" });
     return forward(req, res, principal, "GET", "/v1/admin/resources");
