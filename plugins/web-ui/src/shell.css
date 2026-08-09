@@ -6877,6 +6877,8 @@ h3.ambient-field-label {
 .task-step.done { color: #16a34a; }
 .task-step.current { color: #3b82f6; font-weight: 700; }
 .task-board-wrap { overflow-x: auto; padding: .5rem 1.2rem 1.5rem; }
+.board-toolbar { display: flex; gap: .5rem; margin-bottom: .5rem; }
+.board-toolbar select.workflow-filter { padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 6px; font-size: .85rem; background: var(--surface); color: var(--text); }
 .task-board { display: flex; gap: .8rem; min-width: max-content; }
 .board-col { flex: 0 0 240px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: .6rem; }
 .board-col-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: #334155; font-size: .85rem; padding: 0 .2rem .6rem; }

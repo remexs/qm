@@ -56,6 +56,7 @@ let returningTask: { id: string; step: string } | null = null;
 let returnReason = "";
 let viewMode: "list" | "board" = "board";
 let viewTab: "flow" | "mine" = "flow";
+let boardWorkflow = "";
 const workflowManager = createWorkflowManager(() => drawTasksPage());
 let agentReviewing = false;
 let reviewStartedAt = 0;
@@ -441,11 +442,17 @@ function conversationRow(m: { role: string; text: string; at: number }): Templat
 function boardColumns(): Array<{ key: string; label: string }> {
   const seen = new Set<string>();
   const cols: Array<{ key: string; label: string }> = [];
-  for (const task of taskList) {
-    for (const step of task.steps ?? []) {
-      if (step.id === "done" || seen.has(step.id)) continue;
-      seen.add(step.id);
-      cols.push({ key: step.id, label: step.name ?? step.id });
+  const push = (id: string, name?: string) => {
+    if (id === "done" || seen.has(id)) return;
+    seen.add(id);
+    cols.push({ key: id, label: name ?? id });
+  };
+  const wf = workflowManager.workflowList.find((w) => w.id === boardWorkflow);
+  const steps = wf ? wf.steps : workflowManager.workflowList.flatMap((w) => w.steps ?? []);
+  for (const step of steps) {
+    push(step.id, step.name);
+    for (const branch of step.parallel ?? []) {
+      for (const bs of branch.steps ?? []) push(bs.id, bs.name);
     }
   }
   return [...cols, { key: "approved", label: t("已通过") }, { key: "returned", label: t("已退回") }];
@@ -453,7 +460,14 @@ function boardColumns(): Array<{ key: string; label: string }> {
 
 function boardView(): TemplateResult {
   const columns = boardColumns();
-  return html`<div class="task-board">
+  return html`<div class="task-board-wrap">
+    <div class="board-toolbar">
+      <select class="workflow-filter" @change=${(e: Event) => { boardWorkflow = (e.target as HTMLSelectElement).value || ""; drawTasksPage(); }}>
+        <option value="">${t("全部流程")}</option>
+        ${workflowManager.workflowList.map((w) => html`<option value=${w.id} .selected=${w.id === boardWorkflow}>${w.name}</option>`)}
+      </select>
+    </div>
+    <div class="task-board">
     ${columns.map((col) => {
       const colTasks = tasksForColumn(col.key);
       return html`<div class="board-col">
@@ -470,7 +484,7 @@ function boardView(): TemplateResult {
 
 function listContentView(): TemplateResult {
   if (viewTab === "mine") return html`<div class="task-board-wrap mine">${mineBoard()}</div>`;
-  if (viewMode === "board") return html`<div class="task-board-wrap">${boardView()}</div>`;
+  if (viewMode === "board") return boardView();
   return html`<div class="task-grid">
     ${taskList.length ? taskList.map(taskCard) : html`<div class="empty-state">${t("该项目暂无任务")}</div>`}
   </div>`;
@@ -523,9 +537,10 @@ function nextStepLabel(task: TaskView, step: string): string {
 }
 
 function tasksForColumn(key: string): TaskView[] {
-  if (key === "approved") return taskList.filter((t) => t.status === "approved");
-  if (key === "returned") return taskList.filter((t) => t.status === "returned");
-  return taskList.filter((t) => t.currentStep === key && t.status !== "approved" && t.status !== "returned");
+  const list = boardWorkflow ? taskList.filter((t) => (t.workflowId ?? t.steps?.[0]?.id) === boardWorkflow || taskList.some((p) => p.id === t.parentId && p.workflowId === boardWorkflow)) : taskList;
+  if (key === "approved") return list.filter((t) => t.status === "approved");
+  if (key === "returned") return list.filter((t) => t.status === "returned");
+  return list.filter((t) => t.currentStep === key && t.status !== "approved" && t.status !== "returned");
 }
 
 function boardCard(task: TaskView): TemplateResult {

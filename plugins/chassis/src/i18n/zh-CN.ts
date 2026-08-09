@@ -1107,6 +1107,7 @@ export const zhCN: Record<string, string> = {
   "Attempts": "尝试次数",
   "Asks": "询问",
   "Artifacts": "产物",
+  "全部流程": "全部流程",
   "LLM Usage": "LLM 用量",
   "Scope": "范围",
   "Calls": "调用次数",
