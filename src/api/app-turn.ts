@@ -116,7 +116,7 @@ export function createTurnMethods(
           if (existing.scopeId !== claimed) {
             return { status: "refused", reason: "that conversation lives in a different context" };
           }
-        } else if (threadRef.startsWith("web:") && !threadRef.startsWith(`web:${actor.id}:`)) {
+        } else if (threadRef.startsWith("web:") && !threadRef.startsWith(`web:${actor.id}:`) && !/^web:[^:]+:task-/.test(threadRef)) {
           return { status: "refused", reason: "you can only start a new conversation on your own thread" };
         }
         const org = scopeId("org", orgIdOf());

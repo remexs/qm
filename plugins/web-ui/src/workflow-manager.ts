@@ -167,5 +167,5 @@ finalAction: auto-approve`;
     </div>`;
   }
 
-  return { refreshWorkflows, workflowsView, workflowList };
+  return { refreshWorkflows, workflowsView, get workflowList() { return workflowList; } };
 }

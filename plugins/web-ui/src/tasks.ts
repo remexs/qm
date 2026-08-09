@@ -103,6 +103,14 @@ async function createTask(): Promise<void> {
   }
 }
 
+async function openNewTaskDialog(): Promise<void> {
+  creatingTask = true;
+  newTaskTitle = "";
+  if (!workflowManager.workflowList.length) await workflowManager.refreshWorkflows();
+  selectedWorkflowId = workflowManager.workflowList[0]?.id ?? "site-approval";
+  drawTasksPage();
+}
+
 async function advanceTask(): Promise<void> {
   if (!advancingTask) return;
   const ta = document.querySelector(".task-dialog textarea") as HTMLTextAreaElement | null;
@@ -550,7 +558,7 @@ function drawTasksPage(): void {
           <button class="btn" type="button" @click=${() => { viewMode = viewMode === "list" ? "board" : "list"; drawTasksPage(); }}>
             ${viewMode === "list" ? t("看板") : t("列表")}
           </button>
-          <button class="btn primary" type="button" @click=${() => { creatingTask = !creatingTask; newTaskTitle = ""; selectedWorkflowId = workflowManager.workflowList[0]?.id ?? "site-approval"; drawTasksPage(); }}>
+          <button class="btn primary" type="button" @click=${() => void openNewTaskDialog()}>
             ${icon(Plus, 16)}${t("新建任务")}
           </button>
         </div>
@@ -593,8 +601,7 @@ function drawTasksPage(): void {
 let tasksPageHost: HTMLDivElement | null = null;
 
 export async function renderTasksPage(): Promise<void> {
-  if (appState.currentView !== "tasks") return;
-  void workflowManager.refreshWorkflows();
+  await workflowManager.refreshWorkflows();
   await ensureContexts();
   const projects = contextsState.list.filter((c) => c.project?.id);
   if (projects.length && !selectedProjectId) selectedProjectId = projects[0]!.project!.id;
