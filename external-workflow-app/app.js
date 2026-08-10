@@ -71,7 +71,7 @@ function renderTasks() {
     <td>${statusBadge(t.status)}</td>
     <td>${progressBar(t)}${stepBadges(t)}</td>
     <td>
-      ${(t.status === "in_review" || t.status === "branching") ? `<button onclick="openAdvance('${t.id}')">推进</button> <button class="ghost" onclick="openReturn('${t.id}')">退回</button>` : ""}
+      ${(t.status === "in_review" || t.status === "branching" || t.status === "returned") ? `<button onclick="openAdvance('${t.id}')">${t.status === "returned" ? "重新推进" : "推进"}</button> <button class="ghost" onclick="openReturn('${t.id}')">退回</button>` : ""}
       ${t.status === "in_review" && t.currentStep === "final_review" ? `<button class="ok" onclick="decide('${t.id}',true)">通过</button> <button class="warn" onclick="decide('${t.id}',false)">拒绝</button>` : ""}
     </td>
   </tr>`).join("") || `<tr><td colspan="7" class="muted">暂无任务——先创建</td></tr>`;
@@ -155,11 +155,42 @@ $("btnConfirm").onclick = async () => {
 async function openAdvance(id) {
   const t = tasks.find((x) => x.id === id);
   const stepName = t?.steps?.find((s) => s.id === t.currentStep)?.name || t.currentStep;
-  openModal(`推进环节：${stepName}`, `${t?.title} · 当前：${stepName} · 负责人：${t?.currentAssignee || "—"}`, async (conclusion) => {
+  const agentReview = t?.steps?.find((s) => s.id === t.currentStep)?.agentReview;
+  openModal(`推进环节：${stepName}${agentReview ? "（本环节需 agent 审核）" : ""}`, `${t?.title} · 当前：${stepName} · 负责人：${t?.currentAssignee || "—"}`, async (conclusion) => {
+    if (agentReview) {
+      const opinion = await requestAgentReview(t, stepName, conclusion);
+      notice(opinion.startsWith("⚠️") ? opinion : `🤖 agent 审核意见：${opinion.slice(0, 60)}…（确认推进）`, true);
+    }
     const r = await signed("POST", `/v1/tasks/${id}/advance`, { principalId: $("principal").value, step: t.currentStep, conclusion });
     notice(r.status < 300 ? "✅ 已推进——下一环节" : "推进失败：" + JSON.stringify(r.body).slice(0, 120), r.status < 300);
     await loadTasks();
   });
+}
+
+async function requestAgentReview(task, stepName, material) {
+  const pid = $("project").value;
+  const threadRef = task.threadRef || `web:${$("principal").value}:task-${task.id.slice(0, 8)}`;
+  const scopeId = `group:web-project-${pid}`;
+  const text = `请审核任务「${task.title}」当前环节【${stepName}】的材料，给出审核意见（结论/待办/风险），请用中文回复：\n${material.slice(0, 1500)}`;
+  const r = await signed("POST", "/v1/turn", { text, model: "deepseek-v4-flash", scopeId, threadRef });
+  if (r.status >= 300) return "⚠️ agent 请求失败：" + JSON.stringify(r.body).slice(0, 100);
+  for (let i = 0; i < 24; i++) {
+    await new Promise((res) => setTimeout(res, 5000));
+    const s = await signed("GET", `/v1/sessions`);
+    const found = (s.body.sessions || []).find((x) => x.threadRef === threadRef);
+    if (!found) continue;
+    const det = await signed("GET", `/v1/sessions/${found.id}`);
+    const entries = det.body.entries || [];
+    for (let j = entries.length - 1; j >= 0; j--) {
+      const e = entries[j];
+      const txt = e?.payload?.text || "";
+      if (!txt) continue;
+      const isWeb = e.type === "tool_call" && e.payload?.tool === "web";
+      const isZh = e.type === "assistant" && /[\u4e00-\u9fff]/.test(txt);
+      if (isWeb || isZh) return txt.slice(0, 400);
+    }
+  }
+  return "⚠️ agent 审核超时——可继续推进";
 }
 
 function openReturn(id) {
