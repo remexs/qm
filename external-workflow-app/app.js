@@ -4,6 +4,13 @@ let workflows = [];
 let tasks = [];
 let projects = [];
 
+(() => {
+  const saved = localStorage.getItem("ext-workflow-cfg");
+  if (saved) { try { CFG = { ...CFG, ...JSON.parse(saved) }; } catch { /* ignore */ } }
+  $("apiBase").value = CFG.apiBase;
+  if (CFG.secret) $("apiSecret").value = CFG.secret;
+})();
+
 async function hmacSha256(secret, data) {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -97,6 +104,7 @@ async function loadTasks() {
 $("btnSave").onclick = () => {
   CFG.apiBase = $("apiBase").value.trim();
   CFG.secret = $("apiSecret").value.trim();
+  localStorage.setItem("ext-workflow-cfg", JSON.stringify(CFG));
   notice("配置已保存——开始对接 qm", true);
 };
 
