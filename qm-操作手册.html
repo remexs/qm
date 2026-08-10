@@ -33,6 +33,11 @@
   .warn { background:#fefce8; border-left:3px solid var(--orange); padding:.6rem .9rem; border-radius:6px; margin:.6rem 0; font-size:.85rem; }
   .ok { color:var(--green); font-weight:600; }
   .badge { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.75rem; background:#eff6ff; color:var(--blue); }
+  .shot { margin:.7rem 0; }
+  .shot img { max-width:100%; border:1px solid var(--border); border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .shot figcaption { font-size:.8rem; color:var(--muted); margin-top:.3rem; }
+  .steps { background:#f9fafb; border:1px solid var(--border); border-radius:8px; padding:.8rem 1rem .8rem 2.4rem; margin:.6rem 0; }
+  .steps li { margin-bottom:.35rem; }
 </style>
 </head>
 <body>
@@ -133,6 +138,7 @@
     <tr><td>治理部长</td><td>zhili-chief</td><td>治理部</td></tr>
   </table>
   <h3>项目</h3>
+  <figure class="shot"><img src="qm-shots/manual/02-project.png" alt="项目页"><figcaption>项目页——成员/任务/流程/应用</figcaption></figure>
   <ul>
     <li>web-ui「项目」→ 新建（owner 自动成为成员）→ 添加成员</li>
     <li>项目 scope：<code>group:web-project-&lt;项目id&gt;</code></li>
@@ -148,15 +154,23 @@
 <section id="s5">
   <h2>5. 任务看板与流程推进</h2>
   <h3>任务看板（web-ui → 任务）</h3>
-  <ul>
-    <li>顶部：<b>项目选择 + 流程选择（级联）</b>——选流程显示对应列</li>
-    <li>看板列：<b>动态</b>（按流程定义生成——含并行分支步骤）+ 已通过/已退回</li>
-    <li>列表 / 看板切换、我的任务</li>
-  </ul>
+  <figure class="shot"><img src="qm-shots/manual/01-task-board.png" alt="任务看板"><figcaption>任务看板——顶部项目+流程级联选择，动态列（串行+并行环节）</figcaption></figure>
+  <h4>操作步骤</h4>
+  <ol class="steps">
+    <li>左侧导航点「任务」进入任务页</li>
+    <li>顶部选「项目」（如工地审批-多部门测试）——流程下拉自动级联</li>
+    <li>选「流程」（全部/串行/并行）——看板列随之切换</li>
+    <li>看板列：各环节 + 已通过/已退回——点卡片打开任务详情</li>
+  </ol>
   <h3>创建任务</h3>
-  <ol>
-    <li>「新建任务」→ 选项目 / 流程 / 填标题 → 创建</li>
-    <li>任务进入第一环节（如备案——负责人 kance-manager）</li>
+  <figure class="shot"><img src="qm-shots/manual/08-new-task.png" alt="新建任务"><figcaption>新建任务——选项目/流程/填标题</figcaption></figure>
+  <h4>操作步骤</h4>
+  <ol class="steps">
+    <li>任务页点「新建任务」</li>
+    <li>选「项目」（工地审批-多部门测试）</li>
+    <li>选「流程」（工地审批——串行 / 并行·多部门）</li>
+    <li>填「任务标题」（如：工地X施工备案审批）</li>
+    <li>点「创建」——任务进入第一环节（备案——负责人 kance-manager）</li>
   </ol>
   <h3>推进环节（多部门角色）</h3>
   <ol>
@@ -220,6 +234,7 @@ finalAction: auto-approve</code></pre>
         steps: [ ... ]</code></pre>
   <div class="tip">流程 100% 配置化（workflows 表）——注册新流程后看板列自动适应（零代码）。</div>
   <h3>操作入口</h3>
+  <figure class="shot"><img src="qm-shots/manual/05-external-apps.png" alt="外部应用授权管理"><figcaption>admin 外部应用授权管理——签发/撤销 API key</figcaption></figure>
   <p>项目页 →「流程管理」tab → 列表 / 注册 / 编辑（YAML 弹窗）/ 删除。</p>
 </section>
 
@@ -239,6 +254,7 @@ finalAction: auto-approve</code></pre>
     <li>归档=销毁容器+保留审计（可恢复）</li>
   </ul>
   <h3>示例</h3>
+  <figure class="shot"><img src="qm-shots/manual/06-internal-app.png" alt="内部应用"><figcaption>stats-panel（内部应用——工地审批统计面板）</figcaption></figure>
   <p>stats-panel（工地审批统计面板——9200）——动态统计 + AI 助手（调 qm 网关）。</p>
 </section>
 
@@ -269,6 +285,7 @@ finalAction: auto-approve</code></pre>
   </ul>
   <div class="warn">密钥存外部系统服务端（生产）——前端演示仅本地 localStorage。</div>
   <h3>示例（external-workflow-app——8099）</h3>
+  <figure class="shot"><img src="qm-shots/manual/07-external-system.png" alt="外部系统"><figcaption>外部系统——签名对接 qm 工作流（创建/推进/看板）</figcaption></figure>
   <p>独立前端工程：签名认证 → 查询流程/项目 → 创建任务 → 推进（含 agent 审核）→ 退回/决定 → 看板。</p>
 </section>
 
@@ -286,6 +303,7 @@ finalAction: auto-approve</code></pre>
     <tr><td>预算</td><td>PUT /v1/llm/budgets/:scope（USD/窗口）</td></tr>
   </table>
   <h3>用量管理</h3>
+  <figure class="shot"><img src="qm-shots/manual/04-llm-usage.png" alt="LLM 用量看板"><figcaption>admin LLM 用量看板——按 scope 聚合（调用/token/成本）</figcaption></figure>
   <ul>
     <li>统一账本：<code>session_llm_requests</code>（agent + 外部应用同一计量——token/成本/scope）</li>
     <li>聚合：GET /v1/llm/usage（按 scope——调用/输入/输出/总 token/成本）</li>
@@ -300,6 +318,7 @@ finalAction: auto-approve</code></pre>
   <h2>10. 管理后台（Admin）</h2>
   <h3>入口</h3>
   <p><code>http://127.0.0.1:8090/</code>（zhili-chief——org_admin）</p>
+  <figure class="shot"><img src="qm-shots/manual/03-admin.png" alt="Admin 管理台"><figcaption>Admin 管理台（zhili-chief——org_admin）</figcaption></figure>
   <h3>功能模块</h3>
   <table>
     <tr><th>模块</th><th>用途</th></tr>
