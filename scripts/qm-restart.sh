@@ -16,7 +16,7 @@ setsid nohup node --env-file-if-exists=.env src/index.ts > /tmp/qm-core.log 2>&1
 
 cd "$root/plugins/web-ui"
 echo "启动 web-ui server..."
-setsid nohup node --env-file-if-exists=.env server/index.ts > /tmp/qm-web.log 2>&1 < /dev/null &
+PORT=8096 setsid nohup node --env-file-if-exists=.env server/index.ts > /tmp/qm-web.log 2>&1 < /dev/null &
 
 cd "$root/plugins/admin"
 echo "启动 admin..."
