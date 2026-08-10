@@ -91,7 +91,10 @@
 
 <div class="modal hidden" id="modal">
   <div class="box">
-    <h3 id="modalTitle" style="margin-bottom:.5rem"></h3>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 id="modalTitle" style="margin-bottom:.5rem"></h3>
+      <button class="ghost" id="btnCloseX" style="padding:.2rem .6rem">✕</button>
+    </div>
     <div class="muted" id="modalMeta" style="margin-bottom:.5rem"></div>
     <textarea id="modalText" placeholder="环节结论 / 内容"></textarea>
     <div class="btns">

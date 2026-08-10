@@ -142,6 +142,9 @@ function openModal(title, meta, action) {
   $("modal").classList.remove("hidden");
 }
 $("btnCancel").onclick = () => $("modal").classList.add("hidden");
+$("btnCloseX").onclick = () => $("modal").classList.add("hidden");
+$("modal").addEventListener("click", (e) => { if (e.target.id === "modal") $("modal").classList.add("hidden"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("modal").classList.add("hidden"); });
 $("btnConfirm").onclick = async () => {
   const text = $("modalText").value.trim();
   $("modal").classList.add("hidden");
