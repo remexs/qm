@@ -22,6 +22,7 @@ import { emojiRoutes } from "./emoji.ts";
 import { projectRoutes } from "./projects.ts";
 import { taskRoutes } from "./tasks.ts";
 import { llmRoutes } from "./llm.ts";
+import { externalAppRoutes } from "./external-apps.ts";
 import { workflowRoutes } from "./workflows.ts";
 import { contextPolicyRoutes } from "./context-policy.ts";
 import { deploymentLayerRoutes } from "./deployment-layer.ts";
@@ -55,6 +56,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...projectRoutes,
   ...taskRoutes,
   ...llmRoutes,
+  ...externalAppRoutes,
   ...workflowRoutes,
   ...contextPolicyRoutes,
   ...cronRoutes,

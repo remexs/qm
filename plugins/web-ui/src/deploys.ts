@@ -50,6 +50,75 @@ let deployScope: string | null = null;
 let deployQuery = "";
 let deployTab: DeploymentTab = "yours";
 let deploySort: DeploymentSort = "newest";
+let externalApps: Array<{ id: string; name: string; url: string; description?: string; scope?: string }> = [];
+let externalAppName = "";
+let externalAppUrl = "";
+let externalAppDesc = "";
+let externalAppNotice = "";
+
+async function loadExternalApps(): Promise<void> {
+  try {
+    const d = await api<{ apps?: Array<{ id: string; name: string; url: string; description?: string; scope?: string }> }>("/api/external-apps");
+    externalApps = d.apps ?? [];
+  } catch {
+    externalApps = [];
+  }
+}
+
+async function registerExternalApp(): Promise<void> {
+  const name = externalAppName.trim();
+  const url = externalAppUrl.trim();
+  if (!name || !url) {
+    externalAppNotice = t("名称和 URL 必填");
+    drawDeploysPage();
+    return;
+  }
+  try {
+    await api("/api/external-apps", {
+      method: "POST",
+      body: JSON.stringify({ name, url, description: externalAppDesc.trim() || undefined }),
+    });
+    externalAppName = "";
+    externalAppUrl = "";
+    externalAppDesc = "";
+    externalAppNotice = "✅ " + t("外部应用已登记");
+    await loadExternalApps();
+    drawDeploysPage();
+  } catch (e) {
+    externalAppNotice = errMessage(e, t("登记失败"));
+    drawDeploysPage();
+  }
+}
+
+async function removeExternalApp(id: string): Promise<void> {
+  await api(`/api/external-apps/${encodeURIComponent(id)}`, { method: "DELETE" });
+  await loadExternalApps();
+  drawDeploysPage();
+}
+
+function externalAppsSection(): TemplateResult {
+  void loadExternalApps();
+  return html`<section class="card deploy-ext-section">
+    <h3 style="font-size:1rem;margin:.8rem 0 .4rem">${t("外部应用（历史系统接入）")}</h3>
+    <div class="deploy-ext-form" style="display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.6rem">
+      <input .value=${externalAppName} @input=${(e: Event) => { externalAppName = (e.target as HTMLInputElement).value; }} placeholder=${t("应用名称")} style="width:150px;padding:.35rem .5rem;border:1px solid #e4e7ec;border-radius:6px;font-size:.85rem" />
+      <input .value=${externalAppUrl} @input=${(e: Event) => { externalAppUrl = (e.target as HTMLInputElement).value; }} placeholder=${t("https://历史系统地址")} style="width:240px;padding:.35rem .5rem;border:1px solid #e4e7ec;border-radius:6px;font-size:.85rem" />
+      <input .value=${externalAppDesc} @input=${(e: Event) => { externalAppDesc = (e.target as HTMLInputElement).value; }} placeholder=${t("描述")} style="width:180px;padding:.35rem .5rem;border:1px solid #e4e7ec;border-radius:6px;font-size:.85rem" />
+      <button class="btn" type="button" @click=${() => void registerExternalApp()}>${t("登记")}</button>
+    </div>
+    ${externalAppNotice ? html`<div class="notice" style="font-size:.82rem;margin-bottom:.4rem">${externalAppNotice}</div>` : nothing}
+    ${externalApps.length
+      ? html`<table style="width:100%;border-collapse:collapse;font-size:.85rem">
+          <tr><th style="text-align:left;padding:.4rem .5rem;border-bottom:1px solid #eef1f6">${t("名称")}</th><th style="text-align:left;padding:.4rem .5rem;border-bottom:1px solid #eef1f6">${t("地址")}</th><th style="text-align:left;padding:.4rem .5rem;border-bottom:1px solid #eef1f6">${t("操作")}</th></tr>
+          ${externalApps.map((a) => html`<tr>
+            <td style="padding:.4rem .5rem;border-bottom:1px solid #eef1f6">${a.name}${a.description ? html`<span class="muted" style="color:#6b7280;font-size:.75rem"> — ${a.description}</span>` : nothing}</td>
+            <td style="padding:.4rem .5rem;border-bottom:1px solid #eef1f6"><a href=${a.url} target="_blank" rel="noopener">${a.url}</a></td>
+            <td style="padding:.4rem .5rem;border-bottom:1px solid #eef1f6"><button class="btn" type="button" @click=${() => void removeExternalApp(a.id)}>${t("移除")}</button></td>
+          </tr>`)}
+        </table>`
+      : html`<div class="muted" style="color:#6b7280;font-size:.82rem">${t("暂无外部应用——登记历史系统入口")}</div>`}
+  </section>`;
+}
 let deployPageHost: HTMLElement | null = null;
 let deployMenuId: string | null = null;
 let activeDeploy: DeploymentView | null = null;
@@ -292,8 +361,9 @@ function drawDeploysPage(): void {
         ...(rows.length
           ? rows.map(deploymentRow)
           : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
+        externalAppsSection(),
       ]
-    : [];
+    : [externalAppsSection()];
   render(
     html`
       ${listPageTpl({

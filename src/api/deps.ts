@@ -91,6 +91,7 @@ export interface ServerDeps {
   rateLimiter?: RateLimiter;
   sessions?: SessionStore;
   llmApiKeys?: DurableMap<LlmApiKeyRecord>;
+  externalApps?: DurableMap<ExternalAppRecord>;
   llmBudgets?: DurableMap<LlmBudgetRecord>;
   auditLog?: AuditLog;
   errors?: ErrorLog;
@@ -142,4 +143,13 @@ export interface LlmApiKeyRecord {
 export interface LlmBudgetRecord {
   usdPerWindow: number;
   windowMs: number;
+}
+
+export interface ExternalAppRecord {
+  name: string;
+  url: string;
+  description?: string;
+  scope?: string;
+  createdBy: string;
+  createdAt: number;
 }

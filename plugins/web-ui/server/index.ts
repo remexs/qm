@@ -1385,9 +1385,22 @@ const routeRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return relay(res, r);
     }
 
+    if (method === "GET" && path === "/api/external-apps") {
+      const r = await coreFetch("GET", `/v1/external-apps`);
+      return relay(res, r);
+    }
+    if (method === "POST" && path === "/api/external-apps") {
+      const body = await readBody(req);
+      const r = await coreFetch("POST", `/v1/external-apps`, body);
+      return relay(res, r);
+    }
+    const extDelete = path.match(/^\/api\/external-apps\/([^/]+)$/);
+    if (method === "DELETE" && extDelete) {
+      const r = await coreFetch("DELETE", `/v1/external-apps/${encodeURIComponent(decodeURIComponent(extDelete[1]!))}`);
+      return relay(res, r);
+    }
     if (method === "GET" && path === "/api/deployments") {
-      const r = await coreFetch("GET", `/v1/deployments?principalId=${encodeURIComponent(user)}`);
-      if (r.status !== 200) {
+      const r = await coreFetch("GET", `/v1/deployments?principalId=${encodeURIComponent(user)}`);      if (r.status !== 200) {
         return relay(res, r);
       }
       let deployments: Array<Record<string, unknown>>;
