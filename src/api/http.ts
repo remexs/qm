@@ -3,7 +3,12 @@ import { verifySignature, type SourceAuth, SOURCE_AUTH_REPLAY_WINDOW_MS } from "
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const data = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
+    "access-control-allow-headers": "content-type,authorization,x-timestamp,x-signature,x-portal-identity,x-agent-capability,x-admin-actor,x-llm-scope",
+  });
   res.end(data);
 }
 

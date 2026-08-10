@@ -459,6 +459,15 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   server.maxConnections = 1024;
 
   async function front(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
+        "access-control-allow-headers": "content-type,authorization,x-timestamp,x-signature,x-portal-identity,x-agent-capability,x-admin-actor,x-llm-scope",
+      });
+      res.end();
+      return;
+    }
     const base = baseCtx(req, res, wiring);
     if (await proxyDeploymentSubdomain(base)) return;
     if (await dispatch(rawRoutes, base)) return;

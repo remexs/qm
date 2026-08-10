@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外部系统 · 工地审批流程对接</title>
+<style>
+  :root { --bg:#f3f5f9; --card:#fff; --ink:#1f2937; --muted:#6b7280; --ok:#16723a; --blue:#2563eb; --warn:#b54708; --border:#e4e7ec; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); padding:2rem; max-width:1100px; margin:0 auto; }
+  h1 { font-size:1.4rem; margin-bottom:.3rem; }
+  .sub { color:var(--muted); font-size:.85rem; margin-bottom:1.2rem; }
+  .panel { background:var(--card); border-radius:12px; padding:1.1rem 1.2rem; box-shadow:0 1px 3px rgba(0,0,0,.06); margin-bottom:1.2rem; }
+  .row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin-bottom:.6rem; }
+  .row label { font-size:.85rem; color:var(--muted); min-width:70px; }
+  input, select, textarea { padding:.45rem .6rem; border:1px solid var(--border); border-radius:6px; font-size:.85rem; }
+  button { padding:.45rem .9rem; border:0; border-radius:6px; background:var(--blue); color:#fff; font-size:.85rem; cursor:pointer; }
+  button.ghost { background:#eef1f6; color:var(--ink); }
+  button.ok { background:var(--ok); }
+  button.warn { background:var(--warn); }
+  button:disabled { opacity:.5; cursor:default; }
+  .notice { padding:.6rem .8rem; border-radius:8px; font-size:.85rem; margin-bottom:.8rem; }
+  .notice.ok { background:#ecfdf5; color:var(--ok); }
+  .notice.err { background:#fef2f2; color:#b42318; }
+  table { width:100%; border-collapse:collapse; font-size:.85rem; }
+  th, td { padding:.55rem .7rem; text-align:left; border-bottom:1px solid #eef1f6; }
+  th { background:#f9fafb; color:var(--muted); }
+  .badge { display:inline-block; padding:.12rem .5rem; border-radius:999px; font-size:.75rem; }
+  .badge.run { background:#eff6ff; color:var(--blue); }
+  .badge.ok { background:#ecfdf5; color:var(--ok); }
+  .badge.warn { background:#fefce8; color:var(--warn); }
+  .steps { display:flex; gap:.4rem; flex-wrap:wrap; margin-top:.5rem; }
+  .step { padding:.2rem .6rem; border-radius:999px; font-size:.75rem; background:#f1f5f9; color:var(--muted); }
+  .step.cur { background:var(--blue); color:#fff; }
+  .step.done { background:#ecfdf5; color:var(--ok); }
+  .progress { display:flex; gap:.3rem; margin-top:.6rem; }
+  .progress i { flex:1; height:6px; border-radius:3px; background:#eef1f6; }
+  .progress i.done { background:var(--ok); }
+  .progress i.cur { background:var(--blue); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .modal .box { background:#fff; border-radius:12px; padding:1.2rem; width:420px; max-width:92vw; }
+  .modal textarea { width:100%; min-height:80px; margin:.4rem 0; }
+  .modal .btns { display:flex; gap:.5rem; justify-content:flex-end; }
+  .muted { color:var(--muted); font-size:.78rem; }
+</style>
+</head>
+<body>
+<h1>🏗️ 外部系统 · 工地审批流程对接</h1>
+<div class="sub">独立前端工程——通过 qm API（签名认证）驱动「工地审批」工作流：创建任务 / 推进环节 / 退回 / 决定</div>
+
+<div class="panel">
+  <div class="row">
+    <label>QM API</label><input id="apiBase" value="http://127.0.0.1:8080" style="width:180px">
+    <label>签名密钥</label><input id="apiSecret" type="password" value="" style="width:260px" placeholder="CORE_SIGNING_SECRET">
+    <button id="btnSave">保存配置</button>
+    <span class="muted">（生产环境：签名密钥应存于外部系统服务端——此处演示放前端）</span>
+  </div>
+  <div class="row">
+    <label>操作身份</label>
+    <select id="principal">
+      <option value="kance-manager">kance-manager（工地管理员）</option>
+      <option value="kance-surveyor">kance-surveyor（勘察科员）</option>
+      <option value="kance-chief">kance-chief（勘察部长）</option>
+      <option value="zhili-agent">zhili-agent（治理坐席员）</option>
+      <option value="zhili-chief" selected>zhili-chief（治理部长）</option>
+    </select>
+    <button id="btnLoad">加载流程与任务</button>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="row">
+    <label>流程</label>
+    <select id="workflow" style="min-width:220px"></select>
+    <label>项目</label>
+    <select id="project" style="min-width:220px"></select>
+    <label>标题</label><input id="taskTitle" placeholder="如：工地E施工备案审批" style="width:220px">
+    <button id="btnCreate">创建任务</button>
+  </div>
+  <div id="createNotice"></div>
+</div>
+
+<div class="panel">
+  <h2 style="font-size:1rem;margin-bottom:.8rem">任务看板（外部系统视角）</h2>
+  <div id="notice"></div>
+  <table>
+    <thead><tr><th>任务</th><th>流程</th><th>当前环节</th><th>负责人</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
+    <tbody id="taskRows"></tbody>
+  </table>
+</div>
+
+<div class="modal hidden" id="modal">
+  <div class="box">
+    <h3 id="modalTitle" style="margin-bottom:.5rem"></h3>
+    <div class="muted" id="modalMeta" style="margin-bottom:.5rem"></div>
+    <textarea id="modalText" placeholder="环节结论 / 内容"></textarea>
+    <div class="btns">
+      <button class="ghost" id="btnCancel">取消</button>
+      <button class="ok" id="btnConfirm">确认</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
