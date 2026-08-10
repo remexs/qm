@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qm 系统操作手册</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --ink:#1f2937; --muted:#6b7280; --blue:#2563eb; --green:#16723a; --orange:#b54708; --red:#b42318; --border:#e4e7ec; --code:#f1f5f9; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); line-height:1.7; padding:0 0 4rem; }
+  header { background:linear-gradient(135deg,#1e3a8a,#2563eb); color:#fff; padding:3rem 2rem 2.5rem; }
+  header h1 { font-size:2rem; margin-bottom:.4rem; }
+  header p { opacity:.85; font-size:.95rem; }
+  .wrap { max-width:960px; margin:0 auto; padding:0 1.2rem; }
+  nav.toc { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.2rem 1.4rem; margin:1.5rem 0; }
+  nav.toc h2 { font-size:1.05rem; margin-bottom:.6rem; color:var(--blue); }
+  nav.toc ol { padding-left:1.3rem; }
+  nav.toc a { color:var(--ink); text-decoration:none; }
+  nav.toc a:hover { color:var(--blue); }
+  section { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.4rem 1.6rem; margin:1.2rem 0; }
+  h2 { font-size:1.3rem; color:#111827; margin-bottom:.8rem; border-bottom:2px solid #eef1f6; padding-bottom:.4rem; }
+  h3 { font-size:1.05rem; color:var(--blue); margin:1rem 0 .4rem; }
+  h4 { font-size:.95rem; margin:.8rem 0 .3rem; }
+  p, li { font-size:.9rem; color:#374151; }
+  ul, ol { padding-left:1.4rem; }
+  code { background:var(--code); border-radius:4px; padding:.1rem .35rem; font-size:.83rem; font-family:"SF Mono",Consolas,monospace; }
+  pre { background:#0f172a; color:#e2e8f0; border-radius:8px; padding:.9rem 1rem; overflow-x:auto; font-size:.8rem; margin:.5rem 0; }
+  pre code { background:none; color:inherit; padding:0; }
+  table { width:100%; border-collapse:collapse; margin:.6rem 0; font-size:.86rem; }
+  th, td { padding:.5rem .7rem; text-align:left; border-bottom:1px solid #eef1f6; }
+  th { background:#f9fafb; color:var(--muted); }
+  .tip { background:#eff6ff; border-left:3px solid var(--blue); padding:.6rem .9rem; border-radius:6px; margin:.6rem 0; font-size:.85rem; }
+  .warn { background:#fefce8; border-left:3px solid var(--orange); padding:.6rem .9rem; border-radius:6px; margin:.6rem 0; font-size:.85rem; }
+  .ok { color:var(--green); font-weight:600; }
+  .badge { display:inline-block; padding:.1rem .5rem; border-radius:999px; font-size:.75rem; background:#eff6ff; color:var(--blue); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>📘 qm 系统操作手册</h1>
+    <p>多部门协同办公 · 工作流引擎 · 应用部署 · 外部系统接入 · LLM 统一管理 —— 完整操作指南</p>
+  </div>
+</header>
+
+<div class="wrap">
+<nav class="toc">
+  <h2>目录</h2>
+  <ol>
+    <li><a href="#s1">快速开始（启动系统）</a></li>
+    <li><a href="#s2">系统架构与访问入口</a></li>
+    <li><a href="#s3">登录与身份</a></li>
+    <li><a href="#s4">多部门协作（成员 / 项目 / 流程）</a></li>
+    <li><a href="#s5">任务看板与流程推进</a></li>
+    <li><a href="#s6">流程管理（YAML 配置）</a></li>
+    <li><a href="#s7">内部应用（部署）</a></li>
+    <li><a href="#s8">外部系统接入（外部应用）</a></li>
+    <li><a href="#s9">LLM 网关与用量管理（AI 能力）</a></li>
+    <li><a href="#s10">管理后台（Admin）</a></li>
+    <li><a href="#s11">模型配置（DeepSeek / 自定义供应商）</a></li>
+    <li><a href="#s12">常用工具（文件 / 密钥库 / 记忆 / 技能 / 定时任务）</a></li>
+    <li><a href="#s13">故障排查</a></li>
+  </ol>
+</nav>
+
+<section id="s1">
+  <h2>1. 快速开始（启动系统）</h2>
+  <h3>前置</h3>
+  <ul>
+    <li>Postgres（Docker）：<code>docker compose -f /home/remexs/postgres/docker-compose.yml up -d</code></li>
+    <li>环境配置：<code>.env</code>（模型 key / 签名密钥 / 汉化 / 管理员）</li>
+  </ul>
+  <h3>一键启动所有服务</h3>
+  <pre><code>bash scripts/qm-restart.sh</code></pre>
+  <table>
+    <tr><th>服务</th><th>端口</th><th>用途</th></tr>
+    <tr><td>core</td><td>8080</td><td>核心 API（认证/工作流/部署/LLM）</td></tr>
+    <tr><td>web-ui</td><td>8096</td><td>主界面（任务/项目/聊天/文件/应用）</td></tr>
+    <tr><td>admin</td><td>8090</td><td>管理台（治理/用量/外部应用授权）</td></tr>
+    <tr><td>portal</td><td>8098</td><td>统一入口（反代 web-ui/admin）</td></tr>
+  </table>
+  <div class="tip">core 启动较慢（WSL 环境 60-120s）——等 <code>[qm] listening on :8080</code> 出现即可。</div>
+</section>
+
+<section id="s2">
+  <h2>2. 系统架构与访问入口</h2>
+  <h3>架构</h3>
+  <pre><code>┌─────────────────────────────────────────────────┐
+│  web-ui(8096)  admin(8090)  portal(8098)  auth │
+│         │              │                       │
+│         └──────────────┼───────────────────────┤
+│                     core(8080)                  │
+│   ┌─────────┬─────────┼─────────┬────────────┐ │
+│   │ 工作流   │ 部署    │ LLM 网关 │ 沙箱/凭证   │ │
+│   │ tasks    │ deploy  │ chat/com │ sandbox    │ │
+│   └─────────┴─────────┴─────────┴────────────┘ │
+└─────────────────────────────────────────────────┘
+        ▲ 签名/授权认证                ▲ Docker 应用/沙箱
+   外部系统（API key）                Postgres(weclaw)</code></pre>
+  <h3>访问入口</h3>
+  <ul>
+    <li>主界面：<code>http://127.0.0.1:8096/</code></li>
+    <li>管理台：<code>http://127.0.0.1:8090/</code></li>
+    <li>统一入口：<code>http://127.0.0.1:8098/</code></li>
+    <li>外部系统示例：<code>http://127.0.0.1:8099/</code></li>
+  </ul>
+</section>
+
+<section id="s3">
+  <h2>3. 登录与身份</h2>
+  <h3>开发模式（本环境）</h3>
+  <ul>
+    <li>web-ui：登录页输入主体（如 <code>zhili-chief</code>）→ 继续</li>
+    <li>admin：cookie 身份（<code>admin=zhili-chief</code>——已授权 org_admin）</li>
+  </ul>
+  <h3>界面语言</h3>
+  <div class="tip">由 <code>.env</code> 的 <code>QM_LOCALE=zh-CN</code> 控制（统一中文）——临时切换：URL 加 <code>?locale=zh-CN</code>。</div>
+  <h3>Admin 权限</h3>
+  <p>admin 权限来自 <b>grants</b>（<code>ADMIN_GRANTS</code> env / <code>admin_grants</code> 表——<code>org_admin</code> 角色）——不是密码，可授予/撤销。</p>
+  <h3>Agent 回复语言</h3>
+  <p>组织 SOUL（admin 治理页）配置——本环境已加"始终用中文回复用户"。</p>
+</section>
+
+<section id="s4">
+  <h2>4. 多部门协作（成员 / 项目 / 流程）</h2>
+  <h3>成员（5 角色——勘察部×治理部）</h3>
+  <table>
+    <tr><th>角色</th><th>身份</th><th>部门</th></tr>
+    <tr><td>工地管理员</td><td>kance-manager</td><td>勘察部</td></tr>
+    <tr><td>勘察科员</td><td>kance-surveyor</td><td>勘察部</td></tr>
+    <tr><td>勘察部长</td><td>kance-chief</td><td>勘察部</td></tr>
+    <tr><td>治理坐席员</td><td>zhili-agent</td><td>治理部</td></tr>
+    <tr><td>治理部长</td><td>zhili-chief</td><td>治理部</td></tr>
+  </table>
+  <h3>项目</h3>
+  <ul>
+    <li>web-ui「项目」→ 新建（owner 自动成为成员）→ 添加成员</li>
+    <li>项目 scope：<code>group:web-project-&lt;项目id&gt;</code></li>
+  </ul>
+  <h3>流程（workflows——配置化）</h3>
+  <table>
+    <tr><th>流程</th><th>环节</th></tr>
+    <tr><td>工地审批（串行）</td><td>备案→现场勘察→部长审批→转治理部→资质审核→最终审批</td></tr>
+    <tr><td>工地审批（并行·多部门）</td><td>备案→<b>并行核查</b>（现场核查/合规审查两分支）→最终审批</td></tr>
+  </table>
+</section>
+
+<section id="s5">
+  <h2>5. 任务看板与流程推进</h2>
+  <h3>任务看板（web-ui → 任务）</h3>
+  <ul>
+    <li>顶部：<b>项目选择 + 流程选择（级联）</b>——选流程显示对应列</li>
+    <li>看板列：<b>动态</b>（按流程定义生成——含并行分支步骤）+ 已通过/已退回</li>
+    <li>列表 / 看板切换、我的任务</li>
+  </ul>
+  <h3>创建任务</h3>
+  <ol>
+    <li>「新建任务」→ 选项目 / 流程 / 填标题 → 创建</li>
+    <li>任务进入第一环节（如备案——负责人 kance-manager）</li>
+  </ol>
+  <h3>推进环节（多部门角色）</h3>
+  <ol>
+    <li>切换登录对应角色（备案→kance-manager、勘察→kance-surveyor…）</li>
+    <li>打开任务 → 「推进环节」→ 填写本环节内容/材料</li>
+    <li>「请求 agent 审核」（agentReview 环节）→ 等 agent 意见 → 填入/确认</li>
+    <li>「确认推进」→ 进入下一环节</li>
+  </ol>
+  <h3>并行流程</h3>
+  <ul>
+    <li>推进到「并行核查」→ 生成<b>分支子任务</b>（现场核查 / 合规审查）</li>
+    <li>各分支子任务独立推进（各角色）→ 全部完成 → <b>自动汇合</b> → 父任务进入最终审批</li>
+  </ul>
+  <h3>退回 / 决定</h3>
+  <ul>
+    <li><b>退回</b>（return）：环节级回退（材料补充）——可重新推进</li>
+    <li><b>决定</b>（通过/拒绝）：仅<b>最终审批</b>环节（后端强制）——终局</li>
+    <li>自动通过：最终环节推进后 <code>finalAction: auto-approve</code></li>
+  </ul>
+  <h3>状态</h3>
+  <table>
+    <tr><th>状态</th><th>含义</th></tr>
+    <tr><td>in_review</td><td>审批中（可推进）</td></tr>
+    <tr><td>branching</td><td>分支中（并行——等待子任务）</td></tr>
+    <tr><td>returned</td><td>已退回（可重新推进）</td></tr>
+    <tr><td>approved / rejected</td><td>终局</td></tr>
+  </table>
+</section>
+
+<section id="s6">
+  <h2>6. 流程管理（YAML 配置）</h2>
+  <h3>注册流程</h3>
+  <pre><code>id: site-approval
+name: 工地审批
+steps:
+  - id: filing
+    name: 备案
+    assignee: kance-manager
+    agentReview: true
+  - id: survey
+    name: 现场勘察
+    assignee: kance-surveyor
+    agentReview: true
+  ...
+finalAction: auto-approve</code></pre>
+  <h3>并行分支（YAML）</h3>
+  <pre><code>  - id: parallel-check
+    name: 并行核查
+    parallel:
+      - branch: 现场核查（勘察部）
+        steps:
+          - id: survey
+            name: 现场勘察
+            assignee: kance-surveyor
+            agentReview: true
+          - id: chief_review
+            name: 部长审批
+            assignee: kance-chief
+            agentReview: true
+      - branch: 合规审查（治理部）
+        steps: [ ... ]</code></pre>
+  <div class="tip">流程 100% 配置化（workflows 表）——注册新流程后看板列自动适应（零代码）。</div>
+  <h3>操作入口</h3>
+  <p>项目页 →「流程管理」tab → 列表 / 注册 / 编辑（YAML 弹窗）/ 删除。</p>
+</section>
+
+<section id="s7">
+  <h2>7. 内部应用（部署）</h2>
+  <h3>部署方式</h3>
+  <ul>
+    <li><b>Agent 对话部署</b>（官方通道）：对话"帮我部署一个应用…"→ agent 写文件（沙箱）→ publish → Docker</li>
+    <li><b>API 部署</b>：签名 POST /v1/deployments（文件直传）</li>
+  </ul>
+  <h3>部署镜像</h3>
+  <div class="tip">支持 node / python 应用（<code>DEPLOY_IMAGE</code> 可配——默认 qm-deploy-node:latest）。部署容器只有 node——如需 python 请用 node 静态服务器或配镜像。</div>
+  <h3>应用管理</h3>
+  <ul>
+    <li>web-ui「应用」页：列表 / 状态 / 访问（/d/路径）/ 归档</li>
+    <li>项目页应用 tab：项目中的应用（RUNNING / MANAGE）</li>
+    <li>归档=销毁容器+保留审计（可恢复）</li>
+  </ul>
+  <h3>示例</h3>
+  <p>stats-panel（工地审批统计面板——9200）——动态统计 + AI 助手（调 qm 网关）。</p>
+</section>
+
+<section id="s8">
+  <h2>8. 外部系统接入（外部应用）</h2>
+  <h3>场景</h3>
+  <p>历史业务系统（不在 qm 托管）接入 qm 的工作流 + AI 能力——统一管理。</p>
+  <h3>接入步骤</h3>
+  <ol>
+    <li><b>登记</b>：web-ui「应用」→ 外部应用区块 → 名称/URL/描述 → 登记（幂等——同名/URL 409）</li>
+    <li><b>授权</b>：admin「系统 → 外部应用」→ 签发 Key（scope + 代理身份）——key 明文仅显示一次</li>
+    <li><b>调用</b>：外部系统持 <code>Bearer ext_xxx</code> 调 qm API（工作流 / AI）——scope 绑定、可撤销</li>
+  </ol>
+  <h3>外部系统可调 API</h3>
+  <table>
+    <tr><th>操作</th><th>API</th></tr>
+    <tr><td>查询流程</td><td>GET /v1/workflows</td></tr>
+    <tr><td>创建任务</td><td>POST /v1/tasks</td></tr>
+    <tr><td>推进</td><td>POST /v1/tasks/:id/advance</td></tr>
+    <tr><td>退回 / 决定</td><td>POST /v1/tasks/:id/return | /decide</td></tr>
+    <tr><td>AI 辅助</td><td>POST /v1/chat/completions</td></tr>
+  </table>
+  <h3>认证方式</h3>
+  <ul>
+    <li><b>API key</b>（推荐）：Bearer ext_xxx（签发/scope/撤销）</li>
+    <li>签名：source-auth（CORE_SIGNING_SECRET）</li>
+    <li>Portal 身份：mint token</li>
+  </ul>
+  <div class="warn">密钥存外部系统服务端（生产）——前端演示仅本地 localStorage。</div>
+  <h3>示例（external-workflow-app——8099）</h3>
+  <p>独立前端工程：签名认证 → 查询流程/项目 → 创建任务 → 推进（含 agent 审核）→ 退回/决定 → 看板。</p>
+</section>
+
+<section id="s9">
+  <h2>9. LLM 网关与用量管理（AI 能力）</h2>
+  <h3>LLM 网关（OpenAI 兼容）</h3>
+  <pre><code>POST /v1/chat/completions
+认证：Bearer（LLM key / 外部应用 ext key）或签名
+模型：deepseek-v4-flash / deepseek-v4-pro（或自定义）</code></pre>
+  <h3>API Key（签发/撤销）</h3>
+  <table>
+    <tr><th>操作</th><th>API</th></tr>
+    <tr><td>签发</td><td>POST /v1/llm/keys（scope 绑定）</td></tr>
+    <tr><td>列表 / 撤销</td><td>GET /v1/llm/keys | DELETE /v1/llm/keys/:id</td></tr>
+    <tr><td>预算</td><td>PUT /v1/llm/budgets/:scope（USD/窗口）</td></tr>
+  </table>
+  <h3>用量管理</h3>
+  <ul>
+    <li>统一账本：<code>session_llm_requests</code>（agent + 外部应用同一计量——token/成本/scope）</li>
+    <li>聚合：GET /v1/llm/usage（按 scope——调用/输入/输出/总 token/成本）</li>
+    <li>admin 看板：系统 → LLM 用量（范围/次数/token/成本）</li>
+    <li>预算控制：per-scope 超限 429（budget_exceeded）</li>
+  </ul>
+  <h3>部署应用集成 AI</h3>
+  <p>应用（如 stats-panel）server.js 调 <code>/v1/chat/completions</code>（Bearer key）→ AI 分析 → 用量进统一账本。</p>
+</section>
+
+<section id="s10">
+  <h2>10. 管理后台（Admin）</h2>
+  <h3>入口</h3>
+  <p><code>http://127.0.0.1:8090/</code>（zhili-chief——org_admin）</p>
+  <h3>功能模块</h3>
+  <table>
+    <tr><th>模块</th><th>用途</th></tr>
+    <tr><td>会话</td><td>各 scope 的对话/活动</td></tr>
+    <tr><td>治理</td><td>组织边界 / SOUL / 权限 / 模型 / 出网</td></tr>
+    <tr><td>LLM 用量</td><td>模型调用用量（token/成本——按 scope）</td></tr>
+    <tr><td>外部应用</td><td>外部应用授权管理（签发/撤销 key）</td></tr>
+    <tr><td>用户 / 密钥库 / 出网 / 审计</td><td>用户、凭据、网络、审计日志</td></tr>
+    <tr><td>模型供应商</td><td>模型 key 管理（DeepSeek 等）</td></tr>
+  </table>
+  <div class="tip">Admin 权限 = grants（ADMIN_GRANTS / admin_grants）——非密码。</div>
+</section>
+
+<section id="s11">
+  <h2>11. 模型配置（DeepSeek / 自定义供应商）</h2>
+  <ul>
+    <li>内置：deepseek-v4-flash / deepseek-v4-pro（opencode.ai/zen/go 网关——<code>OPENCODE_API_KEY</code>）</li>
+    <li>模型供应商管理：admin「模型供应商」（key 注册/管理）</li>
+    <li>自定义供应商：<code>PROVIDERS</code> env / admin 注册（baseUrl + 模型 + 价格）</li>
+  </ul>
+  <pre><code># .env
+OPENCODE_API_KEY=sk-xxx
+OPENAI_BASE_URL=https://opencode.ai/zen/go/v1
+DEPLOY_IMAGE=qm-deploy-node:latest</code></pre>
+</section>
+
+<section id="s12">
+  <h2>12. 常用工具</h2>
+  <table>
+    <tr><th>工具</th><th>用途</th></tr>
+    <tr><td>聊天</td><td>与 agent 对话（模型/工具/文件）</td></tr>
+    <tr><td>文件</td><td>文档/产物管理</td></tr>
+    <tr><td>密钥库</td><td>连接器/凭据（OAuth）</td></tr>
+    <tr><td>记忆</td><td>agent 持久记忆</td></tr>
+    <tr><td>技能</td><td>技能包（SKILL.md——Git 导入）</td></tr>
+    <tr><td>定时任务</td><td>cron 自动化（计划触发）</td></tr>
+  </table>
+</section>
+
+<section id="s13">
+  <h2>13. 故障排查</h2>
+  <table>
+    <tr><th>现象</th><th>排查/解决</th></tr>
+    <tr><td>core 未响应（admin 显示"后端未响应"）</td><td>等 core 就绪（WSL 60-120s）——<code>tail /tmp/qm-core.log</code></td></tr>
+    <tr><td>admin 显示"through the portal"</td><td>cookie 域不匹配——用 127.0.0.1 并设 <code>admin=zhili-chief</code></td></tr>
+    <tr><td>界面英文</td><td><code>QM_LOCALE=zh-CN</code>（.env）——或 URL <code>?locale=zh-CN</code></td></tr>
+    <tr><td>看板列不按流程</td><td>硬刷新（Ctrl+Shift+R）——缓存旧 JS</td></tr>
+    <tr><td>agent 回复英文</td><td>组织 SOUL 加"始终用中文回复"（admin 治理页）</td></tr>
+    <tr><td>部署失败（沙箱/端口）</td><td>沙箱镜像（qm-sandbox-local）+ 端口自动跳过（allocPort 检查）</td></tr>
+    <tr><td>外部系统 401</td><td>密钥配置（签名/API key）——localStorage 持久化</td></tr>
+    <tr><td>LLM 429</td><td>per-scope 预算超限——admin 调高预算</td></tr>
+  </table>
+  <h3>服务重启</h3>
+  <pre><code>bash scripts/qm-restart.sh   # 一键重启全部
+# 单独重启 core：
+p=$(ss -tlnp | grep ":8080 " | grep -oP 'pid=\K\d+' | head -1); [ -n "$p" ] && kill -9 $p
+setsid nohup node --env-file-if-exists=.env src/index.ts > /tmp/qm-core.log 2>&1 < /dev/null &</code></pre>
+</section>
+
+<footer style="text-align:center;color:var(--muted);font-size:.82rem;padding:1.5rem 0">
+  qm 系统操作手册 · fork 版（汉化 / 工作流 / 部署 / LLM 网关 / 外部应用）· 配置驱动（YAML/env/DB）
+</footer>
+</div>
+</body>
+</html>
