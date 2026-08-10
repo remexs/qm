@@ -4826,7 +4826,7 @@
       const SECTIONS = [
         { views: ["history", "slack", "judgments"] },
         { label: "Artifacts", views: ["files", "skills", "memory", "deployments", "crons"] },
-        { label: "System", views: ["metrics", "llm-usage"] },
+        { label: "System", views: ["metrics", "llm-usage", "external-apps"] },
         { label: "Admin", views: ["onboarding", "governance", "connectors", "users", "keychain", "egress", "audit"] },
         { label: "Insights", views: ["retention"] },
       ];
@@ -4874,7 +4874,7 @@
         "deployments",
       ]);
       const ORG_WIDE = new Set(["retention", "users", "keychain", "connectors", "judgments", "ackemoji"]);
-      const ENDPOINT = { history: "sessions", files: "files", live: "runs", "llm-usage": "llm/usage" };
+      const ENDPOINT = { history: "sessions", files: "files", live: "runs", "llm-usage": "llm/usage", "external-apps": "external-apps/keys" };
       const HISTORY_PAGE_SIZE = 50;
 
       const TRANSCRIPT_PAGE_SIZE = 500;
@@ -8163,6 +8163,7 @@
         ({
           metrics: renderMetrics,
           "llm-usage": renderLlmUsage,
+          "external-apps": renderExternalApps,
           egress: renderEgress,
           history: renderHistory,
           files: renderFiles,
@@ -8334,6 +8335,57 @@
           .catch((e) => {
             root.textContent = "Failed to load usage" + ": " + (e?.message ?? String(e));
           });
+      }
+      function renderExternalApps(root) {
+        Promise.all([api("GET", "/api/external-apps"), api("GET", "/api/external-apps/keys")])
+          .then(([appsD, keysD]) => {
+            const apps = appsD?.data?.apps ?? [];
+            const keys = keysD?.data?.keys ?? [];
+            const head = document.createElement("div");
+            head.className = "card head";
+            head.innerHTML = "<h1>External Apps</h1><p class=\"lead\">Legacy systems registered as apps — issue/revoke API keys to authorize them to drive workflows and AI</p>";
+            root.appendChild(head);
+            const table = document.createElement("table");
+            table.className = "table";
+            table.innerHTML = "<tr><th>App</th><th>URL</th><th>Key status</th><th>Actions</th></tr>";
+            for (const a of apps) {
+              const key = keys.find((k) => k.appId === a.id);
+              const tr = document.createElement("tr");
+              const status = key ? (key.revoked ? "revoked" : "active") : "no key";
+              tr.innerHTML =
+                "<td>" + (a.name || "") + "</td>" +
+                "<td><a href=\"" + (a.url || "") + "\" target=\"_blank\" rel=\"noopener\">" + (a.url || "") + "</a></td>" +
+                "<td>" + status + (key && key.scope ? " (scope " + key.scope + ")" : "") + "</td>" +
+                "<td>" +
+                (key ? "<button onclick=\"revokeExtKey('" + key.id + "')\">Revoke</button>" : "<button onclick=\"issueExtKey('" + a.id + "','" + (a.name || "") + "')\">Issue key</button>") +
+                "</td>";
+              table.appendChild(tr);
+            }
+            root.appendChild(table);
+            if (!apps.length) {
+              const p = document.createElement("p");
+              p.className = "lead";
+              p.textContent = "No external apps registered yet — register them on the web Apps page.";
+              root.appendChild(p);
+            }
+          })
+          .catch((e) => {
+            root.textContent = "Failed to load external apps: " + (e?.message ?? String(e));
+          });
+      }
+      async function issueExtKey(id, name) {
+        const scope = prompt("Scope for " + name + " (e.g. group:web-project-... or blank):", "");
+        const actorId = prompt("Acting principal for " + name + " (e.g. kance-manager):", "kance-manager");
+        if (actorId === null) return;
+        const r = await api("POST", "/api/external-apps/" + encodeURIComponent(id) + "/key", { scope: scope || undefined, actorId });
+        if (r.ok) alert("Key issued (shown once): " + (r.data?.key || ""));
+        else alert("Issue failed: " + JSON.stringify(r.data).slice(0, 120));
+        location.reload();
+      }
+      async function revokeExtKey(id) {
+        if (!confirm("Revoke this external app key?")) return;
+        await api("DELETE", "/api/external-apps/keys/" + encodeURIComponent(id));
+        location.reload();
       }
       function renderMetrics(root, d) {
         const phaseSel = urlToState().phase;

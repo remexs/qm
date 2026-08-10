@@ -55,6 +55,7 @@ const server = createServer(built.app, {
   llmApiKeys: built.llmApiKeys,
   llmBudgets: built.llmBudgets,
   externalApps: built.externalApps,
+  externalAppKeys: built.externalAppKeys,
   deviceFlowCutover: built.deviceFlowCutover,
   egressAudit: built.egressAudit,
   sessions: built.sessions,

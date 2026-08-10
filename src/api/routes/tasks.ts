@@ -11,6 +11,29 @@ function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
   return ctx.capability.actorId;
 }
 
+let externalKeyActor: string | null = null;
+
+function externalKeyPrincipal(ctx: ApiCtx): string | null {
+  const raw = ctx.req.headers["authorization"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value || !value.startsWith("Bearer ext_")) return null;
+  externalKeyActor = null;
+  return null;
+}
+
+async function resolveExternalKeyActor(ctx: ApiCtx, requested: string): Promise<string | null> {
+  const raw = ctx.req.headers["authorization"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value || !value.startsWith("Bearer ext_")) return null;
+  const { resolveExternalKey } = await import("./external-apps.ts");
+  const key = await resolveExternalKey(ctx);
+  if (!key) {
+    sendJson(ctx.res, 401, { error: "unauthorized", message: "invalid external app key" });
+    return null;
+  }
+  return key.actorId || requested;
+}
+
 async function listTasks(ctx: ApiCtx): Promise<void> {
   const requested = (ctx.url.searchParams.get("principalId") ?? "").trim();
   const principalId = capabilityPrincipal(ctx, requested);
@@ -30,7 +53,9 @@ async function listTasks(ctx: ApiCtx): Promise<void> {
 async function createTask(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const requested = typeof body.principalId === "string" ? body.principalId.trim() : "";
-  const principalId = capabilityPrincipal(ctx, requested);
+  const principalId = ctx.req.headers["authorization"]?.toString().startsWith("Bearer ext_")
+    ? await resolveExternalKeyActor(ctx, requested)
+    : capabilityPrincipal(ctx, requested);
   if (principalId === null) return;
   const projectId = typeof body.projectId === "string" ? body.projectId.trim() : "";
   const title = typeof body.title === "string" ? body.title.trim() : "";

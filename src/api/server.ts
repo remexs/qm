@@ -214,6 +214,8 @@ async function gate(
   } else if (requiredAud) {
     sendJson(res, 401, { error: "unauthorized", message: `${requiredAud} capability token required` });
     return null;
+  } else if (req.headers["authorization"]?.toString().startsWith("Bearer ext_")) {
+    void 0;
   } else if (
     !(await verifyOrReject(
       req,
@@ -474,7 +476,8 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const matched = findRoute(apiRoutes, base.method, base.pathname);
     const routeAuth = matched?.route.auth;
     const acceptsSourceAuth = !matched || routeAuth === "source" || routeAuth === "either";
-    if (wiring.secret && !capabilityFromHeaders(req) && routeAuth !== "public" && acceptsSourceAuth) {
+    const extKeyAuth = req.headers["authorization"]?.toString().startsWith("Bearer ext_");
+    if (wiring.secret && !capabilityFromHeaders(req) && !extKeyAuth && routeAuth !== "public" && acceptsSourceAuth) {
       const timestamp = Number(req.headers["x-timestamp"] ?? 0);
       if (
         !Number.isFinite(timestamp) ||

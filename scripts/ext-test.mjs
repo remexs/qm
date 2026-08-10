@@ -1,0 +1,12 @@
+import { readFileSync } from "node:fs";
+import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
+import { withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
+const envSecret = readFileSync(".env", "utf8").match(/^CORE_SIGNING_SECRET=(.+)$/m)?.[1]?.trim();
+const secret = envSecret ?? "test-secret-123";
+const body = JSON.stringify({ name: "工地审批外部系统", url: "http://127.0.0.1:8099", description: "历史业务系统" });
+const path = withSourceAuthNonce("/v1/external-apps", secret);
+const headers = signedRequestHeaders(secret, "POST", path, body, { "content-type": "application/json" });
+const r = await fetch(`http://127.0.0.1:8080${path}`, { method: "POST", headers, body });
+console.log("POST:", r.status, (await r.text()).slice(0, 150));
+const r2 = await fetch(`http://127.0.0.1:8080${withSourceAuthNonce("/v1/external-apps", secret)}`, { headers: signedRequestHeaders(secret, "GET", withSourceAuthNonce("/v1/external-apps", secret), "", {}) });
+console.log("GET:", r2.status, (await r2.text()).slice(0, 150));

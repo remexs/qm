@@ -358,6 +358,26 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!principal) return json(res, 401, { error: "signed_out" });
     return forward(req, res, principal, "GET", "/v1/admin/scopes");
   }
+  if (pathname.startsWith("/api/external-apps")) {
+    if (!principal) return json(res, 401, { error: "signed_out" });
+    const rest = pathname.slice("/api/external-apps".length);
+    if (method === "GET" && rest === "") return forward(req, res, principal, "GET", "/v1/external-apps");
+    if (method === "POST" && rest === "") {
+      const body = await readBody(req);
+      return forward(req, res, principal, "POST", "/v1/external-apps", body);
+    }
+    if (method === "GET" && rest === "/keys") return forward(req, res, principal, "GET", "/v1/external-apps/keys");
+    if (method === "POST" && rest.endsWith("/key")) {
+      const id = decodeURIComponent(rest.slice(1, -"/key".length));
+      const body = await readBody(req);
+      return forward(req, res, principal, "POST", `/v1/external-apps/${encodeURIComponent(id)}/key`, body);
+    }
+    if (method === "DELETE" && rest.startsWith("/keys/")) {
+      const kid = decodeURIComponent(rest.slice("/keys/".length));
+      return forward(req, res, principal, "DELETE", `/v1/external-apps/keys/${encodeURIComponent(kid)}`);
+    }
+    return json(res, 404, { error: "not_found" });
+  }
   if (method === "GET" && pathname === "/api/llm/usage") {
     if (!principal) return json(res, 401, { error: "signed_out" });
     return forward(req, res, principal, "GET", `/v1/llm/usage${url.search}`);

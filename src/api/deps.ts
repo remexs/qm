@@ -92,6 +92,7 @@ export interface ServerDeps {
   sessions?: SessionStore;
   llmApiKeys?: DurableMap<LlmApiKeyRecord>;
   externalApps?: DurableMap<ExternalAppRecord>;
+  externalAppKeys?: DurableMap<ExternalAppKeyRecord>;
   llmBudgets?: DurableMap<LlmBudgetRecord>;
   auditLog?: AuditLog;
   errors?: ErrorLog;
@@ -152,4 +153,13 @@ export interface ExternalAppRecord {
   scope?: string;
   createdBy: string;
   createdAt: number;
+}
+
+export interface ExternalAppKeyRecord {
+  appId: string;
+  scope?: string;
+  actorId?: string;
+  createdBy: string;
+  createdAt: number;
+  revoked: boolean;
 }
