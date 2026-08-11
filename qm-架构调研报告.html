@@ -284,7 +284,41 @@ mode: denylist（黑名单）/ allowlist（白名单）</code></pre>
 
 <section id="mcp-vs">
   <h2>10 MCP vs skill+CLI：设计取舍分析</h2>
-  <h3>10.1 为什么 qm 不做入向 MCP（设计目的）</h3>
+  <h3>10.1 入向 MCP 概念澄清（客户端 vs 服务器）</h3>
+  <p>MCP（Model Context Protocol）有<strong>两个方向</strong>——调研中需区分清楚：</p>
+  <pre><code>入向 MCP（qm 是【客户端】——消费方）——目前无
+  qm agent ──tools/list──> 外部 MCP 服务器（GitHub/数据库/业务系统…）
+       └──tools/call──> 调用服务器暴露的工具
+       （查询数据 / 执行命令 / 业务操作——取决于服务器实现）
+
+出向 MCP（qm 是【服务器】——提供方）——已有（claude-harness.ts:437）
+  qm 把自己的工具包装成 MCP 服务器
+  子 agent（Claude Code）──> 调用 qm 的工具</code></pre>
+  <table>
+    <tr><th></th><th>入向 MCP（无——需新增）</th><th>出向 MCP（有）</th></tr>
+    <tr><td>qm 角色</td><td>客户端（消费外部工具）</td><td>服务器（提供自己工具）</td></tr>
+    <tr><td>谁调用谁</td><td>qm 调用外部服务器工具</td><td>子 agent 调用 qm 工具</td></tr>
+    <tr><td>工具来源</td><td>外部服务器动态暴露（tools/list 发现）</td><td>qm 内置</td></tr>
+  </table>
+  <h3>10.2 入向 MCP 的安全缺陷（外部执行不可控）</h3>
+  <p><strong>核心问题</strong>：入向 MCP 调用一旦允许（如外部服务器暴露了"删除数据"工具）——<strong>执行发生在外部服务器侧——qm 无法控制实际动作</strong>：</p>
+  <pre><code>qm agent → tools/call("删除数据", 参数) → 外部 MCP 服务器
+                                               ↓
+                                    外部执行删除（发生在 qm 沙箱外）
+                                    —— qm 看不到执行过程、拦不住副作用</code></pre>
+  <table>
+    <tr><th>层面</th><th>qm 能控制吗</th><th>说明</th></tr>
+    <tr><td>是否连接该服务器</td><td><span class="tag tag-yes">能</span></td><td>白名单/注册（不注册连不上）</td></tr>
+    <tr><td>是否允许调用某工具</td><td><span class="tag tag-part">部分</span></td><td>工具级授权（可拒绝"删除"类调用——事前拒绝）</td></tr>
+    <tr><td>调用参数/返回值/审计</td><td><span class="tag tag-yes">能</span></td><td>调用记录可见、可留痕</td></tr>
+    <tr><td><strong>外部实际执行</strong></td><td><span class="tag tag-no">不能</span></td><td>执行在服务器侧——qm 看不到</td></tr>
+    <tr><td><strong>执行副作用</strong></td><td><span class="tag tag-no">不能</span></td><td>外部服务器内部行为——qm 不知道</td></tr>
+    <tr><td><strong>执行前拦截</strong></td><td><span class="tag tag-no">不能</span></td><td>无法像命令策略那样在执行前正则拦截</td></tr>
+  </table>
+  <div class="verdict">
+    <strong>结论：入向 MCP 一旦允许调用危险工具——qm 只能"事前拒绝调用"（工具级授权），拦不住"调用后的外部执行"</strong>——删除就删了。这是信任边界问题的本质：外部执行权与 qm 安全模型（沙箱+策略+凭证全部可控）根本冲突。
+  </div>
+  <h3>10.3 为什么 qm 不做入向 MCP（设计目的）</h3>
   <table>
     <tr><th>维度</th><th>MCP 入向扩展</th><th>skill + CLI</th></tr>
     <tr><td>信任边界</td><td>外部进程/网络服务——任意工具暴露——信任不可控</td><td>CLI 装进沙箱——隔离内执行——信任清晰</td></tr>
@@ -294,12 +328,13 @@ mode: denylist（黑名单）/ allowlist（白名单）</code></pre>
     <tr><td>依赖</td><td>常驻服务器进程/网络协议</td><td>零常驻（文本+二进制）——无协议依赖</td></tr>
     <tr><td>确定性</td><td>工具行为外部定义</td><td>CLI 结果结构化（配合规则校验）</td></tr>
   </table>
-  <h3>10.2 核心取舍</h3>
+  <h3>10.4 核心取舍（明确设计目的）</h3>
   <div class="verdict">
-    qm 的设计选择<strong>【安全可控 &gt; 生态便利】</strong>：外部执行权（MCP）与沙箱信任边界冲突 → 把能力收进沙箱（skill 知识 + CLI 操作）——可控/可审计。<br>
-    <strong>代价</strong>：MCP 生态（现成服务器）不能直连；外部系统集成需写 CLI 包装器。
+    <strong>qm 的设计目的 = 【安全可控 &gt; 生态便利】</strong>：外部执行权（MCP——执行不可控）与沙箱信任边界冲突 → 把能力收进沙箱（skill 知识 + CLI 操作）——<strong>一切操作过策略、凭证集中、可审计</strong>。<br>
+    <strong>代价</strong>：MCP 生态（现成服务器）不能直连；外部系统集成需写 CLI 包装器。<br>
+    <strong>缓解方案（若未来要做入向 MCP）</strong>：工具级白名单（只允许读类）+ 服务器白名单（受信任）+ 桥接代理（策略/审计）——但治标不治本（信任是前提）。
   </div>
-  <h3>10.3 诚实评价</h3>
+  <h3>10.5 诚实评价</h3>
   <table>
     <tr><th></th><th>价值</th><th>qm 取舍</th></tr>
     <tr><td>MCP</td><td>标准协议（生态互通）、动态发现、外部系统直接暴露</td><td>安全第一、简单（无协议层）、审计</td></tr>
@@ -325,7 +360,7 @@ mode: denylist（黑名单）/ allowlist（白名单）</code></pre>
     <tr><td>知识库</td><td>技能 SKILL.md 承载（版本化）/ 独立知识条目 + 检索（RAG）</td></tr>
     <tr><td>文件证据链</td><td>文件-任务-环节关联（材料/依据/审计）</td></tr>
     <tr><td>大规模工具发现</td><td>两级发现（元数据目录 + 按需加载 + scope 过滤）</td></tr>
-    <tr><td>入向 MCP</td><td>受信任服务器白名单 + 沙箱桥接（需评估生态占比）</td></tr>
+    <tr><td>入向 MCP</td><td>受信任服务器白名单 + 沙箱桥接（需评估生态占比）——但外部执行不可控是根本约束（见 10.2）</td></tr>
     <tr><td>工具注册 API</td><td>自定义工具逻辑（改代码 fork）/ 声明式扩展（现状）</td></tr>
   </table>
   <div class="key">
