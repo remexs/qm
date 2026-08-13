@@ -5,7 +5,7 @@ Wants=postgresql.service
 [Service]
 WorkingDirectory={{APP_DIR}}
 EnvironmentFile={{APP_DIR}}/.env
-ExecStart={{NODE_BIN}} --env-file-if-exists=.env src/runs/worker-main.ts
+ExecStart={{NODE_BIN}} src/runs/worker-main.ts
 Restart=always
 RestartSec=5
 [Install]
