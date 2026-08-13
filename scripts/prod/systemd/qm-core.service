@@ -5,7 +5,7 @@ Wants=postgresql.service
 [Service]
 WorkingDirectory={{APP_DIR}}
 EnvironmentFile={{APP_DIR}}/.env
-Environment=PORT=7601
+Environment=PORT=7910
 ExecStart={{NODE_BIN}} src/index.ts
 Restart=always
 RestartSec=5
