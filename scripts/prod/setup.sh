@@ -39,10 +39,8 @@ echo "[4] 依赖与构建"
 npm ci --no-audit --no-fund
 (cd plugins/web-ui && npm run build)
 
-echo "[5] 沙箱与部署镜像"
-docker pull node:24-alpine || true
-docker build -f local-sandbox-lite.dockerfile -t qm-sandbox-local . || true
-docker build -f qm-deploy.dockerfile -t qm-deploy-node:latest . || true
+echo "[5] 镜像导入（本机导出——不从公网下载）"
+docker load -i /tmp/qm-images.tar
 
 echo "[6] systemd 服务"
 NODE_BIN=$(command -v node)
