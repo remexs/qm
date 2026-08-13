@@ -4,8 +4,6 @@ set -euo pipefail
 APP_DIR=/data/qm
 DATA_DIR=/data/qm/data
 DOCKER_DATA=/data/qm/docker
-DB_NAME=qm_prod
-DB_USER=qm
 
 cd "$APP_DIR"
 
@@ -32,18 +30,16 @@ for kv in "NODE_ENV=production" "HARNESS=pi" "SANDBOX_BACKEND=local" "SESSION_ST
   key=${kv%%=*}
   grep -q "^$key=" .env || printf '%s\n' "$kv" >> .env
 done
+echo "[4] 数据库连接检查（不动数据库——只验证连接）"
 if ! grep -q "^DATABASE_URL=" .env; then
-  DB_PASS=$(openssl rand -hex 16)
-  printf 'DATABASE_URL=postgres://%s:%s@127.0.0.1:5432/%s\n' "$DB_USER" "$DB_PASS" "$DB_NAME" >> .env
+  echo "DATABASE_URL 未配置——请先在 .env 提供已有数据库连接串"
+  echo "（qm 不自动建库——需你预先建好 qm_prod 并授权）"
+  exit 1
 fi
+DB_URL=$(grep "^DATABASE_URL=" .env | head -1 | cut -d= -f2-)
+PGPASSWORD="$(echo "$DB_URL" | sed -n 's|.*://[^:]*:\([^@]*\)@.*|\1|p')" psql "$DB_URL" -tAc "SELECT 1" >/dev/null 2>&1 \
+  || { echo "数据库连接失败——请确认 DATABASE_URL 正确且库已存在"; exit 1; }
 
-echo "[4] 建库（Postgres 已装——幂等）"
-DB_PASS=$(grep -oP 'postgres://qm:\K[^@]+' .env | head -1)
-sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" | grep -q 1 \
-  || sudo -u postgres psql -c "CREATE USER $DB_USER WITH PASSWORD '$DB_PASS'"
-sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" | grep -q 1 \
-  || sudo -u postgres psql -c "CREATE DATABASE $DB_NAME OWNER $DB_USER"
-sudo -u postgres psql -d "$DB_NAME" -c "GRANT ALL ON SCHEMA public TO $DB_USER" >/dev/null 2>&1 || true
 
 echo "[5] 依赖与构建"
 npm ci --no-audit --no-fund
