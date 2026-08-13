@@ -1,0 +1,12 @@
+[Unit]
+Description=qm qm-admin
+After=network.target postgresql.service docker.service
+Wants=postgresql.service
+[Service]
+WorkingDirectory={{APP_DIR}}
+EnvironmentFile={{APP_DIR}}/.env
+ExecStart={{NODE_BIN}} --env-file-if-exists=.env plugins/admin/src/index.ts
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

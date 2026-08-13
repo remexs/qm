@@ -1,0 +1,12 @@
+[Unit]
+Description=qm qm-portal
+After=network.target postgresql.service docker.service
+Wants=postgresql.service
+[Service]
+WorkingDirectory={{APP_DIR}}
+EnvironmentFile={{APP_DIR}}/.env
+ExecStart={{NODE_BIN}} --env-file-if-exists=.env plugins/portal/src/index.ts
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
