@@ -8358,7 +8358,7 @@
                 "<td><a href=\"" + (a.url || "") + "\" target=\"_blank\" rel=\"noopener\">" + (a.url || "") + "</a></td>" +
                 "<td>" + status + (key && key.scope ? " (scope " + key.scope + ")" : "") + "</td>" +
                 "<td>" +
-                (key ? "<button onclick=\"revokeExtKey('" + key.id + "')\">Revoke</button>" : "<button onclick=\"issueExtKey('" + a.id + "','" + (a.name || "") + "')\">Issue key</button>") +
+                (key && !key.revoked ? "<button onclick=\"revokeExtKey('" + key.id + "')\">Revoke</button>" : "<button onclick=\"issueExtKey('" + a.id + "','" + (a.name || "") + "')\">Issue key</button>") +
                 "</td>";
               table.appendChild(tr);
             }
@@ -8374,17 +8374,39 @@
             root.textContent = "Failed to load external apps: " + (e?.message ?? String(e));
           });
       }
-      async function issueExtKey(id, name) {
-        const scope = prompt("Scope for " + name + " (e.g. group:web-project-... or blank):", "");
-        const actorId = prompt("Acting principal for " + name + " (e.g. kance-manager):", "kance-manager");
-        if (actorId === null) return;
-        const r = await api("POST", "/api/external-apps/" + encodeURIComponent(id) + "/key", { scope: scope || undefined, actorId });
+      let extIssueTarget = null;
+      function issueExtKey(id, name) {
+        extIssueTarget = { id, name };
+        const box = document.createElement("div");
+        box.id = "ext-issue-box";
+        box.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:100";
+        box.innerHTML =
+          '<div style="background:#fff;border-radius:12px;padding:1.2rem;width:380px;max-width:92vw">' +
+          '<h3 style="margin-bottom:.5rem">Issue key for ' + name + '</h3>' +
+          '<label style="font-size:.82rem;color:#667085">Scope (blank for all)</label>' +
+          '<input id="ext-scope" placeholder="group:web-project-..." style="width:100%;margin:.3rem 0 .6rem;padding:.4rem .5rem;border:1px solid #e4e7ec;border-radius:6px">' +
+          '<label style="font-size:.82rem;color:#667085">Acting principal</label>' +
+          '<input id="ext-actor" value="kance-manager" style="width:100%;margin:.3rem 0 .8rem;padding:.4rem .5rem;border:1px solid #e4e7ec;border-radius:6px">' +
+          '<div style="display:flex;gap:.5rem;justify-content:flex-end">' +
+          '<button onclick="document.getElementById(\'ext-issue-box\').remove()" style="padding:.4rem .8rem;border:0;border-radius:6px;background:#eef1f6">Cancel</button>' +
+          '<button onclick="confirmExtIssue()" style="padding:.4rem .8rem;border:0;border-radius:6px;background:#2563eb;color:#fff">Issue</button>' +
+          '</div></div>';
+        document.body.appendChild(box);
+      }
+      async function confirmExtIssue() {
+        const box = document.getElementById("ext-issue-box");
+        if (!extIssueTarget || !box) return;
+        const scope = document.getElementById("ext-scope").value.trim() || undefined;
+        const actorId = document.getElementById("ext-actor").value.trim() || undefined;
+        const { id } = extIssueTarget;
+        box.remove();
+        extIssueTarget = null;
+        const r = await api("POST", "/api/external-apps/" + encodeURIComponent(id) + "/key", { scope, actorId });
         if (r.ok) alert("Key issued (shown once): " + (r.data?.key || ""));
         else alert("Issue failed: " + JSON.stringify(r.data).slice(0, 120));
         location.reload();
       }
       async function revokeExtKey(id) {
-        if (!confirm("Revoke this external app key?")) return;
         await api("DELETE", "/api/external-apps/keys/" + encodeURIComponent(id));
         location.reload();
       }

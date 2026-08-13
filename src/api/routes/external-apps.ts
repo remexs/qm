@@ -22,6 +22,9 @@ async function createExternalApp(ctx: ApiCtx): Promise<void> {
   const actor = ctx.capability?.actorId ?? ctx.actor?.p ?? "admin";
   if (!name || !url) return sendJson(res, 400, { error: "bad_request", message: "name and url required" });
   if (!/^https?:\/\//i.test(url)) return sendJson(res, 400, { error: "bad_request", message: "url must start with http(s)://" });
+  const existing = (await ctx.deps.externalApps?.entries()) ?? [];
+  const dup = existing.find(([, r]) => r.url === url || (r.name === name && name !== ""));
+  if (dup) return sendJson(res, 409, { error: "duplicate", message: "an external app with this URL or name already exists", app: { id: dup[0], ...dup[1] } });
   const id = randomUUID();
   const record: ExternalAppRecord = { name, url, description, scope, createdBy: actor, createdAt: Date.now() };
   await ctx.deps.externalApps?.put(id, record);
@@ -58,7 +61,7 @@ async function createAppKey(ctx: ApiCtx): Promise<void> {
 async function listAppKeys(ctx: ApiCtx): Promise<void> {
   const { res } = ctx;
   const rows = (await ctx.deps.externalAppKeys?.entries()) ?? [];
-  sendJson(res, 200, { keys: rows.map(([id, r]) => ({ id: id.slice(0, 12), appId: r.appId, scope: r.scope ?? null, createdBy: r.createdBy, createdAt: r.createdAt, revoked: r.revoked })) });
+  sendJson(res, 200, { keys: rows.map(([id, r]) => ({ id, appId: r.appId, scope: r.scope ?? null, createdBy: r.createdBy, createdAt: r.createdAt, revoked: r.revoked })) });
 }
 
 async function revokeAppKey(ctx: ApiCtx): Promise<void> {

@@ -376,6 +376,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const kid = decodeURIComponent(rest.slice("/keys/".length));
       return forward(req, res, principal, "DELETE", `/v1/external-apps/keys/${encodeURIComponent(kid)}`);
     }
+    if (method === "DELETE" && rest.length > 1) {
+      const id = decodeURIComponent(rest.slice(1));
+      return forward(req, res, principal, "DELETE", `/v1/external-apps/${encodeURIComponent(id)}`);
+    }
     return json(res, 404, { error: "not_found" });
   }
   if (method === "GET" && pathname === "/api/llm/usage") {
