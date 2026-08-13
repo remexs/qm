@@ -123,6 +123,7 @@ export interface PrincipalRule {
   claim: "sub" | "email";
   allowedEmailDomain?: string;
   allowedEmails?: readonly string[];
+  emailLocalPart?: boolean;
 }
 
 export function resolvePrincipal(
@@ -148,7 +149,7 @@ export function resolvePrincipal(
     if (typeof hd === "string" && hd.toLowerCase() !== domain)
       throw new Error("account is outside the permitted domain");
   }
-  return email;
+  return rule.emailLocalPart ? email.split("@")[0] : email;
 }
 
 async function readJson(r: Response, what: string): Promise<Record<string, unknown>> {

@@ -176,6 +176,7 @@ const PRINCIPAL_RULE: PrincipalRule = {
   allowedEmails: process.env.OIDC_ALLOWED_EMAILS?.split(",")
     .map((email) => email.trim())
     .filter(Boolean),
+  emailLocalPart: process.env.OIDC_PRINCIPAL_EMAIL_LOCALPART === "1" || undefined,
 };
 
 const DEV_SECRET = "dev-only-insecure-portal-session-secret";
