@@ -8,7 +8,7 @@ import { json, readBody, cookie } from "../../chassis/src/http.ts";
 import { createBrandingCache, injectBranding, type OrgBranding } from "../../chassis/src/branding.ts";
 import { localizeHtml } from "../../chassis/src/i18n/html.ts";
 import { zhCN } from "../../chassis/src/i18n/zh-CN.ts";
-import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
+import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import {
   CORE_API_URL as CORE,
   CORE_ORG_ID as ORG,
@@ -247,11 +247,14 @@ async function uploadFileFromRequest(
 
 async function coreWhoami(principal: string): Promise<{ isAdmin: boolean; role?: string; scopeId?: string } | null> {
   const corePath = "/v1/admin/whoami";
+  const token =
+    portalTokenStore.getStore() ??
+    (PORTAL_IDENTITY_SECRET ? mintPortalIdentity({ p: principal, exp: Date.now() + 5 * 60 * 1000 }, PORTAL_IDENTITY_SECRET) : undefined);
   try {
     const r = await fetch(`${CORE}${corePath}`, {
       headers: {
         ...signedHeaders("GET", corePath, ""),
-        ...portalIdentityHeader(),
+        ...(token ? { [PORTAL_IDENTITY_HEADER]: token } : {}),
         "x-admin-actor": `${principal}@${ORG}`,
       },
     });
