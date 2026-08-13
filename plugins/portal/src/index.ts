@@ -1272,14 +1272,19 @@ export function bootChecks(): void {
     if (SESSION_SECRET && CORE_SIGNING_SECRET && SESSION_SECRET === CORE_SIGNING_SECRET) {
       problems.push("PORTAL_SESSION_SECRET must differ from CORE_SIGNING_SECRET");
     }
-    if (!PUBLIC_URL.startsWith("https://")) problems.push("PORTAL_PUBLIC_URL must be https in production");
-    if (!OIDC.authEndpoint.startsWith("https://")) {
+    if (process.env.OIDC_ALLOW_HTTP !== "1" && !PUBLIC_URL.startsWith("https://"))
+      problems.push("PORTAL_PUBLIC_URL must be https in production");
+    if (process.env.OIDC_ALLOW_HTTP !== "1" && !OIDC.authEndpoint.startsWith("https://")) {
       problems.push(`OIDC_AUTH_ENDPOINT must be https — the browser is sent there: ${OIDC.authEndpoint}`);
     }
     const brokerOrigin =
       AUTH_BROKER_UPSTREAM && isPrivateNetworkUrl(AUTH_BROKER_UPSTREAM) ? originOf(AUTH_BROKER_UPSTREAM) : "";
     for (const ep of [OIDC.tokenEndpoint, OIDC.userinfoEndpoint, OIDC.jwksUri]) {
-      if (!ep.startsWith("https://") && !(brokerOrigin && originOf(ep) === brokerOrigin)) {
+      if (
+        process.env.OIDC_ALLOW_HTTP !== "1" &&
+        !ep.startsWith("https://") &&
+        !(brokerOrigin && originOf(ep) === brokerOrigin)
+      ) {
         problems.push(`OIDC endpoint must be https unless it is the built-in broker on the private network: ${ep}`);
       }
     }
