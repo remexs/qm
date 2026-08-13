@@ -305,8 +305,16 @@ const READS = [
 const server = createServer((req, res) => {
   const raw = req.headers[PORTAL_IDENTITY_HEADER];
   const token = Array.isArray(raw) ? raw[0] : raw;
+  const effective =
+    token ??
+    (() => {
+      const p = cookiePrincipal(req);
+      return p && PORTAL_IDENTITY_SECRET
+        ? mintPortalIdentity({ p, exp: Date.now() + 5 * 60 * 1000 }, PORTAL_IDENTITY_SECRET)
+        : undefined;
+    })();
   void portalTokenStore
-    .run(token, () => handle(req, res))
+    .run(effective, () => handle(req, res))
     .catch((err: unknown) => {
       console.error("[admin] unhandled request error:", err);
       json(res, 500, { error: "internal_error", message: "internal server error" });
