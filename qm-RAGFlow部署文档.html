@@ -57,117 +57,132 @@
 <main>
 <header class="cover">
   <h1>RAGFlow 部署文档（192.168.10.20）</h1>
-  <p>使用现有 PostgreSQL 元数据库 + 现有 MinIO + Zitadel 统一授权（OIDC）</p>
+  <p>all-in-one 单容器（自包含）——不依赖现有 PG/MinIO/Redis——Zitadel OIDC 统一授权</p>
 </header>
 
 <section id="overview">
   <h2>1 部署概述</h2>
-  <p>将 RAGFlow（开源 RAG 平台——文档解析/向量检索/知识问答）部署到 <code>192.168.10.20:/data/ragflow</code>——<strong>复用现有组件</strong>：现有 PostgreSQL（元数据）+ 现有 MinIO（文件存储）+ Zitadel（OIDC 统一授权）。部署后作为 qm 平台的<strong>知识库引擎</strong>（业务知识检索——agent 审核依据）。</p>
+  <p>将 RAGFlow 以 <strong>all-in-one 单容器</strong>部署到 <code>192.168.10.20:/data/ragflow</code>——容器内自包含全部依赖（PostgreSQL 元数据 + MinIO 文件 + Redis + 向量引擎 + 文档解析）——<strong>完全独立</strong>，不依赖/不影响现有 PG/MinIO/Redis（其他工程使用）。仅集成 Zitadel（OIDC 统一授权）。部署后作为 qm 平台的<strong>知识库引擎</strong>（业务知识检索——agent 审核依据）。</p>
   <div class="key">目标：RAGFlow = qm 智能业务平台的知识层（RAG 检索）——与 qm/Zitadel 同一认证体系（SSO）。</div>
 </section>
 
 <section id="pre">
-  <h2>2 前置条件（现有组件——复用）</h2>
+  <h2>2 前置条件（all-in-one——外部仅 Zitadel）</h2>
   <table>
-    <tr><th>组件</th><th>现有部署</th><th>用途</th></tr>
-    <tr><td>PostgreSQL</td><td>omnigent-postgres（容器——127.0.0.1:5432）</td><td>RAGFlow 元数据库（DATABASE_TYPE=POSTGRES）</td></tr>
-    <tr><td>MinIO</td><td>已部署（127.0.0.1:9000）</td><td>RAGFlow 文件存储（文档/图片）</td></tr>
-    <tr><td>Zitadel</td><td>192.168.10.20:8085（组织 topevery）</td><td>OIDC 统一授权（RAGFlow 登录）</td></tr>
-    <tr><td>Redis</td><td>docker compose 自带（或现有）</td><td>RAGFlow 缓存</td></tr>
-    <tr><td>向量引擎</td><td>docker compose 自带（infinity 或 es）</td><td>文档向量检索（DOC_ENGINE）</td></tr>
+    <tr><th>组件</th><th>来源</th><th>说明</th></tr>
+    <tr><td>PostgreSQL</td><td>容器内自带（supervisord）</td><td>RAGFlow 元数据（DATABASE_TYPE=POSTGRES）——数据卷 /data/ragflow/pg</td></tr>
+    <tr><td>MinIO</td><td>容器内自带（supervisord）</td><td>RAGFlow 文件存储——数据卷 /data/ragflow/minio</td></tr>
+    <tr><td>Redis</td><td>容器内自带（supervisord）</td><td>RAGFlow 缓存——数据卷 /data/ragflow/redis</td></tr>
+    <tr><td>向量引擎</td><td>容器内自带（infinity）</td><td>文档向量检索——数据卷 /data/ragflow/infinity</td></tr>
+    <tr><td>文档解析</td><td>容器内自带（deepdoc）</td><td>PDF/Word 解析——supervisord 多进程</td></tr>
+    <tr><td>Zitadel</td><td>外部（192.168.10.20:8085）</td><td>OIDC 统一授权（RAGFlow 登录——SSO 同源）</td></tr>
   </table>
+  <div class="key">单容器内 supervisord 管理多进程：ragflow(API/Web) + deepdoc + postgres + minio + redis + infinity——完全自包含——不依赖现有服务。</div>
 </section>
 
 <section id="arch">
   <h2>3 架构与组件</h2>
   <pre><code>┌─────────────────────────────────────────────┐
-│ Zitadel（OIDC——统一授权）                    │
+│ Zitadel（OIDC——统一授权——外部）              │
 │   └─ 应用：ragflow（client——登录）           │
 ├─────────────────────────────────────────────┤
-│ RAGFlow（/data/ragflow——docker compose）     │
+│ RAGFlow all-in-one 单容器（/data/ragflow）    │
 │   ├─ ragflow（API :9380 + Web :80）          │
 │   ├─ deepdoc（文档解析）                     │
-│   ├─ 向量引擎（infinity/es——DOC_ENGINE）     │
-│   └─ redis（缓存）                          │
-├─────────────────────────────────────────────┤
-│ 复用：PostgreSQL（omnigent-postgres——元数据）│
-│      MinIO（9000——文件存储）                 │
+│   ├─ postgres（元数据——容器内）              │
+│   ├─ minio（文件存储——容器内）               │
+│   ├─ redis（缓存——容器内）                   │
+│   └─ infinity（向量引擎——容器内）            │
+│   （supervisord 多进程——数据卷 /data/ragflow）│
 └─────────────────────────────────────────────┘
-      ↑ CLI 检索（qm agent——知识查询）</code></pre>
+      ↑ CLI 检索（qm agent——知识查询）
+  完全独立——不依赖现有 PG/MinIO/Redis</code></pre>
 </section>
 
 <section id="dir">
   <h2>4 目录结构（/data/ragflow）</h2>
   <pre><code>/data/ragflow/
-├── docker-compose.yml      # RAGFlow 编排（修改：外部 PG/MinIO）
-├── .env                    # DOC_ENGINE / DEVICE 等
+├── Dockerfile.allinone    # 自定义镜像（ragflow+deepdoc+pg+minio+redis+infinity）
+├── supervisord.conf       # 多进程管理（supervisord）
 ├── conf/
-│   └── service_conf.yaml   # 核心配置（postgres/minio/oidc）
-├── docker/                 # 镜像构建（ragflow 代码）
-└── data/                   # 数据卷（redis/向量引擎——元数据在现有 PG）
-    ├── redis/
-    └── infinity/</code></pre>
+│   └── service_conf.yaml  # 核心配置（postgres/minio/infinity/oidc）
+├── docker/                # ragflow 代码（docker 构建上下文）
+└── data/                  # 全部数据卷（容器内服务的数据）
+    ├── pg/                # postgres 数据
+    ├── minio/             # minio 文件
+    ├── redis/             # redis 数据
+    ├── infinity/          # 向量数据
+    └── models/            # 模型/日志</code></pre>
 </section>
 
 <section id="db">
-  <h2>5 数据库准备（现有 PostgreSQL）</h2>
-  <p>RAGFlow 支持 PostgreSQL 元数据库（<code>DATABASE_TYPE=POSTGRES</code>）。在现有 Postgres 创建 RAGFlow 库：</p>
-  <pre><code>docker exec omnigent-postgres psql -U omnigent -c "CREATE USER rag_flow WITH PASSWORD '&lt;强密码&gt;'"
-docker exec omnigent-postgres psql -U omnigent -c "CREATE DATABASE rag_flow OWNER rag_flow"
-docker exec omnigent-postgres psql -U omnigent -d rag_flow -c "GRANT ALL ON SCHEMA public TO rag_flow"</code></pre>
-  <div class="tip">RAGFlow 启动时自动建表（peewee ORM——迁移自动执行）。</div>
+  <h2>5 数据库准备（容器内 PostgreSQL——all-in-one）</h2>
+  <p>RAGFlow 元数据库用 <strong>PostgreSQL</strong>（<code>DATABASE_TYPE=POSTGRES</code>）——<strong>容器内自带的 postgres</strong>（supervisord 启动）——数据卷 <code>/data/ragflow/pg</code>——完全独立（不碰现有 PG）。</p>
+  <pre><code># 容器内 postgres（首次启动自动初始化）：
+#   用户: rag_flow  密码: &lt;生成&gt;  库: rag_flow
+#   service_conf.yaml postgres 段指向 127.0.0.1:5432（容器内）
+# RAGFlow 启动时自动建表（peewee ORM——迁移自动执行）</code></pre>
+  <div class="tip">容器内 postgres 数据在 /data/ragflow/pg——与现有 omnigent-postgres 完全隔离。</div>
 </section>
 
 <section id="minio">
-  <h2>6 MinIO 配置（现有）</h2>
-  <p>RAGFlow 用 MinIO 存文档/图片（S3 兼容）。使用现有 MinIO（127.0.0.1:9000）：</p>
-  <pre><code># 现有 MinIO 凭据（服务器 .env / 部署时记录）
-# 创建 bucket（如 ragflow）
-mc alias set local http://127.0.0.1:9000 &lt;user&gt; &lt;pass&gt;
-mc mb --ignore-existing local/ragflow</code></pre>
+  <h2>6 MinIO 配置（容器内——all-in-one）</h2>
+  <p>RAGFlow 文件存储用 <strong>容器内自带的 MinIO</strong>（supervisord 启动）——数据卷 <code>/data/ragflow/minio</code>——完全独立（不碰现有 MinIO）。</p>
+  <pre><code># 容器内 minio（端口 9000——或映射外部 9010 避免冲突）
+# 首次启动自动创建 ragflow bucket
+# service_conf.yaml minio 段指向容器内 minio</code></pre>
 </section>
 
 <section id="conf">
   <h2>7 service_conf.yaml 配置</h2>
   <p>修改 <code>/data/ragflow/conf/service_conf.yaml</code>：</p>
-  <pre><code># 元数据库（现有 Postgres——DATABASE_TYPE=POSTGRES）
+  <pre><code># 元数据库（容器内 postgres——DATABASE_TYPE=POSTGRES）
 postgres:
   name: 'rag_flow'
   user: 'rag_flow'
-  password: '&lt;强密码&gt;'
-  host: '192.168.10.20'        # 或 docker 网关（容器访问宿主）
+  password: '&lt;容器内生成&gt;'
+  host: '127.0.0.1'             # 容器内
   port: 5432
   max_connections: 100
   stale_timeout: 30
 
-# MinIO（现有）
+# MinIO（容器内）
 minio:
-  user: '&lt;minio_user&gt;'
-  password: '&lt;minio_pass&gt;'
-  host: '192.168.10.20:9000'
+  user: 'rag_flow'
+  password: '&lt;容器内生成&gt;'
+  host: '127.0.0.1:9000'        # 容器内（外部映射如 9010）
   bucket: 'ragflow'
 
-# 向量引擎（docker compose 自带——infinity）
+# 向量引擎（容器内——infinity）
 infinity:
-  uri: 'infinity:23817'
+  uri: '127.0.0.1:23817'        # 容器内
   db_name: 'default_db'
 
-# Redis（自带）
+# Redis（容器内）
 redis:
   db: 1</code></pre>
+  <div class="tip">所有服务容器内互通（127.0.0.1——同一容器）——外部只暴露 RAGFlow Web/API 端口。</div>
 </section>
 
 <section id="compose">
-  <h2>8 docker-compose 配置</h2>
-  <pre><code># /data/ragflow/.env
-DOC_ENGINE=infinity
-DEVICE=cpu
-COMPOSE_PROFILES=${DOC_ENGINE},${DEVICE}
-INFINITY_PSQL_PORT=5433      # 避开现有 PG 5432
+  <h2>8 单容器（all-in-one）构建</h2>
+  <pre><code># Dockerfile.allinone（自定义——基于 ragflow 镜像 + 内置服务）
+FROM ghcr.io/ragflow/ragflow:latest
+# 内置：postgres + minio + redis + infinity（二进制/apt 安装）
+# supervisord 管理多进程：
+#   ragflow(9380/80) + deepdoc + postgres(5432) + minio(9000)
+#   + redis(6379) + infinity(23817)
+# 数据卷：/data/ragflow（pg/minio/redis/infinity/models）
 
-# 服务：ragflow + deepdoc + infinity + redis
-# （mysql 服务移除——元数据用现有 Postgres；minio 移除——用现有）</code></pre>
-  <div class="warn">端口冲突：RAGFlow infinity 自带 postgres 端口（5432）与现有 PG 冲突——改 <code>INFINITY_PSQL_PORT=5433</code>；RAGFlow 自身 <code>http_port=9380</code>、Web <code>80</code>（映射宿主端口如 9380/80→9381）。</div>
+# 构建
+docker build -f Dockerfile.allinone -t ragflow-allinone .
+
+# 启动（单容器）
+docker run -d --name ragflow \
+  -p 9380:9380 -p 9381:80 -p 9010:9000 \
+  -v /data/ragflow:/data \
+  ragflow-allinone</code></pre>
+  <div class="warn">端口映射：RAGFlow Web(9381)、API(9380)、MinIO 管理(9010)——容器内 5432/6379/23817 不映射外部（容器内互通）——与现有服务零冲突。</div>
 </section>
 
 <section id="oidc">
@@ -195,12 +210,12 @@ oauth:
   <h2>10 部署步骤</h2>
   <ol>
     <li>本机 RAGFlow 代码传输：<code>rsync/scp -r /mnt/d/code/weclaw/ragflow → 192.168.10.20:/data/ragflow</code></li>
-    <li>准备数据库（现有 PG 建 rag_flow 库——见第 5 节）</li>
-    <li>修改 <code>conf/service_conf.yaml</code>（postgres/minio/oidc——见第 7、9 节）</li>
-    <li>修改 <code>.env</code>（DOC_ENGINE=infinity——INFINITY_PSQL_PORT=5433——见第 8 节）</li>
+    <li>编写 Dockerfile.allinone + supervisord.conf（内置服务——见第 8 节）</li>
+    <li>修改 <code>conf/service_conf.yaml</code>（容器内 postgres/minio/infinity/oidc——见第 7、9 节）</li>
     <li>Zitadel 创建 ragflow client（见第 9 节）</li>
-    <li>启动：<code>cd /data/ragflow/docker && docker compose --env-file .env up -d</code></li>
-    <li>等初始化（RAGFlow 建表/模型加载——首次较慢）</li>
+    <li>构建镜像：<code>docker build -f Dockerfile.allinone -t ragflow-allinone .</code></li>
+    <li>启动单容器：<code>docker run -d --name ragflow -p 9380:9380 -p 9381:80 -p 9010:9000 -v /data/ragflow:/data ragflow-allinone</code></li>
+    <li>等初始化（内置 postgres 建表/模型加载——首次较慢）</li>
   </ol>
 </section>
 
@@ -212,7 +227,7 @@ oauth:
     <tr><td>RAGFlow 页面</td><td>浏览器 http://192.168.10.20:9381（或映射端口）</td></tr>
     <tr><td>OIDC 登录</td><td>登录页 → Zitadel 跳转 → topevery 账号登录</td></tr>
     <tr><td>知识库</td><td>创建知识库 → 上传文档 → 解析 → 检索测试</td></tr>
-    <tr><td>PG 元数据</td><td>现有 Postgres 中 rag_flow 库有表（RAGFlow 自动建）</td></tr>
+    <tr><td>PG 元数据</td><td>容器内 postgres（/data/ragflow/pg）中 rag_flow 库有表</td></tr>
     <tr><td>qm 集成</td><td>qm agent CLI 检索 RAGFlow API（知识查询——决策依据）</td></tr>
   </table>
 </section>
