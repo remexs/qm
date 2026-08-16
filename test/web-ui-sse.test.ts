@@ -9,9 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { spawnSync } from "node:child_process";
 import { createServer } from "../src/api/server.ts";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
+
+const HAS_POSIX_SH = spawnSync("sh", ["-c", "true"], { encoding: "utf8" }).status === 0;
 
 const SECRET = "core-signing-secret".repeat(3);
 
@@ -95,7 +98,10 @@ test("SSE streams partial frames then a terminal done frame carrying the reply",
   assert.equal(d.replyComplete, true, "done frame flags the reply as final");
 });
 
-test("SSE relays tool activity frames and folds them into the done frame", async () => {
+test(
+  "SSE relays tool activity frames and folds them into the done frame",
+  { skip: HAS_POSIX_SH ? false : "fake sprites sandbox requires a POSIX sh" },
+  async () => {
   const submit = (await (
     await fetch(
       `${webBase}/api/turn`,
