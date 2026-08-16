@@ -13,12 +13,12 @@ interface ExternalAppRecord {
 }
 
 async function createExternalApp(ctx: ApiCtx): Promise<void> {
-  const { res, body } = ctx;
+  const { res } = ctx;
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   const url = typeof body?.url === "string" ? body.url.trim() : "";
   const description = typeof body?.description === "string" ? body.description.trim() : undefined;
   const scope = typeof body?.scope === "string" ? body.scope.trim() : undefined;
-  const actorId = typeof body?.actorId === "string" ? body.actorId.trim() : undefined;
   const actor = ctx.capability?.actorId ?? ctx.actor?.p ?? "admin";
   if (!name || !url) return sendJson(res, 400, { error: "bad_request", message: "name and url required" });
   if (!/^https?:\/\//i.test(url)) return sendJson(res, 400, { error: "bad_request", message: "url must start with http(s)://" });
@@ -45,7 +45,8 @@ async function deleteExternalApp(ctx: ApiCtx): Promise<void> {
 
 
 async function createAppKey(ctx: ApiCtx): Promise<void> {
-  const { res, params, body } = ctx;
+  const { res, params } = ctx;
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
   const app = await ctx.deps.externalApps?.get(params.id!);
   if (!app) return sendJson(res, 404, { error: "not_found", message: "external app not found" });
   const scope = typeof body?.scope === "string" ? body.scope.trim() : undefined;

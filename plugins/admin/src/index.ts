@@ -55,7 +55,7 @@ function brandedShell(branding: OrgBranding): { html: string; gzip: Buffer; etag
   const locale = (process.env.QM_LOCALE ?? process.env.ADMIN_LOCALE ?? "en").toLowerCase();
   const key = JSON.stringify([branding.accent, branding.mark, branding.selfLabel, locale]);
   if (shellCache?.key === key) return shellCache;
-  const html = localizeHtml(injectBranding(BASE_HTML, branding), locale.startsWith("zh") ? zhCN : {});
+  const html = localizeHtml(injectBranding(BASE_HTML, branding, { titleSuffix: "Admin" }), locale.startsWith("zh") ? zhCN : {});
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
   const csp = [
     "default-src 'self'",
@@ -145,7 +145,7 @@ async function forward(
     res.writeHead(r.status, { "content-type": "application/json" });
     pipeBody(res, r.body);
   } catch (err) {
-    console.error("[admin] core request failed:", err);
+    console.error("[admin] core request failed:", String(err));
     json(res, 502, { error: "core_unreachable", message: "core unavailable" });
   }
 }
@@ -180,7 +180,7 @@ async function forwardDownload(res: ServerResponse, principal: string, corePath:
     res.writeHead(r.status, headers);
     pipeBody(res, r.body);
   } catch (err) {
-    console.error("[admin] core download failed:", err);
+    console.error("[admin] core download failed:", String(err));
     json(res, 502, { error: "core_unreachable", message: "core unavailable" });
   }
 }
@@ -240,7 +240,7 @@ async function uploadFileFromRequest(
     });
     return forward(req, res, principal, "POST", corePath, body);
   } catch (err) {
-    console.error("[admin] upload failed:", err);
+    console.error("[admin] upload failed:", String(err));
     return json(res, 502, { error: "core_unreachable", message: "core unavailable" });
   }
 }
@@ -316,7 +316,7 @@ const server = createServer((req, res) => {
   void portalTokenStore
     .run(effective, () => handle(req, res))
     .catch((err: unknown) => {
-      console.error("[admin] unhandled request error:", err);
+      console.error("[admin] unhandled request error:", String(err));
       json(res, 500, { error: "internal_error", message: "internal server error" });
     });
 });
@@ -445,7 +445,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         res.writeHead(r.status, { "content-type": "application/json" });
         res.end(text);
       } catch (err) {
-        console.error("[admin] core request failed:", err);
+        console.error("[admin] core request failed:", String(err));
         json(res, 502, { error: "core_unreachable", message: "core unavailable" });
       }
       return;

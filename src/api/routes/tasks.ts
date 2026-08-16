@@ -11,16 +11,6 @@ function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
   return ctx.capability.actorId;
 }
 
-let externalKeyActor: string | null = null;
-
-function externalKeyPrincipal(ctx: ApiCtx): string | null {
-  const raw = ctx.req.headers["authorization"];
-  const value = Array.isArray(raw) ? raw[0] : raw;
-  if (!value || !value.startsWith("Bearer ext_")) return null;
-  externalKeyActor = null;
-  return null;
-}
-
 async function resolveExternalKeyActor(ctx: ApiCtx, requested: string): Promise<string | null> {
   const raw = ctx.req.headers["authorization"];
   const value = Array.isArray(raw) ? raw[0] : raw;

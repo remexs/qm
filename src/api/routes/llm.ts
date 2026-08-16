@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ApiCtx, Route } from "./route.ts";
 import { sendJson } from "../http.ts";
 import { errMessage } from "../../util/errors.ts";
@@ -19,8 +19,8 @@ async function resolveEndpoint(ctx: ApiCtx, modelId: string): Promise<ModelEndpo
   const runtime = custom.find((p) => p.models.some((m) => m.id === modelId));
   if (runtime) {
     const m = runtime.models.find((x) => x.id === modelId)!;
-    const key = await ctx.deps.modelCredentials?.resolve(runtime.provider as never);
-    return { baseUrl: runtime.baseUrl, apiKey: key ?? null, input: m.cost.input, output: m.cost.output };
+    const key = await ctx.deps.modelCredentials?.resolve(runtime.id as never);
+    return { baseUrl: runtime.baseUrl, apiKey: key ?? null, input: m.input ?? 0, output: m.output ?? 0 };
   }
   const builtin = resolveModel(modelId);
   if (!builtin) return null;
@@ -68,8 +68,10 @@ async function chatCompletion(ctx: ApiCtx): Promise<void> {
     void 0;
   }
   const usageRaw = isObj(payload) && isObj((payload as { usage?: unknown }).usage) ? ((payload as { usage: unknown }).usage as Record<string, unknown>) : null;
-  const input = typeof usageRaw?.prompt_tokens === "number" ? usageRaw.prompt_tokens : typeof usageRaw?.input_tokens === "number" ? usageRaw.input_tokens : 0;
-  const output = typeof usageRaw?.completion_tokens === "number" ? usageRaw.completion_tokens : typeof usageRaw?.output_tokens === "number" ? usageRaw.output_tokens : 0;
+  const inputTokens = typeof usageRaw?.prompt_tokens === "number" ? usageRaw.prompt_tokens : 0;
+  const input = typeof usageRaw?.input_tokens === "number" ? usageRaw.input_tokens : inputTokens;
+  const outputTokens = typeof usageRaw?.completion_tokens === "number" ? usageRaw.completion_tokens : 0;
+  const output = typeof usageRaw?.output_tokens === "number" ? usageRaw.output_tokens : outputTokens;
   const usage: LlmCallUsage = {
     input,
     output,
@@ -88,7 +90,7 @@ async function chatCompletion(ctx: ApiCtx): Promise<void> {
       step: 0,
       model,
       scopeLabel: label as ScopeId,
-      request: { model, messages: (body as { messages: unknown }).messages },
+      promptEnvelope: { model, messages: (body as { messages: unknown }).messages },
       usage,
       durationMs: Date.now() - started,
     });
@@ -113,7 +115,8 @@ async function underBudget(ctx: ApiCtx, scope: string, costUsd: number): Promise
 }
 
 async function createApiKey(ctx: ApiCtx): Promise<void> {
-  const { res, body } = ctx;
+  const { res } = ctx;
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
   const scope = typeof body?.scope === "string" ? body.scope.trim() : "";
   const label = typeof body?.label === "string" ? body.label.trim() : scope;
   const actor = ctx.capability?.actorId ?? ctx.actor?.p ?? "admin";
@@ -126,6 +129,7 @@ async function createApiKey(ctx: ApiCtx): Promise<void> {
 }
 
 async function listApiKeys(ctx: ApiCtx): Promise<void> {
+  const { res } = ctx;
   const records = (await ctx.deps.llmApiKeys?.entries()) ?? [];
   sendJson(res, 200, { keys: records.map(([id, r]) => ({ id: id.slice(0, 12), scope: r.scope, label: r.label, createdBy: r.createdBy, createdAt: r.createdAt, revoked: r.revoked })) });
 }
@@ -140,7 +144,8 @@ async function revokeApiKey(ctx: ApiCtx): Promise<void> {
 }
 
 async function setBudget(ctx: ApiCtx): Promise<void> {
-  const { res, params, body } = ctx;
+  const { res, params } = ctx;
+  const body = (ctx.body ?? {}) as Record<string, unknown>;
   const scope = params.scope!;
   const usdPerWindow = typeof body?.usdPerWindow === "number" ? body.usdPerWindow : NaN;
   const windowMs = typeof body?.windowMs === "number" ? body.windowMs : 86_400_000;
@@ -151,6 +156,7 @@ async function setBudget(ctx: ApiCtx): Promise<void> {
 }
 
 async function listBudgets(ctx: ApiCtx): Promise<void> {
+  const { res } = ctx;
   const records = (await ctx.deps.llmBudgets?.entries()) ?? [];
   sendJson(res, 200, { budgets: records.map(([scope, r]) => ({ scope, ...r })) });
 }

@@ -6,6 +6,7 @@ import "../../chassis/src/i18n/zh-CN.ts";
 const qmLocale = document.querySelector<HTMLMetaElement>('meta[name="qm-locale"]')?.content;
 setLocale(pickLocale([new URLSearchParams(location.search).get("locale"), qmLocale]));
 import { bootSafely } from "./shell";
+import { registerChatSearchHotkey } from "./search";
 import { closeFormMenus } from "./ui";
 import { allConversations } from "./conversations";
 import { closeOpenSessionMenu, renderList, sessionsState } from "./sessions";
@@ -42,4 +43,5 @@ document.addEventListener("keydown", (e) => {
   closeFormMenus();
 });
 
+registerChatSearchHotkey();
 void bootSafely();
