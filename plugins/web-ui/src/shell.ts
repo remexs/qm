@@ -1,6 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
 import {
+  ArrowLeft,
   Box,
   Brain,
   ListChecks,

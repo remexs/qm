@@ -13,6 +13,7 @@ import {
   CornerDownRight,
   FileText,
   Paperclip,
+  ScrollText,
   SlidersHorizontal,
   Square,
   X,
