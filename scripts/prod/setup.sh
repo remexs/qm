@@ -59,9 +59,9 @@ sudo systemctl enable --now qm-core qm-webui qm-admin qm-portal qm-worker
 
 echo "[8] 验证"
 sleep 3
-for probe in "8080" "8096" "8090" "8098"; do
+for probe in "7910" "7911" "7912" "7913"; do
   code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://127.0.0.1:$probe/" || echo "down")
   echo "端口 $probe -> $code"
 done
-echo "完成——访问 http://$(hostname -I | awk '{print $1}'):8096/"
+echo "完成——访问 http://$(hostname -I | awk '{print $1}'):7911/"
 echo "数据目录：$DATA_DIR（qm 数据）/ $DOCKER_DATA（docker 数据根）"
