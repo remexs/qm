@@ -4,13 +4,14 @@ set -euo pipefail
 APP_DIR=/data/qm
 DATA_DIR=/data/qm/data
 DOCKER_DATA=/data/qm/docker
+PG_CONTAINER=${PG_CONTAINER:-common-postgres}
 
 cd "$APP_DIR"
 
 echo "[1] 环境检查"
 node --version | grep -qE "^v(2[4-9]|[3-9][0-9])" || { echo "需要 Node.js >= 24（当前 $(node --version)）"; exit 1; }
 docker info >/dev/null 2>&1 || { echo "需要 Docker 且当前用户可用"; exit 1; }
-command -v psql >/dev/null || { echo "需要 postgres 客户端（psql）"; exit 1; }
+docker exec "$PG_CONTAINER" psql --version >/dev/null 2>&1 || { echo "需要 postgres 容器（$PG_CONTAINER）"; exit 1; }
 
 echo "[2] 数据目录（挂载指定目录）"
 mkdir -p "$DATA_DIR" "$DOCKER_DATA" /data/qm/volumes
@@ -37,7 +38,7 @@ if ! grep -q "^DATABASE_URL=" .env; then
   exit 1
 fi
 DB_URL=$(grep "^DATABASE_URL=" .env | head -1 | cut -d= -f2-)
-PGPASSWORD="$(echo "$DB_URL" | sed -n 's|.*://[^:]*:\([^@]*\)@.*|\1|p')" psql "$DB_URL" -tAc "SELECT 1" >/dev/null 2>&1 \
+docker exec "$PG_CONTAINER" psql "$DB_URL" -tAc "SELECT 1" >/dev/null 2>&1 \
   || { echo "数据库连接失败——请确认 DATABASE_URL 正确且库已存在"; exit 1; }
 
 
