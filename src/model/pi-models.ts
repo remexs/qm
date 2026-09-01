@@ -7,6 +7,18 @@ const getModel = getBuiltinModel as unknown as (provider: string, id: string) =>
 
 export const DEFAULT_AGENT_MODEL_ID = "claude-opus-5";
 export const DEFAULT_CODEX_MODEL_ID = "gpt-5.6-sol";
+/**
+ * pi-ai's ChatGPT-subscription provider: the same model ids as "openai",
+ * served from the Codex backend and authenticated with a ChatGPT OAuth
+ * access token instead of an API key. Model ids are namespaced "codex/<id>"
+ * so an id can never silently flip between metered and subscription serving.
+ */
+export const CODEX_SUBSCRIPTION_PROVIDER = "openai-codex";
+const CODEX_SUBSCRIPTION_PREFIX = "codex/";
+
+export function codexSubscriptionModelId(id: string): string {
+  return id.startsWith(CODEX_SUBSCRIPTION_PREFIX) ? id : CODEX_SUBSCRIPTION_PREFIX + id;
+}
 export const THINKING_LEVELS = ["auto", "low", "medium", "high", "xhigh", "max", "ultracode"] as const;
 export const HARNESS_IDS = ["pi", "opencode", "codex", "claude", "mock"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
@@ -110,9 +122,10 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
 ];
 
 const REGISTRY_BY_ID = new Map(MODEL_REGISTRY.map((m) => [m.id, m]));
+const OPENROUTER_CATALOG_MODELS = new Map<string, PiModel>();
 
 export function modelDisplayName(id: string): string {
-  return REGISTRY_BY_ID.get(id)?.name ?? id;
+  return REGISTRY_BY_ID.get(id)?.name ?? OPENROUTER_CATALOG_MODELS.get(id)?.name ?? id;
 }
 
 export const DEFAULT_WEBUI_MODEL_IDS: readonly string[] = MODEL_REGISTRY.filter((m) => m.webui).map((m) => m.id);
@@ -156,7 +169,42 @@ function cloneModel(model: PiModel, id: string, name: string, overrides: Partial
   };
 }
 
+export interface OpenRouterCatalogModel {
+  id: string;
+  name: string;
+  contextWindow: number;
+  maxTokens: number;
+  input: ("text" | "image")[];
+  reasoning: boolean;
+  cost: { input: number; output: number };
+}
+
+export function registerOpenRouterCatalogModel(definition: OpenRouterCatalogModel): PiModel | undefined {
+  const template = builtinModel("openrouter/auto");
+  if (!template) return undefined;
+  const model = cloneModel(template, definition.id, definition.name, {
+    contextWindow: definition.contextWindow,
+    maxTokens: definition.maxTokens,
+    reasoning: definition.reasoning,
+    cost: {
+      input: definition.cost.input,
+      output: definition.cost.output,
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
+  });
+  model.input = [...definition.input];
+  OPENROUTER_CATALOG_MODELS.set(model.id, model);
+  return model;
+}
+
 export function resolveModel(id: string): PiModel | undefined {
+  if (id.startsWith(CODEX_SUBSCRIPTION_PREFIX)) {
+    const m = getModel(CODEX_SUBSCRIPTION_PROVIDER, id.slice(CODEX_SUBSCRIPTION_PREFIX.length));
+    // Keep the namespaced id: pi resolves the turn's model by this string,
+    // and the un-prefixed id belongs to the metered "openai" provider.
+    return m ? { ...m, id } : undefined;
+  }
   const entry = REGISTRY_BY_ID.get(id);
   if (entry?.clone) {
     const template = builtinModel(entry.clone.template);
@@ -173,7 +221,9 @@ export function resolveModel(id: string): PiModel | undefined {
         })
       : undefined;
   }
-  return builtinModel(id) ?? (resolveCustomModel(id) as unknown as PiModel | undefined);
+  return (
+    builtinModel(id) ?? (resolveCustomModel(id) as unknown as PiModel | undefined) ?? OPENROUTER_CATALOG_MODELS.get(id)
+  );
 }
 
 export function auxiliaryModelForProvider(provider: string): string | undefined {
@@ -226,7 +276,12 @@ export interface ModelProviderAvailability {
   anthropic: boolean;
   openai: boolean;
   openrouter: boolean;
-  "opencode-go": boolean;
+  "opencode-go"?: boolean;
+  codexOAuth?: boolean;
+}
+
+function providerFlags(value: ModelProviderAvailability): ModelProviderAvailability {
+  return { anthropic: value.anthropic, openai: value.openai, openrouter: value.openrouter };
 }
 
 export function modelServiceable(id: string, providers: ModelProviderAvailability): boolean {
@@ -236,7 +291,7 @@ export function modelServiceable(id: string, providers: ModelProviderAvailabilit
   if (provider === "openai") return providers.openai;
   if (provider === "anthropic") return providers.anthropic;
   if (provider === "openrouter") return providers.openrouter;
-  if (provider === "opencode-go") return providers["opencode-go"];
+  if (provider === "opencode-go") return Boolean(providers["opencode-go"]);
   return true;
 }
 
@@ -251,9 +306,15 @@ export function modelProviderAvailabilityFor(
   configKeys: ModelProviderAvailability,
   managedKeys: ModelProviderAvailability = configKeys,
 ): ModelProviderAvailability {
-  if (harness === "pi") return managedKeys;
-  if (harness === "opencode") return { ...configKeys, openrouter: false };
-  if (harness === "codex") return configKeys;
+  if (harness === "pi") return { ...providerFlags(managedKeys), "opencode-go": managedKeys["opencode-go"] };
+  if (harness === "opencode")
+    return { ...providerFlags(configKeys), openrouter: false, "opencode-go": configKeys["opencode-go"] };
+  if (harness === "codex")
+    return {
+      ...providerFlags(configKeys),
+      openai: configKeys.openai || Boolean(configKeys.codexOAuth),
+      "opencode-go": configKeys["opencode-go"],
+    };
   return ALL_PROVIDERS_AVAILABLE;
 }
 

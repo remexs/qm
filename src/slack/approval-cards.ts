@@ -11,6 +11,7 @@ export interface PendingApproval {
   reason: string;
   purpose?: string;
   summary?: string;
+  kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
 }
 
@@ -51,19 +52,22 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
   const items = approvals.length
     ? approvals
     : [{ requestId: "", command: "unknown command", reason: "requires approval" }];
-  const text = items
-    .map((p) =>
-      p.purpose
-        ? t("Approval needed: {purpose}", { purpose: clip(p.purpose, 400) })
-        : t("Approval needed before I can run {command}.", { command: inlineCode(p.command) }),
-    )
-    .join("\n");
+  const describe = (p: (typeof items)[number]): string => {
+    if (p.kind === "input") return t("My security screen flagged part of this message. Allow it?");
+    if (p.purpose) return t("Approval needed: {purpose}", { purpose: clip(p.purpose, 400) });
+    return t("Approval needed before I can run {command}.", { command: inlineCode(p.command) });
+  };
+  const text = items.map(describe).join("\n");
   const blocks: Array<Record<string, unknown>> = [];
   for (const p of items) {
-    const lines = [":lock: *" + t("Approval needed.") + "*"];
+    const lines = [
+      p.kind === "input"
+        ? ":lock: *" + t("My security screen flagged part of this message. Allow it?") + "*"
+        : ":lock: *" + t("Approval needed.") + "*",
+    ];
     if (p.summary) lines.push(clip(p.summary, 400));
     if (p.purpose) lines.push(`*${t("Why")}:* ${clip(p.purpose, 400)}`);
-    lines.push(`*${t("Command")}:* ${inlineCode(p.command)}`);
+    if (p.kind !== "input") lines.push(`*${t("Command")}:* ${inlineCode(p.command)}`);
     lines.push(`*${t("Flagged as")}:* ${clip(p.reason, 200)}`);
     blocks.push({
       type: "section",

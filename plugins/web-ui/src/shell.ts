@@ -1,7 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { t } from "../../chassis/src/i18n.ts";
 import {
-  ArrowLeft,
   Box,
   Brain,
   ListChecks,
@@ -18,6 +17,8 @@ import {
   Rocket,
   Search,
   ShieldCheck,
+  Sparkles,
+  Webhook,
   type IconNode,
 } from "lucide";
 import "@mariozechner/mini-lit/dist/ThemeToggle.js";
@@ -39,13 +40,15 @@ import { ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversa
 import { clearAllDrafts, saveDraft, storedDraft } from "./drafts";
 import { deepLinkPath, isPlainLeftClick, parseDeepLink, UI_BASE } from "./deep-link";
 import {
-  addBlankPane,
   adoptRemoteSplit,
   canvasToast,
   drawCanvas,
   exitSplitIfActive,
+  focusedPaneSession,
   loadPersistedSplit,
   mountRestoredCanvas,
+  openBlankInFocusedPane,
+  openThreadInFocusedPane,
   restoredCanvasNeedsSessionList,
   splitState,
 } from "./split";
@@ -55,13 +58,15 @@ import {
   openSession,
   closeOpenSessionMenu,
   refreshSessions,
-  renderChatsPage,
   renderList,
   resetSessionsState,
+  sessionTitle,
   sessionsState,
   toggleWebOnly,
+  sessionSelectionBar,
 } from "./sessions";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
+import { openWebhookById, renderWebhooksPage, resetActiveWebhook, routeWebhooksHistory } from "./webhooks";
 import { renderFiles } from "./files";
 import { renderTasksPage } from "./tasks";
 import { setScopedSession } from "./session-scope";
@@ -69,11 +74,13 @@ import { openChatSearch, SEARCH_HOTKEY_LABEL } from "./search";
 import { hideTooltip, showTooltip } from "./tooltip";
 import { clearConnectorNotice, noteConnectorResult, renderConnectors, resetKeychainState } from "./connectors";
 import { renderDeploys } from "./deploys";
+import { openModelConnectManager, renderModelConnectGate } from "./model-connect";
 import { renderMemory, resetMemoryState } from "./memory";
 import { renderSkills } from "./skills";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { appState, can, isView, type AuthMode, type Me, type View } from "./shell-state";
 import { trapDialogFocus } from "./dialog-focus";
+import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type Me, type View } from "./shell-state";
 
 let authMode: AuthMode = "portal";
@@ -182,6 +189,7 @@ const ICON = {
   files: Files,
   keychain: KeyRound,
   deploys: Rocket,
+  webhooks: Webhook,
   crons: Clock,
   memory: Brain,
   skills: Box,
@@ -208,6 +216,7 @@ export async function signOut(): Promise<void> {
   resetContextsState();
   resetKeychainState();
   mainConversation().composer.resetComposer();
+  updateDocumentTitle();
   if (!portal) {
     renderAuthGate({ kind: "dev" });
     return;
@@ -452,6 +461,18 @@ export function mountShell(): void {
               <span class="avatar">${initials(appState.me?.user ?? "?")}</span>
               <span class="user-name">${appState.me?.user ?? ""}</span>
             </div>
+            ${
+              appState.me?.individualModelAuth
+                ? html`<button
+                    class="icon-btn subtle"
+                    title=${t("Manage AI account")}
+                    aria-label=${t("Manage AI account")}
+                    @click=${openModelConnectManager}
+                  >
+                    ${icon(Sparkles, 17)}
+                  </button>`
+                : nothing
+            }
             <a class="icon-btn subtle" href=${ADMIN_HOME_URL} title=${t("Back to admin")} aria-label=${t("Back to admin")}
               >${icon(ArrowLeft, 17)}</a
             >
@@ -488,6 +509,7 @@ export function mountShell(): void {
 }
 
 export function renderSidebarTop(): void {
+  syncDocumentTitle();
   if (!appState.topEl) return;
   const navRow = (v: View, glyph: IconNode, label: string) =>
     html`<a
@@ -521,7 +543,7 @@ export function renderSidebarTop(): void {
         title=${splitState.active ? t("New session") : t("New chat")}
         @click=${() => {
           closeSidebarOnNarrowView();
-          if (!addBlankPane()) mainConversation().newChat();
+          openBlankInFocusedPane();
         }}
       >
         ${icon(ICON.newChat, 17)}<span>${splitState.active ? t("New session") : t("New chat")}</span>
@@ -535,9 +557,9 @@ export function renderSidebarTop(): void {
           html`
             ${navRow("contexts", ICON.contexts, t("Projects"))} ${navRow("chats", ICON.chats, t("Chats"))}
             ${navRow("files", ICON.files, t("Files"))} ${navRow("crons", ICON.crons, t("Crons"))}
-            ${navRow("keychain", ICON.keychain, t("Keychain"))} ${navRow("deploys", ICON.deploys, t("Apps"))}
-            ${navRow("memory", ICON.memory, t("Memory"))} ${navRow("skills", ICON.skills, t("Skills"))}
-            ${navRow("tasks", ICON.tasks, t("Tasks"))}
+            ${navRow("webhooks", ICON.webhooks, t("Webhooks"))} ${navRow("keychain", ICON.keychain, t("Keychain"))}
+            ${navRow("deploys", ICON.deploys, t("Apps"))} ${navRow("memory", ICON.memory, t("Memory"))}
+            ${navRow("skills", ICON.skills, t("Skills"))} ${navRow("tasks", ICON.tasks, t("Tasks"))}
             ${
               can("admin")
                 ? html`<a class="navrow" href=${ADMIN_HOME_URL} title="Admin">
@@ -549,41 +571,60 @@ export function renderSidebarTop(): void {
         )}
       </nav>
       ${
-        appState.currentView === "chats"
-          ? html`
-              <div class="section-label recents-label">
-                <span>${t("Sessions")}</span>
-                <button
-                  class="chat-search-open"
-                  type="button"
-                  aria-label=${t("Search your chats")}
-                  @click=${() => {
-                    hideTooltip();
-                    openChatSearch();
-                  }}
-                  @mouseenter=${(e: Event) => showTooltip(e.currentTarget as Element, `${t("Search your chats")} · ${SEARCH_HOTKEY_LABEL}`)}
-                  @mouseleave=${(e: Event) => hideTooltip(e.currentTarget as Element)}
-                  @focus=${(e: Event) => showTooltip(e.currentTarget as Element, `${t("Search your chats")} · ${SEARCH_HOTKEY_LABEL}`)}
-                  @blur=${(e: Event) => hideTooltip(e.currentTarget as Element)}
-                >
-                  ${icon(Search, 13)}
-                </button>
-                <button
-                  class="web-only-toggle ${sessionsState.webOnly ? "on" : ""}"
-                  type="button"
-                  role="switch"
-                  aria-checked=${sessionsState.webOnly ? "true" : "false"}
-                  title=${sessionsState.webOnly ? t("Showing web chats only") : t("Hide non-web conversations")}
-                  @click=${toggleWebOnly}
-                >
-                  <span>${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
-                </button>
-              </div>
-            `
-          : ""
+        sessionSelectionBar() ??
+        html`
+          <div class="section-label recents-label">
+            <span>${t("Sessions")}</span>
+            <button
+              class="chat-search-open"
+              type="button"
+              aria-label=${t("Search your chats")}
+              @click=${() => {
+                hideTooltip();
+                openChatSearch();
+              }}
+              @mouseenter=${(e: Event) => showTooltip(e.currentTarget as Element, `${t("Search your chats")} · ${SEARCH_HOTKEY_LABEL}`)}
+              @mouseleave=${(e: Event) => hideTooltip(e.currentTarget as Element)}
+              @focus=${(e: Event) => showTooltip(e.currentTarget as Element, `${t("Search your chats")} · ${SEARCH_HOTKEY_LABEL}`)}
+              @blur=${(e: Event) => hideTooltip(e.currentTarget as Element)}
+            >
+              ${icon(Search, 13)}
+            </button>
+            <button
+              class="web-only-toggle ${sessionsState.webOnly ? "on" : ""}"
+              type="button"
+              role="switch"
+              aria-checked=${sessionsState.webOnly ? "true" : "false"}
+              title=${sessionsState.webOnly ? t("Showing web chats only") : t("Hide non-web conversations")}
+              @click=${toggleWebOnly}
+            >
+              <span>${t("Web only")}</span><span class="mini-switch"><span class="mini-knob"></span></span>
+            </button>
+          </div>
+        `
       }
     `,
     appState.topEl,
+  );
+}
+
+export function syncDocumentTitle(): void {
+  if (!appState.me) {
+    updateDocumentTitle();
+    return;
+  }
+  const state = mainConversation().state;
+  const active = splitState.active
+    ? focusedPaneSession()
+    : activeSessionForDocumentTitle(sessionsState.list, {
+        openingKey: sessionsState.openingKey,
+        sessionId: state.sessionId,
+        threadRef: state.threadRef,
+      });
+  updateDocumentTitle(
+    appState.currentView,
+    active ? sessionTitle(active) : null,
+    Boolean(active || (!splitState.active && state.threadRef)),
   );
 }
 
@@ -617,9 +658,13 @@ export function switchView(v: View): void {
   syncUrlFromState();
   switch (v) {
     case "chats":
-      if (splitState.active) drawCanvas();
-      else void renderChatsPage();
+      mountRestoredCanvas();
+      drawCanvas();
       renderList();
+      break;
+    case "webhooks":
+      resetActiveWebhook();
+      void renderWebhooksPage();
       break;
     case "crons":
       resetActiveCron();
@@ -652,11 +697,13 @@ export function switchView(v: View): void {
 function refreshActiveView(v: View): void {
   switch (v) {
     case "chats":
-      if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
-      else void renderChatsPage();
+      void refreshSessions({ silent: true, refreshContexts: true });
       break;
     case "contexts":
       void renderContexts();
+      break;
+    case "webhooks":
+      void renderWebhooksPage();
       break;
     case "crons":
       void renderCronsPage();
@@ -792,10 +839,11 @@ export function replacePanePreservingFocus(host: HTMLElement): void {
 }
 
 window.addEventListener("popstate", () => {
-  if (appState.currentView !== "crons") return;
+  if (appState.currentView !== "crons" && appState.currentView !== "webhooks") return;
   const { view, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
-  if (view !== "crons") return;
-  routeCronsHistory(item);
+  if (view !== appState.currentView) return;
+  if (view === "crons") routeCronsHistory(item);
+  else routeWebhooksHistory(item);
 });
 
 window.addEventListener("focus", () => {
@@ -820,7 +868,7 @@ function openAppEditChat(slug: string): void {
     return;
   }
   if (!storedDraft(threadRef)) saveDraft(threadRef, `Update my deployed app "${slug}": `);
-  mainConversation().mountContinuable(threadRef, null, null, []);
+  openThreadInFocusedPane(threadRef);
   renderList();
 }
 
@@ -855,6 +903,11 @@ export async function boot(): Promise<void> {
   appState.me = (await r.json()) as Me;
   authMode = appState.me.mode ?? "portal";
   clearPortalAttempt();
+  if (appState.me.individualModelAuth && !appState.me.modelAuthConnected) {
+    shellMounted = false;
+    renderModelConnectGate();
+    return;
+  }
   const personalScope = `personal:${appState.me.user}`;
   const runtimeConfig = await fetchRuntimeConfig(personalScope);
   if (runtimeConfig) {
@@ -913,11 +966,12 @@ export async function boot(): Promise<void> {
       if (scope) contextsState.selected = scope;
     }
     if (wanted === "crons" && wantedItem) openCronById(wantedItem);
+    if (wanted === "webhooks" && wantedItem) openWebhookById(wantedItem);
     switchView(wanted as View);
   } else if (wantedSession) {
     const match = sessionsState.list.find((s) => s.id === wantedSession);
     if (match) {
-      exitSplitIfActive();
+      mountRestoredCanvas();
       await openSession(match, entriesPrefetch ?? undefined);
     } else if (mountRestoredCanvas()) {
       canvasToast("That conversation wasn't found, or you don't have access to it.");
@@ -928,9 +982,9 @@ export async function boot(): Promise<void> {
     }
   } else if (connectedProvider && sessionsState.list.length) {
     const recent = [...sessionsState.list].sort((a, b) => activityOf(b) - activityOf(a))[0]!;
-    exitSplitIfActive();
+    mountRestoredCanvas();
     await openSession(recent);
-  } else if (!mountRestoredCanvas() && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+  } else {
+    mountRestoredCanvas();
   }
 }

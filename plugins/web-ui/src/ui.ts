@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { ChevronDown, createElement, type IconNode } from "lucide";
+import { live } from "lit/directives/live.js";
+import { Check, ChevronDown, createElement, type IconNode } from "lucide";
 import { t } from "../../chassis/src/i18n.ts";
 
 export function brandName(): string {
@@ -43,7 +44,7 @@ export function fieldSelect(props: {
       aria-label=${props.ariaLabel ?? nothing}
       aria-describedby=${props.describedBy ?? nothing}
       data-focus-key=${props.focusKey ?? nothing}
-      .value=${props.value ?? nothing}
+      .value=${props.value === undefined ? nothing : live(props.value)}
       ?disabled=${props.disabled ?? false}
       @change=${(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value, e)}
     >
@@ -82,7 +83,6 @@ const RENDERABLE_IMAGE_TYPES = new Set([
   "image/gif",
   "image/webp",
   "image/avif",
-  "image/svg+xml",
   "image/bmp",
   "image/apng",
   "image/x-icon",
@@ -143,4 +143,22 @@ export function toggleFormMenu(e: Event): void {
   control.querySelector<HTMLButtonElement>(".menu-button")?.setAttribute("aria-expanded", open ? "true" : "false");
   const menu = control.querySelector<HTMLElement>(".menu-popover");
   if (menu) menu.hidden = !open;
+}
+
+export function setFormMenuValue(control: HTMLElement | null, value: string, labelText: string): void {
+  if (!control) return;
+  const input = control.querySelector<HTMLInputElement>('input[type="hidden"]');
+  if (input) input.value = value;
+  const label = control.querySelector<HTMLElement>(".menu-label");
+  if (label) label.textContent = labelText;
+  control.querySelectorAll<HTMLButtonElement>(".menu-option").forEach((option) => {
+    const active = option.dataset.value === value;
+    option.classList.toggle("active", active);
+    option.setAttribute("aria-checked", active ? "true" : "false");
+    option.querySelector("svg")?.remove();
+  });
+  const activeOption = Array.from(control.querySelectorAll<HTMLButtonElement>(".menu-option")).find((option) =>
+    option.classList.contains("active"),
+  );
+  if (activeOption) activeOption.append(icon(Check, 15));
 }

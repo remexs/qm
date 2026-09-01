@@ -9,6 +9,7 @@ import { createBrandingCache, injectBranding, type OrgBranding } from "../../cha
 import { localizeHtml } from "../../chassis/src/i18n/html.ts";
 import { zhCN } from "../../chassis/src/i18n/zh-CN.ts";
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
+import { errMessage } from "../../chassis/src/errors.ts";
 import {
   CORE_API_URL as CORE,
   CORE_ORG_ID as ORG,
@@ -22,6 +23,9 @@ import { dirname, join } from "node:path";
 
 const PORT = portFromEnv(8090);
 const ADMIN_BASE_PATH = (process.env.ADMIN_BASE_PATH ?? "").replace(/\/$/, "");
+const CORE_WHOAMI_ATTEMPTS = 2;
+const CORE_WHOAMI_TIMEOUT_MS = 2_500;
+const CORE_WHOAMI_RETRY_DELAY_MS = 250;
 function signedHeaders(method: string, corePath: string, rawBody: string): Record<string, string> {
   return signedRequestHeaders(CORE_SIGNING_SECRET, method, corePath, rawBody, { "content-type": "application/json" });
 }
@@ -247,22 +251,41 @@ async function uploadFileFromRequest(
 
 async function coreWhoami(principal: string): Promise<{ isAdmin: boolean; role?: string; scopeId?: string } | null> {
   const corePath = "/v1/admin/whoami";
+  const started = Date.now();
+  let failure = "unknown failure";
+  let attempts = 0;
   const token =
     portalTokenStore.getStore() ??
     (PORTAL_IDENTITY_SECRET ? mintPortalIdentity({ p: principal, exp: Date.now() + 5 * 60 * 1000 }, PORTAL_IDENTITY_SECRET) : undefined);
-  try {
-    const r = await fetch(`${CORE}${corePath}`, {
-      headers: {
-        ...signedHeaders("GET", corePath, ""),
-        ...(token ? { [PORTAL_IDENTITY_HEADER]: token } : {}),
-        "x-admin-actor": `${principal}@${ORG}`,
-      },
-    });
-    if (!r.ok) return null;
-    return (await r.json()) as { isAdmin: boolean; role?: string; scopeId?: string };
-  } catch {
-    return null;
+  for (; attempts < CORE_WHOAMI_ATTEMPTS; attempts++) {
+    try {
+      const r = await fetch(`${CORE}${corePath}`, {
+        headers: {
+          ...signedHeaders("GET", corePath, ""),
+          ...portalIdentityHeader(),
+          ...(token ? { [PORTAL_IDENTITY_HEADER]: token } : {}),
+          "x-admin-actor": `${principal}@${ORG}`,
+        },
+        signal: AbortSignal.timeout(CORE_WHOAMI_TIMEOUT_MS),
+      });
+      if (r.ok) {
+        const body = (await r.json()) as { isAdmin?: unknown; role?: string; scopeId?: string };
+        if (typeof body.isAdmin !== "boolean") throw new Error("core returned an invalid admin status");
+        return { ...body, isAdmin: body.isAdmin };
+      }
+      failure = `HTTP ${r.status}`;
+      if (r.status < 500 && r.status !== 429) break;
+    } catch (error) {
+      failure = errMessage(error);
+    }
+    if (attempts + 1 < CORE_WHOAMI_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, CORE_WHOAMI_RETRY_DELAY_MS));
+    }
   }
+  console.warn(
+    `[admin] core whoami failed after ${Math.min(attempts + 1, CORE_WHOAMI_ATTEMPTS)} attempt(s) in ${Date.now() - started}ms: ${failure}`,
+  );
+  return null;
 }
 
 const WRITES = new Map<string, string[]>([
@@ -298,6 +321,7 @@ const READS = [
   "ambient-judgments",
   "ack-emoji-picks",
   "slack-installation",
+  "slack-emoji",
   "model-providers",
   "custom-providers",
 ];
