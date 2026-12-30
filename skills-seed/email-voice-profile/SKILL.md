@@ -1,8 +1,6 @@
 ---
 name: email-voice-profile
 description: Build (or refresh) a voice profile of how the user writes email, from their own sent Gmail. The profile is what email-draft-in-voice consumes to ghostwrite email that sounds like them.
-requiredCapabilities:
-  - egress:gmail.googleapis.com
 ---
 
 # Email voice profile
@@ -12,21 +10,24 @@ Use this when the user asks you to learn how they write email — "learn my voic
 `email-draft-in-voice` needs a profile that doesn't exist yet.
 
 **Personal DMs only.** Sent mail is private; refuse to run this from a channel or group
-and offer to continue in the user's DM. The profile you produce lives in their personal
-workspace, so only their own conversations can read it.
+and offer to continue in the user's DM. The profile you produce is published to their
+personal Files, so only their own conversations and their own Inbox drafting can read it.
+
+## 0. Check Files first
+
+Computers are replaced without notice, so nothing durable lives on one. Before building, call
+`GET $AGENT_API_URL/v1/files?q=email-voice-profile`
+(header `x-agent-capability: $AGENT_API_TOKEN`; take the newest match). An existing profile is refreshed, not
+rebuilt blind: download it with `GET $AGENT_API_URL/v1/files/<id>/content` and carry its
+validated hard rules forward unless the new corpus contradicts them.
 
 ## 1. Pull the corpus
 
-```bash
-python3 skills/email-voice-profile/scripts/fetch_sent.py --limit 300
-```
-
-This fetches the user's sent messages (their Google OAuth token is already on your
-computer; if it's missing, point them at the app-connect flow), strips quoted replies
-and signatures, drops automated and trivial messages, and writes one JSON line per
-email to `voice/corpus/corpus.jsonl` — each tagged `internal` or `external` by
-recipient domain. It prints corpus stats; if fewer than ~50 usable emails survive,
-tell the user the profile will be rough and ask whether to continue.
+Use the selected email access skill to retrieve up to 300 of the user's sent messages.
+Strip quoted replies and `--`-delimited signatures, drop automated and trivial messages,
+and write one JSON line per email to `voice/corpus/corpus.jsonl`, tagged `internal` or
+`external` by recipient domain. Record corpus stats; if fewer than ~50 usable emails
+survive, tell the user the profile will be rough and ask whether to continue.
 
 ## 2. Study it
 
@@ -41,7 +42,8 @@ it in the profile so drafts never include it (Gmail appends it on send).
 
 ## 3. Write the profile
 
-Write `voice/email-voice-profile.md` in the workspace with exactly these sections,
+Write `email-voice-profile.md` (that exact name; the Inbox drafting loop looks it up by
+name) with exactly these sections,
 every claim backed by observed frequency ("uses 'Best,' in 80% of external mail"),
 with 2–3 verbatim example lines each:
 
@@ -68,5 +70,13 @@ distinction. Record `validated: <date>` at the top of the profile once the draft
 as plausibly theirs.
 
 Show the user the finished profile and ask what feels wrong; their corrections go in
-as hard rules. Re-run this skill any time they want it refreshed — it overwrites the
-corpus and profile in place.
+as hard rules.
+
+## 5. Publish it
+
+Upload the finished file to Files: `curl -fsS "$AGENT_API_URL/v1/files/upload-client"
+-H "x-agent-capability: $AGENT_API_TOKEN" -o /tmp/qm-upload.py && python3 /tmp/qm-upload.py
+email-voice-profile.md`. The Inbox drafting loop reads the newest `email-voice-profile.md`
+in the user's Files on every pass, so publishing is what makes drafts sound like them.
+The corpus stays on the computer; only the profile is durable. Re-run this skill any
+time they want it refreshed and publish the new version.

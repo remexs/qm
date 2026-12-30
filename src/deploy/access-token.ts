@@ -1,38 +1,21 @@
+import { createHmac } from "node:crypto";
 import { mintSignedPayload, verifySignedPayload } from "../auth/signed-token.ts";
+import { parseScopeId, type ScopeId } from "../types.ts";
 
-export interface DeployOwnerSession {
-  kind: "dpl-owner";
-  slug: string;
-  sub: string;
-  version: 1;
-  exp: number;
+export function viewerIdentityKey(secret: string, appId: string): string {
+  return createHmac("sha256", secret).update(`viewer:${appId}`).digest("base64url");
 }
 
-export function mintDeployOwnerToken(
-  secret: string,
-  session: Omit<DeployOwnerSession, "kind" | "version">,
-): Promise<string> {
-  return mintSignedPayload({ ...session, kind: "dpl-owner", version: 1 } satisfies DeployOwnerSession, secret);
-}
-
-export async function verifyDeployOwnerToken(
-  secret: string,
-  token: string,
-  slug: string,
-  now = Date.now(),
-): Promise<DeployOwnerSession | null> {
-  const session = (await verifySignedPayload(token, secret)) as DeployOwnerSession | null;
-  if (!session || session.kind !== "dpl-owner" || session.version !== 1) return null;
-  if (typeof session.slug !== "string" || session.slug !== slug) return null;
-  if (typeof session.sub !== "string" || !session.sub) return null;
-  if (typeof session.exp !== "number" || now >= session.exp) return null;
-  return session;
-}
+export const RENDER_DEPLOY_PRINCIPAL_PREFIX = "render-deploy:";
 
 export interface DeployGitAccess {
   deploymentId: string;
   permission: "read" | "write";
   principalId?: string;
+  scopeId?: ScopeId;
+  scopeVersion?: string;
+  botActor?: true;
+  attestedRoomActor?: true;
   version: 1;
   exp: number;
 }
@@ -42,7 +25,7 @@ export function mintDeployGitAccess(secret: string, access: Omit<DeployGitAccess
 }
 
 export async function verifyDeployGitAccess(
-  secret: string,
+  secret: string | string[],
   token: string,
   now = Date.now(),
 ): Promise<DeployGitAccess | null> {
@@ -54,7 +37,23 @@ export async function verifyDeployGitAccess(
     (access.permission !== "read" && access.permission !== "write")
   )
     return null;
-  if (access.principalId !== undefined && typeof access.principalId !== "string") return null;
-  if (typeof access.exp !== "number" || now >= access.exp) return null;
+  if (access.principalId !== undefined && (typeof access.principalId !== "string" || !access.principalId)) return null;
+  if (access.scopeId !== undefined) {
+    if (typeof access.scopeId !== "string" || !access.principalId) return null;
+    const { kind, ref } = parseScopeId(access.scopeId);
+    if ((kind !== "channel" && kind !== "group") || !ref) return null;
+  }
+  if (
+    access.scopeVersion !== undefined &&
+    (typeof access.scopeVersion !== "string" || !access.scopeVersion || access.scopeId === undefined)
+  )
+    return null;
+  if (access.botActor !== undefined && (access.botActor !== true || !access.principalId)) return null;
+  if (
+    access.attestedRoomActor !== undefined &&
+    (access.attestedRoomActor !== true || access.botActor !== true || access.scopeId === undefined)
+  )
+    return null;
+  if (typeof access.exp !== "number" || !Number.isFinite(access.exp) || now >= access.exp) return null;
   return access;
 }

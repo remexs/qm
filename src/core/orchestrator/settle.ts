@@ -1,0 +1,196 @@
+import type { Tenant } from "../../tenants/context.ts";
+import type { AgentTurnResult } from "../../agent/agent.ts";
+import type { OverheardEntryPayload } from "../../agent/replay.ts";
+import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
+import { resolveMentions } from "../../slack/mrkdwn.ts";
+import { isAgentReply, type Item } from "../../sessions/items.ts";
+import type { createSurfaceToolDeps } from "../../surfaces/surface-tools.ts";
+import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
+import { hashId } from "../../util/crypto.ts";
+import { errMessage, swallowAs } from "../../util/errors.ts";
+import { commandApprovalId } from "../approval-id.ts";
+import { approvalBlocksInput, type deriveTurnOutcome, heldReplyResult } from "../turn-outcome.ts";
+import type { QuarantineReleaseApproval } from "./approvals.ts";
+import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
+
+function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined): MemoryChannelMessage[] {
+  if (!overheard?.length) return [];
+  return overheard
+    .filter((entry) => !entry.sourceRole && entry.text.trim().length > 0)
+    .map((entry) => ({
+      author: entry.name || entry.speakerId || "someone",
+      text: entry.mentions ? resolveMentions(entry.text, new Map(Object.entries(entry.mentions))) : entry.text,
+    }));
+}
+
+type CaptureContext = Parameters<NonNullable<MemoryStrategy["onTurnEnd"]>>[0];
+
+export function startMemoryCapture(turn: {
+  tenant: Tenant;
+  errors: OrchestratorDeps["errors"];
+  onTurnEnd: (ctx: CaptureContext) => Promise<void>;
+  pendingCaptures: Map<ScopeId, Promise<void>>;
+  shownRoomSources?: ReadonlySet<ScopeId>;
+  overheard?: readonly OverheardEntryPayload[];
+  capture: Omit<CaptureContext, "sources" | "overheard"> & { conversationScopeId: ScopeId; sessionId: string };
+}): void {
+  const { tenant, errors, onTurnEnd, pendingCaptures, shownRoomSources } = turn;
+  const { scopeId: memoryScopeId, conversationScopeId, sessionId } = turn.capture;
+  const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+  const overheard = humanOverheard(turn.overheard);
+  const prior = pendingCaptures.get(memoryScopeId);
+  const capture = (async () => {
+    if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
+    try {
+      await onTurnEnd({ ...turn.capture, ...(sources ? { sources } : {}), ...(overheard.length ? { overheard } : {}) });
+    } catch (e) {
+      errors.record(
+        tenant,
+        {
+          category: "memory",
+          code: "capture_failed",
+          message: errMessage(e),
+          scopeLabel: conversationScopeId,
+          sessionId,
+        },
+        e,
+      );
+    }
+  })();
+  pendingCaptures.set(memoryScopeId, capture);
+  void capture.finally(() => {
+    if (pendingCaptures.get(memoryScopeId) === capture) pendingCaptures.delete(memoryScopeId);
+  });
+}
+
+export async function selectTurnResult(turn: {
+  input: OrchestratorInput;
+  session: Session;
+  scopeId: ScopeId;
+  result: AgentTurnResult;
+  outcome: ReturnType<typeof deriveTurnOutcome>;
+  reply: string;
+  turnCompleted: boolean;
+  cancelStopped: boolean;
+  replyOptional: boolean;
+  stagedAttachments: NonNullable<TurnResult["attachments"]>;
+  quarantineReleaseApprovals: QuarantineReleaseApproval[];
+  surfaceToolDeps: ReturnType<typeof createSurfaceToolDeps>;
+  strictReadOnly: boolean;
+  wornPersona: TurnResult["persona"];
+  turnUserSeq: number | undefined;
+  emittedEntries: Item[];
+  approvalSummary: (scopeId: ScopeId, command: string, reason: string, purpose?: string) => Promise<string | undefined>;
+  issueApprovals: (
+    issued: Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>,
+  ) => Promise<PendingApproval[]>;
+  refuseApproval?: (command: string, reason: string) => TurnResult;
+  withManagedRosterVersion: <T>(work: () => Promise<T>) => Promise<T>;
+}): Promise<TurnResult> {
+  const {
+    input,
+    session,
+    scopeId,
+    result,
+    outcome,
+    reply,
+    turnCompleted,
+    cancelStopped,
+    replyOptional,
+    stagedAttachments,
+    quarantineReleaseApprovals,
+    surfaceToolDeps,
+    strictReadOnly,
+    wornPersona,
+    turnUserSeq,
+    emittedEntries,
+    approvalSummary,
+    issueApprovals,
+    refuseApproval,
+    withManagedRosterVersion,
+  } = turn;
+  const blockedStep = result.pendingApprovals?.[0] ?? quarantineReleaseApprovals[0];
+  const sourceAssistantEntrySeq = emittedEntries.findLast(isAgentReply)?.seq;
+  const ok: TurnResult = {
+    status: "ok",
+    sessionId: session.id,
+    reply,
+    ...(wornPersona ? { persona: wornPersona } : {}),
+    ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+    ...(turnUserSeq !== undefined ? { sourceUserSeq: turnUserSeq } : {}),
+    ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),
+  };
+  const heldReply = (runCancelled: boolean, surfaceTools: boolean) =>
+    heldReplyResult({
+      sessionId: session.id,
+      stopped: result.stopped === true,
+      ...(result.stopScope ? { stopScope: result.stopScope } : {}),
+      runCancelled,
+      surfaceTools,
+    })!;
+  if (cancelStopped && !result.pendingApprovals?.length) return heldReply(true, false);
+  if (replyOptional && result.silent && !stagedAttachments.length && result.pausedOnApproval !== true) {
+    return { status: "silent", sessionId: session.id };
+  }
+  if (refuseApproval && blockedStep) return refuseApproval(blockedStep.command, blockedStep.reason);
+  if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
+    const turnApprovals: Array<
+      NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
+        summaryDetail?: string;
+        screenedOutput?: PendingApprovalRecord["screenedOutput"];
+      }
+    > = [...(result.pendingApprovals ?? []), ...quarantineReleaseApprovals];
+    const summaries = await Promise.all(
+      turnApprovals.map((pa) => pa.summary ?? approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+    );
+    const issued = new Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>();
+    for (const [i, pa] of turnApprovals.entries()) {
+      const requestId = commandApprovalId(
+        session.id,
+        pa.screenedOutput
+          ? `${pa.command}:${hashId([pa.screenedOutput.tool, pa.screenedOutput.text, pa.screenedOutput.sourceScopeId ?? scopeId], 64)}`
+          : pa.command,
+        pa.approvalKey,
+        input.runId,
+      );
+      issued.set(requestId, {
+        sessionId: session.id,
+        command: pa.command,
+        reason: pa.reason,
+        blocksInput: approvalBlocksInput(pa.kind, outcome),
+        grantModes: pa.grantModes,
+        completeText: pa.completeText,
+        incompleteInput: pa.incompleteInput,
+        strictToolGrant: pa.strictToolGrant,
+        matched: pa.matched,
+        purpose: pa.purpose,
+        summary: summaries[i],
+        summaryDetail: pa.summaryDetail,
+        screenedOutput: pa.screenedOutput,
+        approvalKey: pa.approvalKey,
+        kind: pa.kind,
+        call: pa.call,
+        grant: pa.grant,
+      });
+    }
+    const sameTool = Map.groupBy(issued, ([, r]) => (r.kind === "approval" && r.call ? r.grant?.key : undefined));
+    sameTool.delete(undefined);
+    for (const group of sameTool.values()) {
+      if (group.length < 2) continue;
+      const members = group.map(([id]) => id);
+      const leader = members.at(-1)!;
+      for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
+    }
+    const pendingApprovals = await withManagedRosterVersion(() => issueApprovals(issued));
+    return turnCompleted
+      ? { ...ok, pendingApprovals }
+      : { status: "pending_approval", sessionId: session.id, pendingApprovals };
+  }
+  if (replyOptional && !stagedAttachments.length && !reply.trim()) return { status: "silent", sessionId: session.id };
+  if (input.surfaceTools && surfaceToolDeps && !strictReadOnly) return heldReply(false, true);
+  return {
+    ...ok,
+    ...(result.retracted?.length ? { retracted: result.retracted } : {}),
+    ...(result.stopped ? { stopped: true, ...(result.stopScope ? { stopScope: result.stopScope } : {}) } : {}),
+  };
+}

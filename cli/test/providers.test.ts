@@ -5,15 +5,13 @@ import { HOSTING_PROVIDER_IDS, hostingProviderChoices, isTarget } from "../src/p
 
 test("the hosting provider registry owns target discovery and lifecycle capabilities", () => {
   assert.deepEqual(Object.keys(HOSTING_PROVIDERS), [...HOSTING_PROVIDER_IDS]);
-  assert.equal(hostingProviderChoices(), "docker, fly, or aws");
+  assert.equal(hostingProviderChoices(), "docker, fly, aws, or render");
   assert.equal(isTarget("fly"), true);
   assert.equal(isTarget("kubernetes"), false);
   for (const id of HOSTING_PROVIDER_IDS) {
     const provider = hostingProvider(id);
     assert.equal(provider.id, id);
     assert.equal(typeof provider.scaffold.renderConfig, "function");
-    assert.equal(typeof provider.publishSandbox, "function");
-    assert.equal(typeof provider.requiresSandboxApp, "boolean");
     assert.equal(typeof provider.validateConfig, "function");
   }
   assert.deepEqual(hostingProvider("docker").upFlags, ["build-from", "only"]);
@@ -27,6 +25,12 @@ test("the hosting provider registry owns target discovery and lifecycle capabili
     "image-repo-prefix",
     "build-only",
     "yes",
+    "candidate",
+    "candidate-out",
+    "inactive",
+    "restart",
+    "build-concurrency",
+    "upgrade-minio",
   ]);
 });
 

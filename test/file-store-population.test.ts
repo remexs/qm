@@ -1,17 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { collectOutbound, materializeInbound, type ArtifactRegistration } from "../src/core/attachments.ts";
-import { createToolContext } from "../src/tools/primitives.ts";
-import { createMemoryFileArtifactStore, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
+import { collectNamedOutbound, materializeInbound, type ArtifactRegistration } from "../src/core/attachments.ts";
+import { type FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { scopeId } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const owner = scopeId("channel", "C1");
 const HANDLE = { id: "h", rootDir: "/workspace" } as SandboxHandle;
@@ -56,11 +52,11 @@ async function drain(store: FileArtifactStore, id: string): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-test("collectOutbound registers an 'out' artifact at the registration owner, openable", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const { sandbox } = memSandbox({ "outbox/flag.png": PNG });
+test("collectNamedOutbound registers an 'out' artifact at the registration owner, openable", async () => {
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const { sandbox } = memSandbox({ "flag.png": PNG });
 
-  const out = await collectOutbound(sandbox, HANDLE, createMemoryBlobTransferStore(), reg(store));
+  const out = await collectNamedOutbound(sandbox, HANDLE, ["flag.png"], createMemoryBlobTransferStore(), reg(store));
   assert.equal(out.attachments.length, 1, "the file is still delivered");
 
   const page = await store.listOwnedByScopes([owner]);
@@ -74,12 +70,12 @@ test("collectOutbound registers an 'out' artifact at the registration owner, ope
   assert.deepEqual(await drain(store, a.id), PNG, "bytes captured into the doc store");
 });
 
-test("collectOutbound is idempotent on re-run with the same seed (G6 requeue: no dup row)", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const { sandbox } = memSandbox({ "outbox/a.txt": "one", "outbox/b.txt": "two" });
+test("collectNamedOutbound is idempotent on re-run with the same seed (G6 requeue: no dup row)", async () => {
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const { sandbox } = memSandbox({ "a.txt": "one", "b.txt": "two" });
 
-  await collectOutbound(sandbox, HANDLE, createMemoryBlobTransferStore(), reg(store));
-  await collectOutbound(sandbox, HANDLE, createMemoryBlobTransferStore(), reg(store));
+  await collectNamedOutbound(sandbox, HANDLE, ["a.txt", "b.txt"], createMemoryBlobTransferStore(), reg(store));
+  await collectNamedOutbound(sandbox, HANDLE, ["a.txt", "b.txt"], createMemoryBlobTransferStore(), reg(store));
   assert.equal((await store.listOwnedByScopes([owner])).files.length, 2, "two files, not four");
 });
 
@@ -89,12 +85,13 @@ test("a doc-store fault does NOT break delivery (best-effort registration)", asy
       throw new Error("doc store down");
     },
   } as unknown as FileArtifactStore;
-  const { sandbox } = memSandbox({ "outbox/report.csv": "a,b,c" });
+  const { sandbox } = memSandbox({ "report.csv": "a,b,c" });
   const errors: unknown[] = [];
 
-  const out = await collectOutbound(
+  const out = await collectNamedOutbound(
     sandbox,
     HANDLE,
+    ["report.csv"],
     createMemoryBlobTransferStore(),
     reg(throwing, { onError: (e) => errors.push(e) }),
   );
@@ -103,14 +100,11 @@ test("a doc-store fault does NOT break delivery (best-effort registration)", asy
 });
 
 test("materializeInbound registers an 'in' artifact, openable", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
+  const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const transfer = createMemoryBlobTransferStore();
   const { blobId } = await transfer.put(PNG);
-  const { sandbox } = memSandbox();
 
   const inb = await materializeInbound(
-    sandbox,
-    HANDLE,
     [{ name: "shared.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
     transfer,
     reg(store),
@@ -129,68 +123,26 @@ test("materializeInbound registers an 'in' artifact, openable", async () => {
   assert.equal(
     inb.images[0]!.artifactId,
     page.files[0]!.id,
-    "the exact model image carries the same durable ref for tape replay",
+    "the exact model image carries the same durable ref for replay",
   );
 });
 
-test("materializeInbound omits artifactId when registration fails or is absent", async () => {
+test("materializeInbound reports a file it could not save to Files instead of passing it on", async () => {
   const transfer = createMemoryBlobTransferStore();
-  const { blobId } = await transfer.put(PNG);
-  const { sandbox } = memSandbox();
-  const noReg = await materializeInbound(
-    sandbox,
-    HANDLE,
-    [{ name: "a.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
-    transfer,
-  );
-  assert.equal(noReg.metas[0]!.artifactId, undefined);
-
   const throwing = {
     put: async () => {
       throw new Error("doc store down");
     },
   } as unknown as FileArtifactStore;
-  const { blobId: blob2 } = await transfer.put(PNG);
+  const { blobId } = await transfer.put(PNG);
   const errors: unknown[] = [];
   const failed = await materializeInbound(
-    sandbox,
-    HANDLE,
-    [{ name: "b.png", mimetype: "image/png", sizeBytes: PNG.length, blobId: blob2 }],
+    [{ name: "b.png", mimetype: "image/png", sizeBytes: PNG.length, blobId }],
     transfer,
     reg(throwing, { onError: (e) => errors.push(e) }),
   );
-  assert.equal(failed.metas.length, 1, "the file still reaches the inbox");
-  assert.equal(failed.metas[0]!.artifactId, undefined, "no artifactId is fabricated on a store fault");
+  assert.deepEqual(failed.metas, []);
+  assert.deepEqual(failed.images, []);
+  assert.deepEqual(failed.issues, ["b.png — could not be saved to Files"]);
   assert.equal(errors.length, 1);
-});
-
-test("write+share registers an artifact keyed on the SAME (owner, path) as the grant", async () => {
-  const store = createMemoryFileArtifactStore(createMemoryDurableByteStore());
-  const acl = createAclStore();
-  const workspace = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "popshare-")));
-  const grantee = scopeId("personal", "U2");
-  const { sandbox } = memSandbox({ "redline.md": "v1 redline" });
-
-  const ctx = createToolContext({
-    sandbox,
-    provision: async () => HANDLE,
-    layers: [{ scopeId: owner, mountPath: "", mode: "rw" }],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    workspace,
-    deploy: {} as never,
-    acl,
-    files: store,
-    createdBy: "U1",
-    persistWritesToStore: { excludeDirs: ["inbox", "outbox"] },
-  });
-
-  await ctx.write("redline.md", undefined, [{ scope: grantee, permission: "read" }]);
-
-  assert.equal((await acl.grantsFor(owner, "redline.md")).length, 1);
-  const shared = await store.resolveByOwnerPaths([{ ownerScopeId: owner, path: "redline.md" }]);
-  assert.equal(shared.length, 1);
-  assert.equal(shared[0]!.name, "redline.md");
-  assert.deepEqual(await drain(store, shared[0]!.id), Buffer.from("v1 redline"));
 });

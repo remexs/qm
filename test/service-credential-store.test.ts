@@ -2,17 +2,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId } from "../src/types.ts";
 import { createKeychain, isValidCredentialSlug, type KeychainCredential } from "../src/credentials/keychain.ts";
-import { createMemoryMap, type DurableMap } from "../src/persistence/durable-map.ts";
+import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 const ORG = scopeId("org", "default-org");
 const KEY = deriveConnectorKey("test-connector-key-aaaaaaaaaaaaaaaa");
 
 function store(opts: { creds?: DurableMap<KeychainCredential> } = {}) {
   return createKeychain({
-    creds: opts.creds ?? createMemoryMap<KeychainCredential>(),
-    grants: createMemoryMap(),
-    asks: createMemoryMap(),
+    lock: testAdvisoryLock(),
+    creds: opts.creds ?? testMap<KeychainCredential>(),
+    grants: testMap(),
+    asks: testMap(),
     key: KEY,
   });
 }
@@ -24,7 +26,7 @@ test("set → list projects WITHOUT the secret; getSecret decrypts it", async ()
     name: "X firehose",
     secret: "super-secret-bearer",
     host: "api.x.com",
-    injection: { header: "Authorization", scheme: "Bearer " },
+    injection: { header: "Authorization", scheme: "Bearer ", actor: true },
     allowedMethods: ["get"],
     allowedPathPrefixes: ["/2/tweets/search/"],
     updatedBy: "admin-alice",
@@ -44,6 +46,8 @@ test("set → list projects WITHOUT the secret; getSecret decrypts it", async ()
   const dec = await cfg.getServiceCredentialSecret(ORG, "x-firehose");
   assert.equal(dec?.secret, "super-secret-bearer");
   assert.equal(dec?.host, "api.x.com");
+  assert.equal(dec?.injection?.actor, true);
+  assert.equal(pub.injection?.actor, true);
   assert.deepEqual(dec?.allowedPathPrefixes, ["/2/tweets/search/"]);
 });
 
@@ -71,6 +75,33 @@ test("write-only update: omitting the secret keeps the stored one", async () => 
   assert.equal(pub.hasSecret, true);
 });
 
+test("stored secrets stay bound to their delivery settings across both update paths", async () => {
+  const cfg = store();
+  const broker = { slug: "k", name: "K", host: "h.example" };
+  const env = { ...broker, delivery: "env" as const, envKey: "FIRST_KEY", host: "" };
+  await cfg.setServiceCredential(ORG, { ...broker, secret: "old" });
+  await cfg.setServiceCredential(ORG, { ...broker, injection: { header: "authorization", scheme: "Bearer" } });
+  assert.equal((await cfg.getServiceCredentialSecret(ORG, "k"))?.secret, "old");
+  const version = (await cfg.listServiceCredentials(ORG))[0]!.updatedAt;
+  for (const change of [
+    { host: "new.example" },
+    { injection: { header: "X-Key" } },
+    { injection: { scheme: "" } },
+    env,
+  ]) {
+    const edit = { ...broker, ...change, secret: "  " };
+    await assert.rejects(cfg.setServiceCredential(ORG, edit), /secret/);
+    await assert.rejects(cfg.setServiceCredentialIfCurrent(ORG, edit, version), /secret/);
+  }
+  assert.ok(await cfg.setServiceCredentialIfCurrent(ORG, { ...env, secret: "new" }, version));
+  await assert.rejects(cfg.setServiceCredential(ORG, { ...env, envKey: "SECOND_KEY" }), /secret/);
+  await cfg.setServiceCredential(ORG, { ...env, host: "ignored.example", injection: { header: "X-Key" } });
+  const saved = await cfg.getServiceCredentialSecret(ORG, "k");
+  assert.equal(saved?.host, "");
+  assert.equal(saved?.injection, undefined);
+  assert.equal(saved?.secret, "new");
+});
+
 test("an explicit new secret REPLACES the stored one", async () => {
   const cfg = store();
   await cfg.setServiceCredential(ORG, { slug: "k", name: "K", secret: "old", host: "h.example" });
@@ -79,7 +110,7 @@ test("an explicit new secret REPLACES the stored one", async () => {
 });
 
 test("conditional credential updates and deletes are atomic across store instances", async () => {
-  const creds = createMemoryMap<KeychainCredential>();
+  const creds = testMap<KeychainCredential>();
   const left = store({ creds });
   const right = store({ creds });
   await left.setServiceCredential(ORG, { slug: "k", name: "K", secret: "old", host: "h.example" });
@@ -103,13 +134,13 @@ test("conditional compensation never overwrites newer update, create, or delete 
   const original = (await cfg.listServiceCredentials(ORG)).find((credential) => credential.slug === "updated")!;
   const forwardVersion = await cfg.setServiceCredentialIfCurrent(
     ORG,
-    { slug: "updated", name: "Forward", host: "forward.example" },
+    { slug: "updated", name: "Forward", host: "forward.example", secret: "forward" },
     original.updatedAt,
   );
   assert.notEqual(forwardVersion, null);
   const concurrentVersion = await cfg.setServiceCredentialIfCurrent(
     ORG,
-    { slug: "updated", name: "Concurrent", host: "concurrent.example" },
+    { slug: "updated", name: "Concurrent", host: "concurrent.example", secret: "concurrent" },
     forwardVersion!,
   );
   assert.notEqual(concurrentVersion, null);
@@ -136,7 +167,7 @@ test("conditional compensation never overwrites newer update, create, or delete 
   assert.notEqual(
     await cfg.setServiceCredentialIfCurrent(
       ORG,
-      { slug: "created", name: "Concurrent", host: "two.example" },
+      { slug: "created", name: "Concurrent", host: "two.example", secret: "two" },
       createdVersion!,
     ),
     null,
@@ -209,8 +240,6 @@ test("broker records never enter the person-facing keychain surfaces or grant fl
     [],
     "broker records are org infrastructure, not listable keychain items",
   );
-  const rec = (await cfg.listServiceCredentials(ORG))[0]!;
-  void rec;
   await assert.rejects(
     cfg.createGrant({
       credentialId: "0000000000000000",
@@ -267,4 +296,19 @@ test("env delivery validates its envKey; broker refuses one", async () => {
     () => cfg.setServiceCredential(ORG, { slug: "x", name: "X", envKey: "X_KEY", secret: "s", host: "api.x.com" }),
     /must not carry an envKey/,
   );
+});
+
+test("a service credential is available to published apps by default; the switch persists and reads back through both views", async () => {
+  const cfg = store();
+  await cfg.setServiceCredential(ORG, { slug: "acme-data", name: "Acme data", secret: "s", host: "api.example" });
+  assert.equal((await cfg.listServiceCredentials(ORG))[0]!.deployments, true);
+  assert.equal((await cfg.getServiceCredentialSecret(ORG, "acme-data"))!.deployments, true);
+  await cfg.setServiceCredential(ORG, {
+    slug: "acme-data",
+    name: "Acme data",
+    host: "api.example",
+    deployments: false,
+  });
+  assert.equal((await cfg.listServiceCredentials(ORG))[0]!.deployments, false);
+  assert.equal((await cfg.getServiceCredentialSecret(ORG, "acme-data"))!.deployments, false);
 });

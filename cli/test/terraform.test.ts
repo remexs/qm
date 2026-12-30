@@ -1,8 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { awsObjectStoreBucket, declaredVariables, terraformVars, terraformVarsDrift } from "../src/terraform.ts";
-import type { QmConfig } from "../src/config.ts";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  awsObjectStoreBucket,
+  declaredVariables,
+  renderTerraformVars,
+  terraformVars,
+  terraformVarsDrift,
+} from "../src/terraform.ts";
+import type { AwsServiceConfig, QmConfig } from "../src/config.ts";
 
 const DEPLOY_IMAGE = "acme-qm-sandbox";
 
@@ -30,8 +38,19 @@ const config: QmConfig = {
   },
 };
 
-const declared = declaredVariables(readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8"));
+const variablesTf = readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8");
+const declared = declaredVariables(variablesTf);
 const mainTf = readFileSync(new URL("../templates/aws/main.tf", import.meta.url), "utf8");
+const versionsTf = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
+const resource = (type: string, name: string) =>
+  mainTf.match(new RegExp(`resource "${type}" "${name}" \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? "";
+const deployPolicy = resource("aws_iam_role_policy", "github_deploy");
+const sid = (name: string) => deployPolicy.match(new RegExp(`Sid\\s*= "${name}"([\\s\\S]*?)\\n\\s*\\},`))?.[1] ?? "";
+const core = config.aws!.services.core!;
+const withService = (base: QmConfig, name: string, service: AwsServiceConfig): QmConfig => ({
+  ...base,
+  aws: { ...base.aws!, services: { ...base.aws!.services, [name]: service } },
+});
 
 test("declaredVariables reads the scaffolded variables.tf", () => {
   for (const name of [
@@ -40,7 +59,9 @@ test("declaredVariables reads the scaffolded variables.tf", () => {
     "certificate_arn",
     "db_name",
     "db_username",
+    "db_instance_class",
     "github_repository",
+    "github_subject_prefix",
     "github_oidc_provider_arn",
     "object_store_bucket",
     "transfer_lifecycle_prefix",
@@ -53,70 +74,180 @@ test("declaredVariables reads the scaffolded variables.tf", () => {
   }
 });
 
-test("the ECS execution role can read every managed contract secret", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "task_secrets" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  assert.match(policy, /secretsmanager:GetSecretValue/);
-  assert.match(policy, /\[for secret in aws_secretsmanager_secret\.contract : secret\.arn\]/);
-  assert.doesNotMatch(policy, /secret:\$\{var\.secrets_prefix\}\*/);
+test("database class config renders only an explicit override", () => {
+  const defaults = terraformVars(config, "", declared);
+  assert.doesNotMatch(defaults, /db_instance_class/);
+
+  const overridden = terraformVars(
+    {
+      ...config,
+      aws: { ...config.aws!, dbInstanceClass: "db.t4g.micro" },
+    },
+    defaults,
+    declared,
+  );
+  assert.match(overridden, /db_instance_class\s*= "db\.t4g\.micro"/);
+
+  const upgraded = terraformVars(config, "db_backup_retention_days = 7\n", declared);
+  assert.match(upgraded, /db_backup_retention_days = 7/);
+
+  const operatorClass = terraformVars(config, 'db_instance_class = "db.m7g.large"\n', declared);
+  assert.match(operatorClass, /db_instance_class = "db\.m7g\.large"/);
 });
 
-test("new S3 buckets use AWS's default public-access block without a separate mutation", () => {
-  assert.ok(!declared.includes("manage_object_store_public_access_block"));
-  assert.doesNotMatch(mainTf, /aws_s3_bucket_public_access_block/);
+test("the ECS execution role can read every declared contract secret independent of Terraform state", () => {
+  const policy = resource("aws_iam_role_policy", "task_secrets");
+  assert.match(policy, /secretsmanager:GetSecretValue/);
+  assert.match(
+    policy,
+    /\[for name in var\.secret_names : "arn:aws:secretsmanager:\$\{var\.region\}:\$\{data\.aws_caller_identity\.current\.account_id\}:secret:\$\{var\.secrets_prefix\}\$\{name\}-\*"\]/,
+  );
+  assert.doesNotMatch(policy, /secret:\$\{var\.secrets_prefix\}\*"/);
+});
+
+test("each AWS workload can assume configured roles through an isolated task role", () => {
+  assert.match(
+    resource("aws_iam_role_policy", "managed_service_assume_role"),
+    /Resource\s*=\s*each\.value\.assume_role_arns/,
+  );
+  const rendered = terraformVars(
+    withService(config, "core", {
+      ...core,
+      taskRoleArn: "arn:aws:iam::123456789012:role/existing-core",
+      assumeRoleArns: ["arn:aws:iam::111122223333:role/model-gateway"],
+    }),
+    "",
+    declared,
+  );
+  assert.match(rendered, /"assume_role_arns": \[/);
+  assert.match(rendered, /arn:aws:iam::111122223333:role\/model-gateway/);
+  assert.match(rendered, /"task_role_arn": "arn:aws:iam::123456789012:role\/existing-core"/);
+  assert.doesNotMatch(terraformVars(config, "", declared), /assume_role_arns/);
+});
+
+test("an active assume-role policy blocks task-role replacement", () => {
+  const service = { ecrRepository: "qm-signer", ecsService: "acme-signer", cpu: 256, memory: 512 };
+  const role = "arn:aws:iam::111122223333:role/model-gateway";
+  const signer = (fields: Partial<AwsServiceConfig>) => withService(config, "signer", { ...service, ...fields });
+  const configured = signer({ assumeRoleArns: [role] });
+  const rendered = terraformVars(configured, "", declared);
+  assert.match(rendered, /"manage_task_role": true/);
+  const managedRole = "arn:aws:iam::123456789012:role/acme-qm-signer-task";
+  const replacementRole = "arn:aws:iam::123456789012:role/acme-qm-task";
+  const removed = signer({ taskRoleArn: replacementRole });
+  assert.throws(() => terraformVars(removed, rendered, declared), /cannot replace the Terraform-managed role/);
+  const stagedVars = terraformVars(signer({ taskRoleArn: managedRole }), rendered, declared);
+  assert.match(stagedVars, /"manage_task_role": true/);
+  assert.match(stagedVars, /"task_role_arn": "arn:aws:iam::123456789012:role\/acme-qm-signer-task"/);
+  assert.throws(() => terraformVars(removed, stagedVars, declared), /cannot replace the Terraform-managed role/);
+
+  const explicitVars = terraformVars(signer({ taskRoleArn: replacementRole, assumeRoleArns: [role] }), "", declared);
+  assert.doesNotMatch(explicitVars, /manage_task_role/);
+  const externalVars = terraformVars(signer({ taskRoleArn: managedRole, assumeRoleArns: [role] }), "", declared);
+  assert.doesNotMatch(externalVars, /manage_task_role/);
+  assert.throws(
+    () => terraformVars(configured, externalVars, declared),
+    /cannot be removed because .* is externally managed/,
+  );
+  assert.throws(
+    () => terraformVars(signer({ taskRoleArn: managedRole, assumeRoleArns: [role] }), explicitVars, declared),
+    /taskRoleArn cannot change/,
+  );
+  const deauthorizedVars = terraformVars(removed, explicitVars, declared);
+  assert.doesNotThrow(() => terraformVars(signer({ taskRoleArn: managedRole }), deauthorizedVars, declared));
+
+  const coreRole = "arn:aws:iam::123456789012:role/existing-core";
+  const configuredCoreVars = terraformVars(
+    withService(config, "core", { ...core, taskRoleArn: coreRole, assumeRoleArns: [role] }),
+    "",
+    declared,
+  );
+  assert.throws(
+    () =>
+      terraformVars(
+        withService(config, "core", {
+          ...core,
+          taskRoleArn: "arn:aws:iam::123456789012:role/replacement-core",
+          assumeRoleArns: [role],
+        }),
+        configuredCoreVars,
+        declared,
+      ),
+    /taskRoleArn cannot change/,
+  );
+});
+
+test("rendering and deploying refuse a vendored AWS scaffold that predates the core front door", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-legacy-terraform-"));
+  try {
+    const infra = join(dir, "infra");
+    mkdirSync(infra);
+    writeFileSync(join(infra, "terraform.tfvars"), "services = {}\n");
+    writeFileSync(join(infra, "variables.tf"), variablesTf);
+    writeFileSync(join(infra, "main.tf"), mainTf.replace(/qm_scaffold_version\s*=\s*\d+/, "qm_scaffold_version = 3"));
+    assert.throws(() => renderTerraformVars(config, dir), /predates core serving the public front door/);
+    writeFileSync(join(infra, "main.tf"), mainTf);
+    renderTerraformVars(config, dir);
+    assert.match(readFileSync(join(infra, "terraform.tfvars"), "utf8"), /"public_port": 8000/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the deploy role registers task definitions only for configured ECS families", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const management = policy.match(/Sid\s*= "ManageStackTaskDefinitions"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
-  for (const action of ["ecs:ListTagsForResource", "ecs:RegisterTaskDefinition", "ecs:TagResource"]) {
+  const management = sid("ManageStackTaskDefinitions");
+  for (const action of [
+    "ecs:DeregisterTaskDefinition",
+    "ecs:ListTagsForResource",
+    "ecs:RegisterTaskDefinition",
+    "ecs:TagResource",
+  ]) {
     assert.match(management, new RegExp(action));
   }
-  assert.doesNotMatch(policy, /ecs:(?:DeleteTaskDefinitions|DeregisterTaskDefinition)/);
   assert.match(management, /task-definition\/\$\{service\.ecs_service\}:\*/);
   assert.doesNotMatch(management, /Resource\s*= "\*"/);
   assert.doesNotMatch(management, /aws:RequestTag|aws:TagKeys|Condition/);
-  const rollout = policy.match(/Sid\s*= "RollClusterServices"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const rollout = sid("RollClusterServices");
   assert.match(rollout, /ecs:ListTagsForResource/);
   assert.match(rollout, /service\/\$\{var\.cluster_name\}\/\*/);
-  const global = policy.match(/Sid\s*= "GlobalReads"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const global = sid("GlobalReads");
   assert.match(global, /Resource\s*= "\*"/);
   assert.doesNotMatch(global, /ecs:ListTagsForResource/);
 });
 
+test("the deploy role can inspect optional secret metadata without reading unmanaged values", () => {
+  const inspect = sid("InspectContractSecretMetadata");
+  const manage = sid("ManageContractSecrets");
+  assert.match(inspect, /Action\s*= \["secretsmanager:DescribeSecret"\]/);
+  assert.match(inspect, /secret:\$\{var\.secrets_prefix\}\*/);
+  assert.doesNotMatch(inspect, /GetSecretValue|PutSecretValue/);
+  assert.match(manage, /GetSecretValue/);
+  assert.doesNotMatch(manage, /DescribeSecret/);
+  assert.match(manage, /aws_secretsmanager_secret\.contract/);
+});
+
 test("the deploy role can run and inspect only stack-scoped deployment canaries", () => {
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const run = policy.match(/Sid\s*= "RunDeploymentCanaries"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const run = sid("RunDeploymentCanaries");
   assert.match(run, /ecs:RunTask/);
   assert.match(run, /task-definition\/\$\{var\.services\["core"\]\.ecs_service\}:\*/);
   assert.match(run, /"ecs:cluster"\s*=\s*aws_ecs_cluster\.this\.arn/);
   assert.doesNotMatch(run, /Resource\s*= "\*"/);
 
-  const inspect = policy.match(/Sid\s*= "InspectDeploymentCanaries"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const inspect = sid("InspectDeploymentCanaries");
   assert.match(inspect, /ecs:DescribeTasks/);
   assert.match(inspect, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.doesNotMatch(inspect, /Resource\s*= "\*"/);
 });
 
-test("AWS deployments retain recovery history and can create scoped predeploy snapshots", () => {
-  const variables = readFileSync(new URL("../templates/aws/variables.tf", import.meta.url), "utf8");
-  assert.match(variables, /variable "db_backup_retention_days" \{[\s\S]*default = 35/);
-  assert.match(variables, /db_backup_retention_days >= 1 && var\.db_backup_retention_days <= 35/);
-  const policy = mainTf.match(/resource "aws_iam_role_policy" "github_deploy" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  assert.match(policy, /rds:DescribeDBSnapshots/);
-  const snapshots = policy.match(/Sid\s*= "CreatePredeployDatabaseSnapshots"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
-  assert.match(snapshots, /rds:CreateDBSnapshot/);
-  assert.match(snapshots, /aws_db_instance\.this\.arn/);
-  assert.match(snapshots, /snapshot:\$\{aws_db_instance\.this\.identifier\}-predeploy-\*/);
-  assert.doesNotMatch(snapshots, /Resource\s*= "\*"/);
-  const managed = policy.match(/Sid\s*= "ManagePredeployDatabaseSnapshots"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
-  assert.match(managed, /rds:DeleteDBSnapshot/);
-  assert.match(managed, /rds:AddTagsToResource/);
-  assert.match(managed, /snapshot:\$\{aws_db_instance\.this\.identifier\}-predeploy-\*/);
-  assert.doesNotMatch(managed, /aws_db_instance\.this\.arn|Resource\s*= "\*"/);
+test("AWS deployments retain recovery history without snapshot mutation grants", () => {
+  assert.match(variablesTf, /variable "db_backup_retention_days" \{[\s\S]*default = 35/);
+  assert.match(variablesTf, /db_backup_retention_days >= 1 && var\.db_backup_retention_days <= 35/);
+  assert.match(deployPolicy, /rds:DescribeDBInstances/);
+  assert.doesNotMatch(deployPolicy, /rds:CreateDBSnapshot|rds:DeleteDBSnapshot|rds:AddTagsToResource/);
 });
 
 test("MicroVM build and runtime roles can write only their stack-owned log group", () => {
-  const logGroup = mainTf.match(/resource "aws_cloudwatch_log_group" "microvm" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  const logGroup = resource("aws_cloudwatch_log_group", "microvm");
   const buildPolicy =
     mainTf.match(
       /resource "aws_iam_role_policy" "microvm_build" \{([\s\S]*?)\n\}\n\nresource "aws_iam_role" "microvm_execution"/,
@@ -142,6 +273,11 @@ test("MicroVM build and runtime roles can write only their stack-owned log group
       /arn:aws:logs:\$\{var\.region\}:\$\{data\.aws_caller_identity\.current\.account_id\}:\*/,
     );
   }
+});
+
+test("terraform defaults built-in workloads to the published image architecture", () => {
+  const rendered = terraformVars(config, "", declared);
+  assert.match(rendered, /"core": \{[\s\S]*?"architecture": "amd64"/);
 });
 
 test("terraform propagates workload architecture to bootstrap task definitions", () => {
@@ -204,35 +340,33 @@ test("terraform derives account-scoped infrastructure coordinates", () => {
     rendered,
     /github_oidc_provider_arn\s*= "arn:aws:iam::123456789012:oidc-provider\/token\.actions\.githubusercontent\.com"/,
   );
+  assert.match(rendered, /github_subject_prefix\s*= ""/);
+  assert.match(
+    mainTf,
+    /github_subject_prefix\s*=\s*var\.github_subject_prefix != "" \? var\.github_subject_prefix : "repo:\$\{var\.github_repository\}"/,
+  );
+  assert.match(mainTf, /"\$\{local\.github_subject_prefix\}:ref:\$\{var\.github_ref\}"/);
   assert.match(rendered, new RegExp(`object_store_bucket\\s*= ${JSON.stringify(awsObjectStoreBucket(config))}`));
   assert.match(awsObjectStoreBucket(config), /^qm-acme-[0-9a-f]{12}$/);
   assert.match(
     mainTf,
-    /var\.github_environment != ""[\s\S]*repo:\$\{var\.github_repository\}:environment:\$\{var\.github_environment\}/,
+    /var\.github_environment != ""[\s\S]*\$\{local\.github_subject_prefix\}:environment:\$\{var\.github_environment\}/,
   );
   assert.match(
     mainTf,
-    /"token\.actions\.githubusercontent\.com:sub" = compact\(\[[\s\S]*repo:\$\{var\.github_repository\}:ref:\$\{var\.github_ref\}[\s\S]*\]\)/,
+    /"token\.actions\.githubusercontent\.com:sub" = compact\(\[[\s\S]*\$\{local\.github_subject_prefix\}:ref:\$\{var\.github_ref\}[\s\S]*\]\)/,
   );
 });
 
-test("GitHub environments remain compatible with AWS scaffolds created before the variable existed", () => {
-  const legacyDeclared = declared.filter((name) => name !== "github_environment");
-  const legacyConfig: QmConfig = {
+test("AWS Terraform renders valid reserved coordinates without an unused MicroVM image", () => {
+  const selected: QmConfig = {
     ...config,
-    aws: { ...config.aws!, deployEnvironment: undefined },
+    env: { core: { DEPLOY_PROVIDER: "fly", SANDBOX_BACKEND: "sprites" } },
   };
-  const rendered = terraformVars(legacyConfig, "", legacyDeclared);
-  assert.doesNotMatch(rendered, /github_environment/);
-  assert.deepEqual(terraformVarsDrift(legacyConfig, rendered, legacyDeclared), []);
-  assert.throws(
-    () => terraformVars(config, rendered, legacyDeclared),
-    /AWS scaffold predates aws\.deployEnvironment[\s\S]*variables\.tf[\s\S]*main\.tf/,
-  );
-  assert.throws(
-    () => terraformVarsDrift(config, rendered, legacyDeclared),
-    /AWS scaffold predates aws\.deployEnvironment[\s\S]*variables\.tf[\s\S]*main\.tf/,
-  );
+  const rendered = terraformVars(selected, "", declared);
+  assert.match(rendered, /deploy_microvm_image\s*= "acme"/);
+  assert.doesNotMatch(rendered, /undefined/);
+  assert.deepEqual(terraformVarsDrift(selected, rendered), []);
 });
 
 test("terraform derives the transfer lifecycle prefix from the same core S3 prefix as runtime", () => {
@@ -251,7 +385,6 @@ test("terraform derives the transfer lifecycle prefix from the same core S3 pref
     terraformVarsDrift(
       { ...config, env: { core: { AWS_DEPLOY_IMAGE: DEPLOY_IMAGE, S3_PREFIX: "core/" } } },
       unprefixed,
-      declared,
     ),
     ["transfer_lifecycle_prefix"],
   );
@@ -266,42 +399,51 @@ test("terraform owns secret containers but never creates operator-secret placeho
   assert.match(mainTf, /aws_secretsmanager_secret_version" "database/);
 });
 
-test("AWS module keeps portal as the sole front door and preserves CLI-owned ECS state", () => {
-  assert.match(mainTf, /public_service_names\s*= local\.has_portal \? \["portal"\] : \["core"\]/);
-  assert.match(mainTf, /direct_path_services\s*= local\.has_portal \? \{\} : \{ core = \["\/v1\/\*"\] \}/);
-  const listener = mainTf.match(/resource "aws_lb_listener" "public" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  assert.match(listener, /for_each\s*= local\.has_portal \? \["portal"\] : \[\][\s\S]*type\s*= "forward"/);
+test("terraform routes a separate apiUrl host and apps domain to core's API port and drops a stale host list", () => {
+  const selected: QmConfig = {
+    ...config,
+    apiUrl: "https://api.agent.acme.example",
+    env: { ...config.env, core: { ...config.env.core, AWS_DEPLOY_APPS_DOMAIN: "apps.agent.acme.example" } },
+  };
+  const rendered = terraformVars(selected, "", declared);
   assert.match(
-    listener,
-    /for_each\s*= local\.has_portal \? \[\] : \["not-found"\][\s\S]*type\s*= "fixed-response"[\s\S]*status_code\s*= "404"/,
+    rendered,
+    /core_public_hosts\s*= \[\s*"\*\.apps\.agent\.acme\.example",\s*"api\.agent\.acme\.example"\s*\]/,
   );
-  assert.doesNotMatch(listener, /target_group_arn\s*= aws_lb_target_group\.service\[local\.default_service\]/);
-  assert.doesNotMatch(mainTf, /web-ui = \["\/web-ui\/\*"\]/);
-  assert.doesNotMatch(mainTf, /admin = \["\/admin\/\*"\]/);
-  assert.match(mainTf, /ignore_changes\s*= \[task_definition, desired_count\]/);
+  assert.deepEqual(terraformVarsDrift(selected, rendered), []);
+  assert.ok(terraformVarsDrift(config, rendered).includes("core_public_hosts"));
+  assert.ok(terraformVarsDrift(selected, terraformVars(config, "", declared)).includes("core_public_hosts"));
+  const cleared = terraformVars(config, rendered, declared);
+  assert.doesNotMatch(cleared, /core_public_hosts|api\.agent\.acme\.example|apps\.agent\.acme\.example/);
+  assert.deepEqual(terraformVarsDrift(config, cleared), []);
 });
 
-test("AWS module terminates public TLS at CloudFront independently of the ALB origin listener", () => {
-  const listener = mainTf.match(/resource "aws_lb_listener" "public" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  const edge = mainTf.match(/resource "aws_cloudfront_distribution" "portal" \{([\s\S]*?)\n\}/)?.[1] ?? "";
+test("AWS ALB exposure follows its listener transport", () => {
+  const group = resource("aws_security_group", "alb");
+  assert.match(group, /var\.certificate_arn == "" \? \[1\] : \[\][\s\S]*from_port\s*= 80[\s\S]*prefix_list_ids/);
+  assert.match(
+    group,
+    /var\.certificate_arn == "" \? \[\] : \[1\][\s\S]*from_port\s*= 443[\s\S]*cidr_blocks\s*= \["0\.0\.0\.0\/0"\]/,
+  );
+});
+
+test("AWS module supports CloudFront TLS or a direct HTTPS ALB without mixing their transports", () => {
+  const listener = resource("aws_lb_listener", "public");
+  const edge = resource("aws_cloudfront_distribution", "portal");
   assert.match(listener, /port\s*=\s*var\.certificate_arn == "" \? 80 : 443/);
   assert.match(edge, /domain_name\s*=\s*aws_lb\.this\.dns_name/);
+  assert.match(edge, /origin_protocol_policy\s*=\s*var\.certificate_arn == "" \? "http-only" : "https-only"/);
   assert.match(edge, /cloudfront_default_certificate\s*=\s*true/);
+  for (const header of ["X-Timestamp", "X-Signature", "X-Agent-Capability"]) assert.ok(edge.includes(`"${header}"`));
 });
 
 test("AWS module reuses account OIDC, guards account and passes configured task roles", () => {
-  const versions = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
   assert.doesNotMatch(mainTf, /resource "aws_iam_openid_connect_provider"/);
   assert.match(mainTf, /data "aws_iam_openid_connect_provider" "github"/);
   assert.match(mainTf, /Principal = \{ Federated = data\.aws_iam_openid_connect_provider\.github\.arn \}/);
-  assert.match(versions, /allowed_account_ids\s*= \[var\.account_id\]/);
-  assert.match(mainTf, /concat\(local\.execution_role_arns, local\.task_role_arns\)/);
-  assert.match(mainTf, /coalesce\(each\.value\.execution_role_arn, local\.default_execution_role_arn\)/);
-  assert.match(mainTf, /each\.key == "core" \? local\.core_task_role_arn : local\.default_task_role_arn/);
-  assert.match(mainTf, /role = aws_iam_role\.core_task\.id/);
+  assert.match(versionsTf, /allowed_account_ids\s*= \[var\.account_id\]/);
   assert.match(mainTf, /dynamodb:ConditionCheckItem/);
   assert.match(mainTf, /dynamodb:DescribeTable/);
-  assert.doesNotMatch(mainTf, /dynamodb:TransactWriteItems/);
   assert.match(mainTf, /"dynamodb:GetItem"[\s\S]*"dynamodb:UpdateItem"/);
   assert.match(mainTf, /ecr:BatchDeleteImage/);
   assert.match(
@@ -313,8 +455,6 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
     /Sid\s*= "ManageDeploymentLayers"[\s\S]*"s3:GetObject", "s3:PutObject"[\s\S]*deployment\/layers\/\*/,
   );
   assert.match(mainTf, /Sid\s*= "InspectGithubOidcProvider"[\s\S]*iam:GetOpenIDConnectProvider/);
-  assert.match(mainTf, /"ecs:GetTaskProtection", "ecs:UpdateTaskProtection"/);
-  assert.match(mainTf, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.match(mainTf, /"lambda:RunMicrovm"[\s\S]*"lambda:CreateMicrovmAuthToken"/);
   assert.match(mainTf, /"lambda:ListMicrovmImages"/);
   assert.match(mainTf, /resource "aws_iam_role" "microvm_build"[\s\S]*lambda\.amazonaws\.com[\s\S]*sts:TagSession/);
@@ -323,15 +463,15 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
     mainTf,
     /lambda:GetMicrovmImage[\s\S]*lambda:GetMicrovmImageVersion[\s\S]*lambda:ListMicrovmImageVersions/,
   );
-  const manageImage = mainTf.match(/Sid\s*= "ManageStackMicrovmImage"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const manageImage = sid("ManageStackMicrovmImage");
   assert.match(manageImage, /lambda:UpdateMicrovmImage/);
   assert.match(manageImage, /lambda:DeleteMicrovmImage/);
   assert.match(manageImage, /microvm-image:\$\{var\.deploy_microvm_image\}/);
   assert.doesNotMatch(manageImage, /Resource\s*= "\*"/);
-  const createImage = mainTf.match(/Sid\s*= "CreateStackMicrovmImage"([\s\S]*?)\n\s*\},/)?.[1] ?? "";
+  const createImage = sid("CreateStackMicrovmImage");
   assert.match(createImage, /lambda:CreateMicrovmImage/);
   assert.match(createImage, /Resource\s*= "\*"/);
-  assert.doesNotMatch(mainTf, /aws:RequestTag|aws:ResourceTag|aws:TagKeys|AdoptUntaggedStackMicrovmImage/);
+  assert.doesNotMatch(mainTf, /aws:RequestTag|aws:ResourceTag|aws:TagKeys/);
   assert.match(
     mainTf,
     /Sid\s*= "ManageMicrovmBuildArtifacts"[\s\S]*"s3:DeleteObject", "s3:DeleteObjectVersion"[\s\S]*deployment\/microvm-images\/\*/,
@@ -377,6 +517,7 @@ test("AWS module provisions durable encrypted object storage and configurable sa
     mainTf,
     /id\s*= "qm-transfer-expiry"[\s\S]*?abort_incomplete_multipart_upload\s*\{\s*days_after_initiation\s*= 1\s*\}/,
   );
+  assert.match(mainTf, /instance_class\s*= var\.db_instance_class/);
   assert.match(mainTf, /backup_retention_period\s*= var\.db_backup_retention_days/);
   assert.match(mainTf, /multi_az\s*= var\.db_multi_az/);
   assert.match(mainTf, /skip_final_snapshot\s*= var\.db_skip_final_snapshot/);
@@ -396,18 +537,28 @@ test("AWS module discovers AZs and uses collision-resistant target group names",
 });
 
 test("AWS ECS services wait until target groups are attached to the ALB", () => {
-  const service = mainTf.match(/resource "aws_ecs_service" "service" \{([\s\S]*?)\n\}/)?.[1] ?? "";
-  assert.match(service, /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.paths\]/);
+  const service = resource("aws_ecs_service", "service");
+  assert.match(
+    service,
+    /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.production, aws_lb_listener\.egress_proxy, aws_iam_role_policy_attachment\.ecs_load_balancer\]/,
+  );
 });
 
 test("drift check flags wrong derived values but never operator formatting", () => {
   const rendered = terraformVars(config, "", declared);
-  assert.deepEqual(terraformVarsDrift(config, rendered, declared), []);
+  assert.deepEqual(terraformVarsDrift(config, rendered), []);
   const reordered = `certificate_arn = "arn:x"\n# an operator comment\n${rendered}`;
-  assert.deepEqual(terraformVarsDrift(config, reordered, declared), [], "operator additions/formatting are not drift");
+  assert.deepEqual(terraformVarsDrift(config, reordered), [], "operator additions/formatting are not drift");
   const wrongCluster = rendered.replace('"acme-qm"', '"other-cluster"');
-  assert.deepEqual(terraformVarsDrift(config, wrongCluster, declared), ["cluster_name"]);
+  assert.deepEqual(terraformVarsDrift(config, wrongCluster), ["cluster_name"]);
   const wrongServices = rendered.replace('"cpu": 2048', '"cpu": 1024');
-  assert.deepEqual(terraformVarsDrift(config, wrongServices, declared), ["services"]);
-  assert.ok(terraformVarsDrift(config, "", declared).length >= 8, "an empty file drifts on every derived var");
+  assert.deepEqual(terraformVarsDrift(config, wrongServices), ["services"]);
+  assert.throws(() => terraformVars(config, rendered.replace('"cpu": 2048', '"cpu": 2048,,')), /services is not valid/);
+  assert.ok(terraformVarsDrift(config, "").length >= 8, "an empty file drifts on every derived var");
+});
+
+test("the deploy role lists tasks only within its cluster", () => {
+  const listing = sid("ListClusterTasks");
+  assert.match(listing, /ecs:ListTasks/);
+  assert.match(listing, /"ecs:cluster" = aws_ecs_cluster\.this\.arn/);
 });

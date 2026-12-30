@@ -1,32 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOrchestrator, type OrchestratorInput } from "../src/core/orchestrator.ts";
+import { createOrchestrator } from "../src/core/orchestrator.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemoryConfigStore } from "../src/resolution/config-store.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
-import { createMemorySessionStore } from "../src/sessions/memory-session-store.ts";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
-import { createMemoryService } from "../src/memory/memory-service.ts";
-import { createModelGateway } from "../src/model/model-gateway.ts";
-import { createAuditLog } from "../src/audit/audit-log.ts";
-import { createRateLimiter } from "../src/ratelimit/rate-limiter.ts";
-import { createMockHarness } from "../src/harness/mock-harness.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createMemoryFileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import type { Sandbox, SandboxHandle, TeardownOptions } from "../src/sandbox/sandbox.ts";
 import type { ErrorLog } from "../src/admin/error-log.ts";
+import type { SurfaceCache } from "../src/surface-cache/types.ts";
 import type { Conversation, Principal } from "../src/types.ts";
+import { singleProcessDeps } from "./support/single-process.ts";
+import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
+import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import type { NonWebInput } from "./support/turn-extra.ts";
 
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
-const dm = (thread: string, text: string): Omit<OrchestratorInput, "background"> => ({
+const dm = (thread: string, text: string): NonWebInput => ({
   surface: "test",
   actor,
   conversation: { kind: "dm", threadRef: thread, audience: [actor] } as Conversation,
@@ -34,26 +35,20 @@ const dm = (thread: string, text: string): Omit<OrchestratorInput, "background">
   text,
 });
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
+async function until(done: () => boolean) {
+  for (let i = 0; i < 2000 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
+}
 
-function gatedSandbox() {
+function gatedSandbox(gated = true) {
   const handle: SandboxHandle = { id: "vm1", rootDir: "/workspace", homeDir: "/root", coldStart: false };
   let provisioned = 0;
   let teardownStarted = 0;
   let teardownFinished = 0;
+  const teardownOpts: Array<TeardownOptions | undefined> = [];
   const gates: Array<() => void> = [];
   const noop = async () => {};
   const sandbox = {
-    profile: {
-      backend: "fake",
-      isolation: "microvm",
-      lifetime: "per_scope",
-      writablePersistence: "resident_disk",
-      homePersistence: "resident_disk",
-      egress: "provider_governed",
-      auth: "resident_machine",
-      processSessions: false,
-    },
+    profile: { backend: "fake", writablePersistence: "resident_disk", processSessions: false },
     async provision() {
       provisioned++;
       return handle;
@@ -73,14 +68,16 @@ function gatedSandbox() {
       return [];
     },
     removeDir: noop,
-    async teardown() {
+    async teardown(_h: SandboxHandle, opts?: TeardownOptions) {
       teardownStarted++;
-      await new Promise<void>((res) => gates.push(res));
+      teardownOpts.push(opts);
+      if (gated) await new Promise<void>((res) => gates.push(res));
       teardownFinished++;
     },
   } as unknown as Sandbox;
   return {
     sandbox,
+    teardownOpts,
     release: () => gates.shift()?.(),
     get provisioned() {
       return provisioned;
@@ -94,97 +91,180 @@ function gatedSandbox() {
   };
 }
 
-function buildOrchestrator(sandbox: Sandbox, errors?: ErrorLog, harness = createMockHarness()) {
-  const config = createMemoryConfigStore(ORG);
-  const acl = createAclStore();
-  const auditLog = createAuditLog();
-  const workspace = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "frr-")));
-  const sessions = createMemorySessionStore();
+function buildOrchestrator(
+  sandbox: Sandbox,
+  errors?: ErrorLog,
+  agent = createMockAgent(),
+  surfaceCache?: SurfaceCache,
+) {
+  const config = testConfigStore(ORG);
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const auditLog = createPostgresAuditLog(testDatabaseUrl());
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
   const deploy = createDeployService({
-    deployStore: createDeployStore(),
+    ...singleProcessDeps(),
+    deployStore: createDeployStore(testDeployBackings()),
     provider: createDockerDeployProvider(),
     deployDir: join(tmpdir(), "frr-deploy"),
     auditLog,
     acl,
   });
   const orch = createOrchestrator({
-    identity: createIdentityService(),
+    ...orchestratorTestDeps(),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     resolution: createResolutionService(ORG, config, acl),
+    config,
     sessions,
-    workspace,
-    files: createMemoryFileArtifactStore(createMemoryDurableByteStore()),
+    files: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
     sandbox,
-    modelGateway: createModelGateway(),
     auditLog,
-    rateLimiter: createRateLimiter({ maxPerWindow: 1000, windowMs: 60_000 }),
-    harness,
-    memory: createMemoryService(workspace),
+    agent,
+    memory: createPostgresMemoryService(testDatabaseUrl()),
     deploy,
     acl,
     ...(errors ? { errors } : {}),
+    ...(surfaceCache ? { surfaceCache } : {}),
   });
   return { orch, sessions };
 }
 
-test("background: the run finishes as soon as the reply is ready; backup/teardown run detached + the lease is freed early", async () => {
+test("detached tail: the run finishes as soon as the reply is ready; backup/teardown run detached", async () => {
   const g = gatedSandbox();
-  const { orch, sessions } = buildOrchestrator(g.sandbox);
+  const { orch } = buildOrchestrator(g.sandbox);
 
-  const result = await orch.handleTurn({ ...dm("dm:U1:t1", "!run echo hi"), runId: "r1", background: true });
+  const result = await orch.handleTurn({ ...dm("dm:U1:t1", "!run echo hi"), runId: "r1" });
   assert.equal(result.status, "ok");
   assert.equal(g.provisioned, 1, "the turn provisioned a box");
 
   assert.equal(g.teardownFinished, 0, "the VM was NOT torn down before the reply returned");
 
-  const { lease: lease2 } = await sessions.acquireLease(result.sessionId!);
-  assert.ok(lease2, "the session lease is free right after the reply (fast follow-up not blocked)");
-  await sessions.releaseLease(lease2!);
-
-  for (let i = 0; i < 200 && g.teardownStarted === 0; i++) await tick();
+  await until(() => g.teardownStarted > 0);
   assert.equal(g.teardownStarted, 1, "the detached tail reached teardown");
   assert.equal(g.teardownFinished, 0, "...and it ran AFTER the reply returned (still gated here)");
   g.release();
-  for (let i = 0; i < 200 && g.teardownFinished === 0; i++) await tick();
+  await until(() => g.teardownFinished > 0);
   assert.equal(g.teardownFinished, 1, "the detached tail completed once unblocked");
 });
 
-test("background: an error in the detached tail still reclaims the box (no machine refcount leak)", async () => {
-  const handle: SandboxHandle = { id: "vm-err", rootDir: "/workspace", homeDir: "/root", coldStart: false };
-  let teardowns = 0;
-  const noop = async () => {};
-  const sandbox = {
-    profile: {
-      backend: "fake",
-      isolation: "microvm",
-      lifetime: "per_scope",
-      writablePersistence: "resident_disk",
-      homePersistence: "resident_disk",
-      egress: "provider_governed",
-      auth: "resident_machine",
-      processSessions: false,
-    },
-    async provision() {
-      return handle;
-    },
-    async run(_h: SandboxHandle, command: string) {
-      return { stdout: `ran:${command}`, stderr: "", code: 0, timedOut: false };
-    },
-    async readFile() {
-      return null;
-    },
-    writeFile: noop,
-    writeFileBytes: noop,
-    async readFileBytes() {
-      return null;
-    },
-    async listDir() {
-      return [];
-    },
-    removeDir: noop,
-    async teardown() {
-      teardowns++;
-    },
-  } as unknown as Sandbox;
+test("detached tail: title persistence finishes before the run while teardown stays detached", async () => {
+  const g = gatedSandbox();
+  const base = createMockAgent();
+  const agent = { ...base, generateTitle: () => new Promise<string>(() => {}) };
+  const { orch, sessions } = buildOrchestrator(g.sandbox, undefined, agent);
+  const result = await orch.handleTurn({
+    ...dm("dm:U1:title-background", "!run echo hi"),
+    displayText: "Simulate four-way title outage from the visible message",
+    runId: "title-background",
+  });
+
+  assert.equal(result.status, "ok");
+  assert.equal(
+    (await sessions.get(result.sessionId!))?.title,
+    "Simulate four-way title outage from the visible message",
+  );
+  assert.equal(g.teardownFinished, 0);
+  await until(() => g.teardownStarted > 0);
+  g.release();
+});
+
+test("spine-routed titles use visible text instead of the internal wake envelope", async () => {
+  const { orch, sessions } = buildOrchestrator(gatedSandbox().sandbox);
+  const result = await orch.handleTurn({
+    ...dm(
+      "dm:U1:title-spine",
+      '<wake reason="addressed">Simulate four-way title outage from the internal envelope</wake>',
+    ),
+    displayText: "Simulate four-way title outage from the visible message",
+    runId: "title-spine",
+  });
+
+  assert.equal(
+    (await sessions.get(result.sessionId!))?.title,
+    "Simulate four-way title outage from the visible message",
+  );
+  assert.equal(
+    (await orch.regenerateTitle(result.sessionId!, actor.id))?.title,
+    "Simulate four-way title outage from the visible message",
+  );
+});
+
+test("detached tail: a turn that never used its eagerly provisioned box returns before teardown and marks the home unchanged", async () => {
+  const g = gatedSandbox();
+  const { orch } = buildOrchestrator(g.sandbox, undefined, createMockAgent());
+
+  const first = await orch.handleTurn({ ...dm("dm:U1:t4", "!run echo hi"), runId: "r4" });
+  assert.equal(first.status, "ok");
+  await until(() => g.teardownStarted > 0);
+  g.release();
+  await until(() => g.teardownFinished > 0);
+  assert.equal(g.provisioned, 1);
+
+  const second = await orch.handleTurn({ ...dm("dm:U1:t4", "just chatting"), runId: "r5" });
+  assert.equal(second.status, "ok");
+  assert.equal(g.provisioned, 2, "the session had used tools before, so the box was provisioned eagerly");
+  assert.equal(g.teardownFinished, 1, "the reply returned without waiting for the unused box's teardown");
+
+  await until(() => g.teardownStarted >= 2);
+  assert.equal(g.teardownStarted, 2, "the detached tail reached teardown");
+  assert.equal(g.teardownOpts[1]?.homeUnchanged, true, "an unused box tells the backend there is nothing to snapshot");
+  assert.equal(g.teardownOpts[0]?.homeUnchanged, undefined, "a used box does not");
+  g.release();
+  await until(() => g.teardownFinished >= 2);
+  assert.equal(g.teardownFinished, 2);
+});
+
+test("detached tail: a turn paused on approval returns its card before the eagerly provisioned box is torn down", async () => {
+  const g = gatedSandbox();
+  const { orch } = buildOrchestrator(g.sandbox, undefined, createMockAgent());
+
+  const first = await orch.handleTurn({ ...dm("dm:U1:t7", "!run echo hi"), runId: "r7" });
+  assert.equal(first.status, "ok");
+  await until(() => g.teardownStarted > 0);
+  g.release();
+  await until(() => g.teardownFinished > 0);
+
+  const turn = orch.handleTurn({ ...dm("dm:U1:t7", "!finish-silent-paused"), runId: "r8" });
+  const paused = await Promise.race([turn, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000))]);
+  assert.ok(paused, "the paused turn returned while the teardown was still gated");
+  assert.equal(paused.status, "pending_approval");
+  assert.equal(paused.pendingApprovals?.length, 1);
+  assert.equal(g.provisioned, 2, "the box was provisioned eagerly for the paused turn");
+  assert.equal(g.teardownFinished, 1, "the approval card returned without waiting for that box's teardown");
+
+  await until(() => g.teardownStarted >= 2);
+  assert.equal(g.teardownStarted, 2, "the detached tail still reclaims the box");
+  g.release();
+  await until(() => g.teardownFinished >= 2);
+  assert.equal(g.teardownFinished, 2);
+});
+
+test("detached tail: the message edit catch-up still runs before the turn returns", async () => {
+  const g = gatedSandbox();
+  let asked = 0;
+  const surfaceCache = new Proxy({} as Record<string, unknown>, {
+    get: (_target, prop) =>
+      prop === "revisedSince"
+        ? async () => {
+            asked++;
+            return [];
+          }
+        : async () => [],
+  }) as unknown as SurfaceCache;
+  const { orch } = buildOrchestrator(g.sandbox, undefined, createMockAgent(), surfaceCache);
+  const result = await orch.handleTurn({
+    ...dm("ch:C1:t1", "!run echo hi"),
+    surface: "slack",
+    conversation: { kind: "channel", threadRef: "ch:C1:t1", audience: [actor] } as Conversation,
+    runId: "r6",
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(asked, 1, "the edit catch-up ran even though the tail was detached");
+  assert.equal(g.teardownFinished, 0);
+  g.release();
+});
+
+test("detached tail: an error in the detached tail still reclaims the box (no machine refcount leak)", async () => {
+  const g = gatedSandbox(false);
   const throwingErrors: ErrorLog = {
     record() {
       throw new Error("error log unavailable");
@@ -193,35 +273,15 @@ test("background: an error in the detached tail still reclaims the box (no machi
     list: () => Promise.resolve([]),
     count: () => Promise.resolve(0),
   };
-  const harness = createMockHarness();
-  harness.models.generateTitle = async () => {
+  const agent = createMockAgent();
+  agent.generateTitle = async () => {
     throw new Error("title gen blew up");
   };
-  const { orch } = buildOrchestrator(sandbox, throwingErrors, harness);
+  const { orch } = buildOrchestrator(g.sandbox, throwingErrors, agent);
 
-  const result = await orch.handleTurn({ ...dm("dm:U1:t3", "!run echo hi"), runId: "r3", background: true });
+  const result = await orch.handleTurn({ ...dm("dm:U1:t3", "!run echo hi"), runId: "r3" });
   assert.equal(result.status, "ok");
 
-  for (let i = 0; i < 200 && teardowns === 0; i++) await tick();
-  assert.equal(teardowns, 1, "the box is reclaimed even though the tail failed");
-});
-
-test("blocking path: the turn does NOT return until the tail (teardown) completes", async () => {
-  const g = gatedSandbox();
-  const { orch } = buildOrchestrator(g.sandbox);
-
-  const p = orch.handleTurn({ ...dm("dm:U1:t2", "!run echo hi"), runId: "r2" });
-  let done = false;
-  void p.then(() => {
-    done = true;
-  });
-
-  for (let i = 0; i < 200 && g.teardownStarted === 0; i++) await tick();
-  assert.equal(g.teardownStarted, 1, "the blocking path runs the tail (reaches teardown)");
-  assert.equal(done, false, "handleTurn has NOT returned — it awaits the tail");
-
-  g.release();
-  const result = await p;
-  assert.equal(result.status, "ok");
-  assert.equal(g.teardownFinished, 1, "the tail completed before the blocking turn returned");
+  await until(() => g.teardownStarted > 0);
+  assert.equal(g.teardownFinished, 1, "the box is reclaimed even though the tail failed");
 });

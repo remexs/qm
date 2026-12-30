@@ -51,3 +51,28 @@ test("toEvent rejects a payload with no container/ts", () => {
   assert.equal(toEvent({ container: "C1" }), null);
   assert.equal(toEvent("nope"), null);
 });
+
+test("toEvent preserves authoritative root, subtype and broadcast corrections", () => {
+  assert.deepEqual(toEvent({ container: "C", ts: "1", sub: null, subtype: "", broadcast: false }), {
+    container: "C",
+    ts: "1",
+    sub: null,
+    subtype: "",
+    broadcast: false,
+  });
+  assert.deepEqual(toEvent({ container: "C", ts: "1", subtype: 5, broadcast: "true" }), {
+    container: "C",
+    ts: "1",
+  });
+});
+
+test("toEvent never accepts a caller-supplied source account", () => {
+  const e = toEvent({
+    container: "C1",
+    ts: "4.0",
+    text: "hi",
+    source: { account: "default", workspace: "T1", assistant: "UBOT" },
+  });
+  assert.ok(e);
+  assert.equal(e.source, undefined, "only the in-process Slack mirror may record where a message came from");
+});

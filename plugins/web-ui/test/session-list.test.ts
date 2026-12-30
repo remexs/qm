@@ -1,21 +1,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { appState } from "../src/shell-state.ts";
 import {
+  automationRunLabel,
+  chatSurfaceOf,
+  repliesAsViewer,
+  surfaceOf,
   activityOf,
+  cronRowMeta,
+  sidebarSessions,
   applySessionState,
   isAbandonedNewChat,
   bumpActivity,
   chatBrowseStatusMatches,
-  clearWorking,
   groupProjectSessions,
   backgroundLabel,
   conversationBackground,
-  markWorking,
+  setWorking,
   recencyGroup,
   rowIndicators,
   recentProjectSeeds,
-  reconcileSessions,
+  sidebarProjectSeeds,
+  mergeChildren,
+  mergeFirstPage,
+  upsertSessions,
   splitPinned,
+  watchActivityLabel,
   withPendingSession,
   withoutUnsentPending,
 } from "../src/session-list.ts";
@@ -101,25 +111,101 @@ test("re-adding the same threadRef dedupes rather than duplicating", () => {
   assert.equal(list.length, 2);
 });
 
-test("reconcile keeps saved sessions and re-adds unsent pending chats", () => {
-  const prev = [pending("web:u:a"), pending("web:u:b"), saved("1", "web:u:x")];
-  const server = [saved("1", "web:u:x")];
-  const out = reconcileSessions(server, prev);
-  assert.deepEqual(new Set(out.map((s) => s.threadRef)), new Set(["web:u:a", "web:u:b", "web:u:x"]));
+function at(id: string, threadRef: string, lastActivityAt: number, extra: Partial<CoreSession> = {}): CoreSession {
+  return { ...saved(id, threadRef), lastActivityAt, ...extra };
+}
+const firstPage = { archived: false, floor: null };
+
+test("a first page keeps unsent pending chats and replaces one once the server knows its thread", () => {
+  const prev = [pending("web:u:a"), pending("web:u:b"), at("1", "web:u:x", 5)];
+  const kept = mergeFirstPage(prev, { sessions: [at("1", "web:u:x", 5)] }, firstPage);
+  assert.deepEqual(new Set(kept.map((s) => s.threadRef)), new Set(["web:u:a", "web:u:b", "web:u:x"]));
+  const replaced = mergeFirstPage(
+    [pending("web:u:a")],
+    { sessions: [at("9", "web:u:a", 7, { title: "Bubble waffle order" })] },
+    firstPage,
+  );
+  assert.deepEqual(
+    replaced.map((s) => [s.id, s.title]),
+    [["9", "Bubble waffle order"]],
+  );
 });
 
-test("reconcile drops a pending chat once the server knows its threadRef", () => {
-  const prev = [pending("web:u:a")];
-  const server = [saved("9", "web:u:a", "Bubble waffle order")];
-  const out = reconcileSessions(server, prev);
-  assert.equal(out.length, 1);
-  assert.equal(out[0]!.id, "9");
-  assert.equal(out[0]!.title, "Bubble waffle order");
+test("a first page drops rows it covers but no longer returns, and keeps older loaded rows", () => {
+  const prev = [at("new", "web:u:new", 30), at("gone", "web:u:gone", 20), at("old", "web:u:old", 5)];
+  const page = { sessions: [at("new", "web:u:new", 30), at("mid", "web:u:mid", 10)] };
+  assert.deepEqual(
+    mergeFirstPage(prev, page, { ...firstPage, floor: 10 })
+      .map((s) => s.id)
+      .sort(),
+    ["mid", "new", "old"],
+    "a row older than the page floor was loaded by paging and stays",
+  );
+  assert.deepEqual(
+    mergeFirstPage(prev, page, firstPage)
+      .map((s) => s.id)
+      .sort(),
+    ["mid", "new"],
+    "a page that reached the end covers everything",
+  );
 });
 
-test("reconcile against an empty prev is just the server list", () => {
-  const server = [saved("1", "web:u:x"), saved("2", "web:u:y")];
-  assert.deepEqual(reconcileSessions(server, []), server);
+test("a first page keeps open conversations, children and archived rows it doesn't cover", () => {
+  const prev = [
+    at("open", "web:u:open", 20),
+    at("child", "subagent:root:1", 20, { parentSessionId: "open" }),
+    at("archived", "web:u:archived", 20, { archived: true }),
+    at("pinned", "web:u:pinned", 1, { pinned: true }),
+  ];
+  assert.deepEqual(
+    mergeFirstPage(prev, { sessions: [], pinned: [] }, firstPage, ["open"])
+      .map((s) => s.id)
+      .sort(),
+    ["archived", "child", "open"],
+    "a pinned row the pinned list no longer has is stale; the rest are outside the page",
+  );
+});
+
+test("a thread the server now answers for under a new id doesn't render twice", () => {
+  const prev = [at("1", "web:u:x", 5), at("2", "web:u:y", 5)];
+  assert.deepEqual(
+    mergeFirstPage(prev, { sessions: [at("9", "web:u:x", 6), at("2", "web:u:y", 5)] }, firstPage, ["1"])
+      .map((s) => s.id)
+      .sort(),
+    ["2", "9"],
+  );
+});
+
+test("children of a root are replaced by what the server returns", () => {
+  const prev = [
+    at("root", "web:u:root", 9),
+    at("a", "subagent:root:a", 1, { parentSessionId: "root" }),
+    at("a1", "subagent:a:1", 1, { parentSessionId: "a" }),
+    at("other", "subagent:other:1", 1, { parentSessionId: "elsewhere" }),
+  ];
+  const next = mergeChildren(prev, "root", [at("b", "subagent:root:b", 2, { parentSessionId: "root", working: true })]);
+  assert.deepEqual(next.map((s) => s.id).sort(), ["b", "other", "root"]);
+});
+
+test("a row's subagent indicators come from the server's counts, whatever children are cached", () => {
+  const row = at("root", "web:u:root", 9, { subagents: { running: 2, waiting: 1 } });
+  const cached = [row, at("c", "subagent:root:c", 1, { parentSessionId: "root" })];
+  assert.equal(rowIndicators(row, null).awaiting, true);
+  assert.equal(conversationBackground(cached, "root", null), null, "subagents alone light no background chip");
+  assert.equal(rowIndicators(at("idle", "web:u:idle", 9), null).background, null);
+});
+
+test("upsertSessions replaces rows by id and keeps the rest", () => {
+  const prev = [at("1", "web:u:x", 1), at("2", "web:u:y", 1)];
+  const next = upsertSessions(prev, [at("2", "web:u:y", 3, { title: "Renamed" })]);
+  assert.deepEqual(
+    next.map((s) => [s.id, s.title ?? null]),
+    [
+      ["1", null],
+      ["2", "Renamed"],
+    ],
+  );
+  assert.equal(upsertSessions(prev, []), prev);
 });
 
 test("bumpActivity stamps lastActivityAt on the matching row only", () => {
@@ -219,31 +305,31 @@ test("applySessionState: frames without `at` (and rows fresh from a snapshot) st
   assert.equal(out[0]!.working, true, "an unstamped frame applies unconditionally");
 });
 
-test("reconcile replaces a pushed working state with server truth", () => {
+test("a first page replaces a pushed working state with server truth", () => {
   const { list: prev } = applySessionState([saved("1", "web:u:x")], { threadRef: "web:u:x", state: "working" });
-  const out = reconcileSessions([saved("1", "web:u:x")], prev);
+  const out = mergeFirstPage(prev, { sessions: [saved("1", "web:u:x")] }, firstPage);
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the pushed state");
 });
 
-test("markWorking stamps the matching row only", () => {
+test("setWorking stamps the matching row only", () => {
   const list = [saved("1", "web:u:x"), saved("2", "web:u:y")];
-  const out = markWorking(list, "web:u:y");
+  const out = setWorking(list, "web:u:y", true);
   assert.equal(out.find((s) => s.threadRef === "web:u:y")!.working, true);
   assert.equal(out.find((s) => s.threadRef === "web:u:x")!.working, undefined, "other rows untouched");
 });
 
-test("markWorking is a no-op when no row matches", () => {
+test("setWorking is a no-op when no row matches", () => {
   const list = [saved("1", "web:u:x")];
-  assert.deepEqual(markWorking(list, "web:u:missing"), list);
+  assert.deepEqual(setWorking(list, "web:u:missing", true), list);
 });
 
-test("clearWorking clears only the matching row", () => {
+test("setWorking false clears only the matching row", () => {
   const list = [
     { ...saved("1", "web:u:x"), working: true },
     { ...saved("2", "web:u:y"), working: true },
   ];
   assert.deepEqual(
-    clearWorking(list, "web:u:x").map((s) => s.working),
+    setWorking(list, "web:u:x", false).map((s) => s.working),
     [false, true],
   );
 });
@@ -278,49 +364,76 @@ test("recencyGroup treats a future timestamp (optimistic bump) as Today", () => 
   assert.equal(recencyGroup(now + 60_000, now), "Today");
 });
 
-test("reconcile replaces an optimistic working stamp with server truth", () => {
-  const prev = markWorking([saved("1", "web:u:x")], "web:u:x");
-  const out = reconcileSessions([saved("1", "web:u:x")], prev);
+test("a first page replaces an optimistic working stamp with server truth", () => {
+  const prev = setWorking([saved("1", "web:u:x")], "web:u:x", true);
+  const out = mergeFirstPage(prev, { sessions: [saved("1", "web:u:x")] }, firstPage);
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the stamp");
 });
 
-test("project metadata groups only its group scope while ordinary chats stay flat", () => {
-  const project = {
-    scopeId: "group:web-project-p1",
+test("context metadata groups its shared scope while unseeded chats stay flat", () => {
+  const group = {
+    scopeId: "group:G1",
     kind: "group" as const,
     name: "Launch",
     sessionCount: 2,
     lastActivityAt: 30,
-    project: {
-      id: "p1",
-      name: "Launch",
-      ownerId: "alice",
-      memberIds: ["alice"],
-      scopeId: "group:web-project-p1",
-      members: [{ principalId: "alice", displayName: "Alice" }],
-    },
   };
   const sessions = [
-    { ...saved("1", "web:alice:p1-a"), type: "group" as const, scopeId: project.scopeId, lastActivityAt: 30 },
+    { ...saved("1", "web:alice:g1-a"), type: "group" as const, scopeId: group.scopeId, lastActivityAt: 30 },
     { ...saved("2", "web:alice:plain"), lastActivityAt: 20 },
-    { ...saved("3", "web:alice:p1-b"), type: "group" as const, scopeId: project.scopeId, lastActivityAt: 10 },
+    { ...saved("3", "web:alice:g1-b"), type: "group" as const, scopeId: group.scopeId, lastActivityAt: 10 },
   ];
-  const items = groupProjectSessions(sessions, recentProjectSeeds([project]));
+  const items = groupProjectSessions(sessions, recentProjectSeeds([group]));
   assert.equal(items[0]?.kind, "project");
   assert.deepEqual(items[0]?.kind === "project" ? items[0].sessions.map((session) => session.id) : [], ["1", "3"]);
   assert.equal(items[1]?.kind, "session");
 });
 
-test("empty projects appear in Recents", () => {
-  const seeds = [{ scopeId: "group:web-project-empty", name: "Empty" }];
-  const items = groupProjectSessions([], seeds);
-  assert.deepEqual(items, [
-    { kind: "project", scopeId: "group:web-project-empty", name: "Empty", groupKind: "project", sessions: [] },
+test("grouping by activity lists scoped conversations flat, newest first, without empty groups", () => {
+  const contexts = [
+    { scopeId: "channel:C1", kind: "channel" as const, name: "launch", sessionCount: 1, lastActivityAt: 30 },
+    { scopeId: "personal:alice", kind: "personal" as const, name: null, sessionCount: 1, lastActivityAt: 20 },
+    { scopeId: "group:G-empty", kind: "group" as const, name: "Empty", sessionCount: 0, lastActivityAt: 10 },
+  ];
+  const channel = { ...saved("1", "ch:C1:1.0"), type: "channel" as const, scopeId: "channel:C1", lastActivityAt: 30 };
+  const plain = { ...saved("2", "web:alice:plain"), scopeId: "personal:alice", lastActivityAt: 20 };
+  const byScope = groupProjectSessions([plain, channel], sidebarProjectSeeds(contexts, false));
+  assert.deepEqual(
+    byScope.map((item) => item.kind),
+    ["project", "project"],
+  );
+  assert.deepEqual(groupProjectSessions([plain, channel], sidebarProjectSeeds(contexts, true)), [
+    { kind: "session", session: channel },
+    { kind: "session", session: plain },
   ]);
 });
 
-test("a pending (not-yet-sent) chat in a project scope nests under its project", () => {
-  const seeds = [{ scopeId: "group:web-project-p1", name: "P1" }];
+test("conversations with a persona you can use group under that persona instead of their home", () => {
+  const seeds = [
+    { scopeId: "personal:alice", name: "Personal", kind: "personal" as const },
+    { scopeId: "persona:ada", name: "Ada", kind: "persona" as const },
+    { scopeId: "persona:idle", name: "Idle", kind: "persona" as const },
+  ];
+  const withAda = { ...saved("1", "web:alice:ada"), scopeId: "personal:alice", personaId: "ada" };
+  const plain = { ...saved("2", "web:alice:plain"), scopeId: "personal:alice" };
+  const unknown = { ...saved("3", "web:alice:gone"), scopeId: "personal:alice", personaId: "deleted" };
+  const items = groupProjectSessions([withAda, plain, unknown], seeds);
+  const groups = Object.fromEntries(
+    items.flatMap((item) => (item.kind === "project" ? [[item.scopeId, item.sessions.map((s) => s.id)]] : [])),
+  );
+  assert.deepEqual(groups, { "persona:ada": ["1"], "personal:alice": ["2", "3"], "persona:idle": [] });
+});
+
+test("sorting by activity drops persona groups so persona chats sit in the flat list", () => {
+  const personas = [{ scopeId: "persona:ada", name: "Ada", kind: "persona" as const }];
+  const withAda = { ...saved("1", "web:alice:ada"), personaId: "ada" };
+  assert.deepEqual(groupProjectSessions([withAda], sidebarProjectSeeds([], true, personas)), [
+    { kind: "session", session: withAda },
+  ]);
+});
+
+test("a pending (not-yet-sent) chat in a shared scope nests under its group", () => {
+  const seeds = [{ scopeId: "group:G1", name: "Launch", kind: "group" as const }];
   const fresh = { ...pending("web:alice:new"), type: "group" as const, scopeId: seeds[0]!.scopeId };
   const list = withPendingSession([saved("1", "web:alice:old")], fresh);
   const items = groupProjectSessions(list, seeds);
@@ -350,10 +463,10 @@ test("rowIndicators: server working flag lights the dot", () => {
 });
 
 test("rowIndicators: the mounted pane's live turn lights its own row even before the server flag lands", () => {
-  const ind = rowIndicators(saved("1", "web:u:x"), "web:u:x");
+  const ind = rowIndicators(saved("1", "web:u:x"), new Set(["web:u:x"]));
   assert.equal(ind.working, true);
   assert.equal(
-    rowIndicators(saved("2", "web:u:other"), "web:u:x").working,
+    rowIndicators(saved("2", "web:u:other"), new Set(["web:u:x"])).working,
     false,
     "only the live thread borrows the client signal",
   );
@@ -364,22 +477,48 @@ test("rowIndicators: awaitingInput maps through", () => {
 });
 
 test("backgroundLabel: jobs, watches and crons fold into one chip with a spoken label", () => {
-  assert.deepEqual(backgroundLabel(1, 0, 0), { jobs: 1, watches: 0, crons: 0, label: "1 background job running" });
+  assert.deepEqual(backgroundLabel(1, 0, 0), {
+    jobs: 1,
+    watches: 0,
+    crons: 0,
+    goal: false,
+    label: "1 background job running",
+  });
   assert.deepEqual(backgroundLabel(2, 1, 0), {
     jobs: 2,
     watches: 1,
     crons: 0,
+    goal: false,
     label: "2 background jobs running · 1 watch armed",
   });
-  assert.deepEqual(backgroundLabel(0, 2, 0), { jobs: 0, watches: 2, crons: 0, label: "2 watches armed" });
-  assert.deepEqual(backgroundLabel(0, 0, 1), { jobs: 0, watches: 0, crons: 1, label: "1 cron scheduled here" });
+  assert.deepEqual(backgroundLabel(0, 2, 0), {
+    jobs: 0,
+    watches: 2,
+    crons: 0,
+    goal: false,
+    label: "2 watches armed",
+  });
+  assert.deepEqual(backgroundLabel(0, 0, 1), {
+    jobs: 0,
+    watches: 0,
+    crons: 1,
+    goal: false,
+    label: "1 cron scheduled here",
+  });
   assert.deepEqual(backgroundLabel(0, 1, 2), {
     jobs: 0,
     watches: 1,
     crons: 2,
+    goal: false,
     label: "1 watch armed · 2 crons scheduled here",
   });
   assert.equal(backgroundLabel(0, 0, 0), null, "nothing running, nothing to say");
+});
+
+test("watchActivityLabel: shows the last check as relative minutes, and omits it before the first check", () => {
+  assert.equal(watchActivityLabel({ lastFiredAt: Date.now() - 3 * 60_000 }), "still watching · last check 3m ago");
+  assert.equal(watchActivityLabel({ lastFiredAt: Date.now() - 30_000 }), "still watching · last check just now");
+  assert.equal(watchActivityLabel({}), "still watching");
 });
 
 test("rowIndicators: background counts flow through backgroundLabel — zero counts treated as absent", () => {
@@ -388,10 +527,17 @@ test("rowIndicators: background counts flow through backgroundLabel — zero cou
     jobs: 2,
     watches: 1,
     crons: 0,
+    goal: false,
     label: "2 background jobs running · 1 watch armed",
   });
   const cronOnly = rowIndicators({ ...saved("1", "web:u:x"), crons: 3 }, null);
-  assert.deepEqual(cronOnly.background, { jobs: 0, watches: 0, crons: 3, label: "3 crons scheduled here" });
+  assert.deepEqual(cronOnly.background, {
+    jobs: 0,
+    watches: 0,
+    crons: 3,
+    goal: false,
+    label: "3 crons scheduled here",
+  });
   assert.equal(
     rowIndicators({ ...saved("1", "web:u:x"), backgroundJobs: 0, watches: 0, crons: 0 }, null).background,
     null,
@@ -405,6 +551,7 @@ test("conversationBackground: resolves the mounted conversation by session id", 
     jobs: 2,
     watches: 1,
     crons: 0,
+    goal: false,
     label: "2 background jobs running · 1 watch armed",
   });
 });
@@ -415,6 +562,7 @@ test("conversationBackground: falls back to threadRef while the conversation is 
     jobs: 0,
     watches: 1,
     crons: 0,
+    goal: false,
     label: "1 watch armed",
   });
 });
@@ -465,4 +613,69 @@ test("a new chat with anything worth keeping is not abandoned", () => {
   assert.equal(isAbandonedNewChat({ ...base, sessionId: "s1" }), false, "saved session");
   assert.equal(isAbandonedNewChat({ ...base, nextThreadRef: "web:alice:t1" }), false, "remounting the same chat");
   assert.equal(isAbandonedNewChat({ ...base, threadRef: null }), false, "no chat mounted");
+});
+
+test("sidebar excludes attached subagents including pinned and orphaned children", () => {
+  const parent = saved("parent", "web:alice:parent");
+  const child = { ...saved("child", "agent:main:subagent:child"), parentSessionId: parent.id };
+  const pinned = { ...child, id: "pinned", pinned: true };
+  const orphan = { ...child, id: "orphan", parentSessionId: "missing" };
+  const detached = saved("detached", "agent:main:subagent:detached");
+  assert.deepEqual(sidebarSessions([parent, child, pinned, orphan, detached]), [parent, detached]);
+});
+
+test("surfaceOf tells web chats, the chat surfaces the server names, and everything else apart", () => {
+  const sessions = [{ surface: "slack" }, { surface: "partner-chat" }, { surface: "web" }, { surface: "swarm" }, {}];
+  appState.me = {
+    user: "tester",
+    personalScope: "personal:tester",
+    org: "test",
+  };
+  assert.deepEqual(sessions.map(surfaceOf), ["core", "core", "web", "core", "core"]);
+  appState.me.chatSurfaces = [
+    { kind: "slack", label: "Slack" },
+    { kind: "partner-chat", label: "Community chat" },
+  ];
+  assert.deepEqual(sessions.map(surfaceOf), ["chat", "chat", "web", "core", "core"]);
+  assert.deepEqual(
+    sessions.map((s) => chatSurfaceOf(s)?.label ?? null),
+    ["Slack", "Community chat", null, null, null],
+  );
+  assert.deepEqual(sessions.map(repliesAsViewer), [true, false, false, false, false]);
+});
+
+test("sidebar excludes cron, webhook, and loop runs but keeps conversations", () => {
+  const web = { ...saved("web", "web:alice:one"), surface: "web" };
+  const slack = { ...saved("slack", "grp:C1:1700000000.000100"), surface: "slack" };
+  const runs = ["cron", "webhook", "loop"].map((surface) => ({ ...saved(surface, `${surface}:x`), surface }));
+  assert.deepEqual(sidebarSessions([web, slack, ...runs]), [web, slack]);
+  assert.deepEqual([...runs, slack].map(automationRunLabel), ["Cron run", "Webhook run", "Loop run", null]);
+});
+
+test("cronRowMeta shows the next fire and the last result of a session's cron", () => {
+  const now = Date.now();
+  assert.equal(cronRowMeta({ id: "c", nextFireAt: now + 10 * 60_000 + 1_000 }), "next fire in 10m");
+  assert.equal(cronRowMeta({ id: "c", nextFireAt: now + 62 * 60_000 + 1_000 }), "next fire in 1h 2m");
+  assert.equal(
+    cronRowMeta({
+      id: "c",
+      nextFireAt: now + 5 * 60_000 + 1_000,
+      lastFire: { firedAt: now - 3 * 60_000, status: "ok" },
+    }),
+    "next fire in 5m · last ok 3m ago",
+  );
+  assert.equal(cronRowMeta({ id: "c", lastFire: { firedAt: now - 1_000, status: "running" } }), "paused · running now");
+});
+
+test("a goal lights the background chip with time worked, then the floor", () => {
+  const row = backgroundLabel(
+    0,
+    0,
+    0,
+    { activeMs: 600_000, runningSince: 600_000, floor: { minMs: 1_200_000 } },
+    720_000,
+  );
+  assert.equal(row?.goal, true);
+  assert.equal(row?.label, "goal · 12m worked · 20m floor");
+  assert.equal(backgroundLabel(0, 0, 0, { activeMs: 60_000 }, 9_999_999)?.label, "goal · 1m worked");
 });

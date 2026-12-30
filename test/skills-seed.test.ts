@@ -7,16 +7,20 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHmac } from "node:crypto";
-import { installSeedSkills, parseSeedSkill, upsertSeedSkill } from "../src/skills/seed.ts";
+import { parseSkillFrontmatter } from "../cli/src/frontmatter.ts";
+import { readSeedSkills, upsertSeedSkill } from "../src/skills/seed.ts";
 import { materializeSkillTree } from "../src/skills/materialize.ts";
 import { createSkillStore, safeSkillFilePath } from "../src/skills/skill-store.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
-import { buildApp } from "../src/wiring.ts";
+import { buildApp } from "./support/build-app.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 test("seed skill parser reads the repo frontmatter subset", () => {
-  const manifest = parseSeedSkill(`---
+  const manifest = parseSkillFrontmatter(
+    `---
 name: demo
 description: demo skill
 requiredCapabilities:
@@ -27,31 +31,47 @@ requiredCapabilities:
 # Demo
 
 Run the thing.
-`);
+`,
+    "demo/SKILL.md",
+  );
   assert.equal(manifest.name, "demo");
   assert.equal(manifest.description, "demo skill");
   assert.deepEqual(manifest.requiredCapabilities, ["egress:example.com", "command:demo"]);
   assert.match(manifest.body, /^# Demo/);
 });
 
-test("installSeedSkills publishes the repository starter catalog into org scope", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
-  const result = await installSeedSkills(skills, { dir: "skills-seed", scopeId: scopeId("org", "default-org") });
-  assert.deepEqual(result.skipped, []);
-  assert.ok(result.installed.includes("cloud-cli"));
-  assert.ok(result.installed.includes("google-workspace"));
-  assert.ok(result.installed.includes("google-drive-sheets"));
-  assert.ok(result.installed.includes("github-gitlab"));
-  assert.ok(result.installed.includes("taste-skill"));
-  assert.ok(result.installed.includes("use-shared-credential"));
+const seeded = (dir: string) => {
+  const catalog = readSeedSkills(dir, "system:skills-seed", "system:skills-reviewer");
+  return createSkillStore({
+    advisoryLock: testAdvisoryLock(),
+    backing: testMap(),
+    signingSecret: "seed-test-secret",
+    catalog: { scopeId: scopeId("org", "default-org"), skills: () => catalog },
+  });
+};
 
-  const published = (await skills.list()).filter((s) => s.status === "published");
-  assert.equal(published.length, result.installed.length);
-  assert.ok(published.every((s) => s.scopeId === scopeId("org", "default-org")));
+test("the repository starter catalog is served published from org scope without per-tenant rows", async () => {
+  const skills = seeded("skills-seed");
+  const names = (await skills.list()).map((s) => s.manifest.name);
+  for (const name of [
+    "cloud-cli",
+    "composio",
+    "google-workspace",
+    "google-drive-sheets",
+    "github-gitlab",
+    "send",
+    "taste-skill",
+    "use-shared-credential",
+  ])
+    assert.ok(names.includes(name), name);
+  const github = (await skills.list()).find((s) => s.manifest.name === "github-gitlab")!;
+  assert.equal(
+    github.manifest.files?.find((file) => file.path === "scripts/watch-ci.mjs")?.content,
+    readFileSync("skills-seed/github-gitlab/scripts/watch-ci.mjs", "utf8"),
+  );
+  const published = await skills.list();
+  assert.ok(published.every((s) => s.status === "published" && s.scopeId === scopeId("org", "default-org")));
   assert.ok(published.every((s) => skills.verify(s)));
-  const rerun = await installSeedSkills(skills, { dir: "skills-seed", scopeId: scopeId("org", "default-org") });
-  assert.deepEqual(rerun.skipped.sort(), result.installed.sort());
-  assert.deepEqual(rerun.updated, []);
 });
 
 test("every licence shipped with a seed skill is MIT, and no tracked source carries Apache licence text", () => {
@@ -96,51 +116,12 @@ function writeSeedAsset(dir: string, name: string, relPath: string, content: str
   writeFileSync(abs, content);
 }
 
-test("installSeedSkills re-seeds a changed manifest over its own prior install, never over another author's", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
-  const org = scopeId("org", "default-org");
-  const dir = mkdtempSync(join(tmpdir(), "seed-update-"));
-  writeSeedSkill(dir, "demo", "old description", "# Demo v1");
-
-  await installSeedSkills(skills, { dir, scopeId: org });
-  writeSeedSkill(dir, "demo", "new description", "# Demo v2");
-  const result = await installSeedSkills(skills, { dir, scopeId: org });
-  assert.deepEqual(result, { installed: [], updated: ["demo"], skipped: [] });
-
-  const skill = (await skills.list()).find((s) => s.manifest.name === "demo")!;
-  assert.equal(skill.status, "published");
-  assert.equal(skill.version, 2);
-  assert.equal(skill.manifest.description, "new description");
-  assert.ok(skills.verify(skill));
-
-  const stranded = await skills.create({
-    scopeId: org,
-    manifest: { name: "stuck", description: "stranded", requiredCapabilities: [], body: "# Stuck" },
-    createdBy: "system:skills-seed",
-  });
-  const strandedDir = mkdtempSync(join(tmpdir(), "seed-stranded-"));
-  writeSeedSkill(strandedDir, "stuck", "stranded", "# Stuck");
-  const repaired = await installSeedSkills(skills, { dir: strandedDir, scopeId: org });
-  assert.deepEqual(repaired, { installed: [], updated: ["stuck"], skipped: [] });
-  assert.equal((await skills.get(stranded.id))!.status, "published");
-
-  const userDir = mkdtempSync(join(tmpdir(), "seed-user-"));
-  writeSeedSkill(userDir, "mine", "user authored", "# Mine");
-  const mine = await skills.create({
-    scopeId: org,
-    manifest: { name: "mine", description: "user authored", requiredCapabilities: [], body: "# Mine" },
-    createdBy: "user:carol",
-  });
-  await skills.review(mine.id, "reviewer:r1", []);
-  await skills.publish(mine.id);
-  writeSeedSkill(userDir, "mine", "catalog tries to take over", "# Catalog");
-  const guarded = await installSeedSkills(skills, { dir: userDir, scopeId: org });
-  assert.deepEqual(guarded, { installed: [], updated: [], skipped: ["mine"] });
-  assert.equal((await skills.get(mine.id))!.manifest.description, "user authored");
-});
-
 test("concurrent upserts of the same scope+name serialize into one record (no duplicate creates)", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
+  const skills = createSkillStore({
+    advisoryLock: testAdvisoryLock(),
+    backing: testMap(),
+    signingSecret: "seed-test-secret",
+  });
   const org = scopeId("org", "default-org");
   const upsert = (body: string) =>
     upsertSeedSkill(skills, {
@@ -161,6 +142,7 @@ test("a fresh app advertises and materializes only admin-enabled connector skill
     dataDir: mkdtempSync(join(tmpdir(), "seeded-skills-")),
   });
   const built = buildApp(config);
+  await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   await built.config.setConnectorClient(scopeId("org", "default-org"), "google", {
     clientId: "google-client",
     clientSecret: "google-secret",
@@ -176,7 +158,7 @@ test("a fresh app advertises and materializes only admin-enabled connector skill
   assert.match(sys.reply ?? "", /google-workspace/);
   assert.match(sys.reply ?? "", /google-drive-sheets/);
   assert.match(sys.reply ?? "", /github-gitlab/);
-  assert.doesNotMatch(sys.reply ?? "", /\*\*dropbox\*\*|\*\*linear\*\*/);
+  assert.doesNotMatch(sys.reply ?? "", /^- (?:dropbox|linear|zoom) — /m);
 
   const channelSys = await app.turn({
     surface: "test",
@@ -186,13 +168,13 @@ test("a fresh app advertises and materializes only admin-enabled connector skill
   } as TurnRequest);
   assert.match(channelSys.reply ?? "", /google-workspace/);
   assert.match(channelSys.reply ?? "", /google-drive-sheets/);
-  assert.doesNotMatch(channelSys.reply ?? "", /\*\*dropbox\*\*|\*\*linear\*\*/);
+  assert.doesNotMatch(channelSys.reply ?? "", /^- (?:dropbox|linear|zoom) — /m);
 
   const read = await app.turn({
     surface: "test",
     actor,
     conversation: { kind: "dm", threadRef: "dm:U1:seeded-skills-read" },
-    text: "!read skills/google-workspace/SKILL.md",
+    text: "!skill google-workspace",
   } as TurnRequest);
   assert.match(read.reply ?? "", /Google Workspace/);
   assert.match(read.reply ?? "", /VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM/);
@@ -202,7 +184,7 @@ test("a fresh app advertises and materializes only admin-enabled connector skill
     surface: "test",
     actor,
     conversation: { kind: "dm", threadRef: "dm:U1:seeded-drive-read" },
-    text: "!read skills/google-drive-sheets/SKILL.md",
+    text: "!skill google-drive-sheets",
   } as TurnRequest);
   assert.match(drive.reply ?? "", /Google Drive \/ Docs \/ Sheets \/ Slides/);
   assert.match(drive.reply ?? "", /sheets\.googleapis\.com/);
@@ -225,20 +207,24 @@ function fakeSandbox() {
 }
 
 test("a bundled skill round-trips seed → store → materialize, assets land beside SKILL.md", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
   const org = scopeId("org", "default-org");
   const dir = mkdtempSync(join(tmpdir(), "seed-tree-"));
   writeSeedSkill(dir, "tooled", "a skill with helpers", "# Tooled\n\nRun scripts/hello.py.");
   writeSeedAsset(dir, "tooled", "scripts/hello.py", "print('hi')\n");
   writeSeedAsset(dir, "tooled", "references/notes.md", "# notes\n");
+  writeSeedAsset(dir, "tooled", ".env.example", "OK=1\n");
+  writeSeedAsset(dir, "tooled", "._notes.md", "junk\n");
+  writeSeedAsset(dir, "tooled", "Thumbs.db", "junk\n");
+  writeSeedAsset(dir, "._tooled", "SKILL.md", "---\nname: tooled\ndescription: ignored\n---\n# Ignored\n");
+  writeSeedAsset(dir, "._bad", "SKILL.md", "junk");
   writeSeedSkill(dir, "plain", "no helpers", "# Plain");
-
-  const result = await installSeedSkills(skills, { dir, scopeId: org });
-  assert.deepEqual(result.installed.sort(), ["plain", "tooled"]);
+  const skills = seeded(dir);
 
   const tooled = (await skills.list()).find((s) => s.manifest.name === "tooled")!;
+  assert.equal(tooled.manifest.description, "a skill with helpers");
   assert.ok(skills.verify(tooled), "signature covers the bundled files");
   assert.deepEqual((tooled.manifest.files ?? []).map((f) => f.path).sort(), [
+    ".env.example",
     "references/notes.md",
     "scripts/hello.py",
   ]);
@@ -247,19 +233,17 @@ test("a bundled skill round-trips seed → store → materialize, assets land be
   const { sandbox, files } = fakeSandbox();
   const handle: SandboxHandle = { id: "h", rootDir: "/workspace" };
   const resolved = await skills.resolve("tooled", [org]);
-  await materializeSkillTree(sandbox, handle, resolved);
+  await materializeSkillTree(sandbox, handle, "skills", resolved);
   assert.equal(files.get("skills/tooled/SKILL.md"), tooled.manifest.body);
   assert.equal(files.get("skills/tooled/scripts/hello.py"), "print('hi')\n");
   assert.equal(files.get("skills/tooled/references/notes.md"), "# notes\n");
 });
 
 test("a tampered bundled asset fails skill verification", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
-  const org = scopeId("org", "default-org");
   const dir = mkdtempSync(join(tmpdir(), "seed-tamper-"));
   writeSeedSkill(dir, "tooled", "a skill with helpers", "# Tooled");
   writeSeedAsset(dir, "tooled", "scripts/hello.py", "print('hi')\n");
-  await installSeedSkills(skills, { dir, scopeId: org });
+  const skills = seeded(dir);
 
   const tooled = (await skills.list()).find((s) => s.manifest.name === "tooled")!;
   assert.ok(skills.verify(tooled));
@@ -269,7 +253,7 @@ test("a tampered bundled asset fails skill verification", async () => {
 
 test("a text-only skill signs identically to the pre-files scheme (legacy signatures still verify)", async () => {
   const secret = "legacy-compat-secret";
-  const skills = createSkillStore({ signingSecret: secret });
+  const skills = createSkillStore({ advisoryLock: testAdvisoryLock(), backing: testMap(), signingSecret: secret });
   const org = scopeId("org", "default-org");
   const legacySig = createHmac("sha256", secret)
     .update(
@@ -296,19 +280,4 @@ test("safeSkillFilePath rejects traversal / absolute / dot segments", () => {
   for (const bad of ["../escape", "scripts/../../etc/passwd", "/abs/path", "a/./b", "a/../b", ""]) {
     assert.throws(() => safeSkillFilePath(bad), /invalid skill file path/, `should reject ${JSON.stringify(bad)}`);
   }
-});
-
-test("installSeedSkills re-seeds when only a bundled asset changes", async () => {
-  const skills = createSkillStore({ signingSecret: "seed-test-secret" });
-  const org = scopeId("org", "default-org");
-  const dir = mkdtempSync(join(tmpdir(), "seed-asset-change-"));
-  writeSeedSkill(dir, "tooled", "helpers", "# Tooled");
-  writeSeedAsset(dir, "tooled", "scripts/hello.py", "v1\n");
-  await installSeedSkills(skills, { dir, scopeId: org });
-
-  writeSeedAsset(dir, "tooled", "scripts/hello.py", "v2\n");
-  const rerun = await installSeedSkills(skills, { dir, scopeId: org });
-  assert.deepEqual(rerun, { installed: [], updated: ["tooled"], skipped: [] });
-  const tooled = (await skills.list()).find((s) => s.manifest.name === "tooled")!;
-  assert.equal(tooled.manifest.files?.find((f) => f.path === "scripts/hello.py")?.content, "v2\n");
 });

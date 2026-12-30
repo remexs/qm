@@ -1,3 +1,4 @@
+import type { EmailAdmission } from "../../chassis/src/external-members.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from "jose";
 
@@ -14,12 +15,44 @@ export interface OidcConfig {
   issuer: string;
   jwksUri: string;
   expectedTeamId?: string;
+  prompt?: string;
+  hostedDomain?: string;
+}
+
+const GOOGLE_ISSUER = "https://accounts.google.com";
+const MICROSOFT_HOST = "login.microsoftonline.com";
+const VERIFIED_FLAGS: readonly unknown[] = [true, "true", 1, "1"];
+
+export function isMicrosoftIssuer(issuer: string): boolean {
+  try {
+    return new URL(issuer).hostname === MICROSOFT_HOST;
+  } catch {
+    return false;
+  }
+}
+
+export function issuerUserinfo(
+  cfg: Pick<OidcConfig, "issuer">,
+  claims: Record<string, unknown>,
+  userinfo: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isMicrosoftIssuer(cfg.issuer) || userinfo.email_verified !== undefined) return userinfo;
+  const email = typeof userinfo.email === "string" ? userinfo.email.trim().toLowerCase() : undefined;
+  const claimed = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : undefined;
+  return { ...userinfo, email_verified: VERIFIED_FLAGS.includes(claims.xms_edov) && !!email && email === claimed };
+}
+
+export function hostedDomainHint(issuer: string, allowedEmailDomain: string | undefined): string | undefined {
+  return issuer === GOOGLE_ISSUER && allowedEmailDomain ? allowedEmailDomain : undefined;
+}
+
+export function pkceChallenge(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
 }
 
 export function pkcePair(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
+  return { verifier, challenge: pkceChallenge(verifier) };
 }
 
 export function buildAuthorizeUrl(cfg: OidcConfig, args: { state: string; nonce: string; challenge: string }): string {
@@ -32,6 +65,9 @@ export function buildAuthorizeUrl(cfg: OidcConfig, args: { state: string; nonce:
   u.searchParams.set("nonce", args.nonce);
   u.searchParams.set("code_challenge", args.challenge);
   u.searchParams.set("code_challenge_method", "S256");
+  if (cfg.prompt) u.searchParams.set("prompt", cfg.prompt);
+  if (cfg.expectedTeamId) u.searchParams.set("team", cfg.expectedTeamId);
+  if (cfg.hostedDomain) u.searchParams.set("hd", cfg.hostedDomain);
   return u.toString();
 }
 
@@ -119,37 +155,57 @@ export async function verifyIdToken(
   return payload as JWTPayload & Record<string, unknown>;
 }
 
+export class AdmissionRefusedError extends Error {}
+
 export interface PrincipalRule {
   claim: "sub" | "email";
   allowedEmailDomain?: string;
   allowedEmails?: readonly string[];
-  emailLocalPart?: boolean;
+  requireCoreAdmission?: boolean;
 }
 
-export function resolvePrincipal(
+type PrincipalArgs = { sub: string; claims: Record<string, unknown>; userinfo: Record<string, unknown> };
+
+function envRefusal(rule: PrincipalRule, email: string, args: PrincipalArgs): string | null {
+  if (
+    rule.allowedEmails?.length &&
+    !rule.allowedEmails.map((allowed) => allowed.trim().toLowerCase()).includes(email)
+  ) {
+    return "account is not on the permitted email list";
+  }
+  if (rule.allowedEmailDomain) {
+    const domain = rule.allowedEmailDomain.toLowerCase();
+    if (!email.endsWith(`@${domain}`)) return "account is outside the permitted domain";
+    const hd = args.userinfo.hd ?? args.claims.hd;
+    if (typeof hd === "string" && hd.toLowerCase() !== domain) return "account is outside the permitted domain";
+  }
+  return null;
+}
+
+export async function resolvePrincipal(
   rule: PrincipalRule,
-  args: { sub: string; claims: Record<string, unknown>; userinfo: Record<string, unknown> },
-): string {
-  if (rule.claim === "sub") return args.sub;
+  args: PrincipalArgs,
+  invited: (email: string) => Promise<EmailAdmission> = async () => ({ allowed: false }),
+): Promise<{ sub: string; appOnly?: true }> {
+  if (rule.claim === "sub" && !rule.requireCoreAdmission) return { sub: args.sub };
   const rawEmail = args.userinfo.email;
   if (typeof rawEmail !== "string" || !rawEmail.includes("@")) throw new Error("identity provider returned no email");
   const verified = args.userinfo.email_verified;
   if (verified !== true && verified !== "true") throw new Error("email is not verified by the identity provider");
   const email = rawEmail.trim().toLowerCase();
-  if (
-    rule.allowedEmails?.length &&
-    !rule.allowedEmails.map((allowed) => allowed.trim().toLowerCase()).includes(email)
-  ) {
-    throw new Error("account is not on the permitted email list");
+  const refusal = envRefusal(rule, email, args);
+  if (refusal || rule.requireCoreAdmission) {
+    const admission = await invited(email);
+    if (!admission.allowed) {
+      if (refusal) throw new Error(refusal);
+      throw new AdmissionRefusedError("account is not permitted");
+    }
+    return {
+      sub: admission.appOnly || rule.claim === "email" ? email : args.sub,
+      ...(admission.appOnly ? { appOnly: true } : {}),
+    };
   }
-  if (rule.allowedEmailDomain) {
-    const domain = rule.allowedEmailDomain.toLowerCase();
-    if (!email.endsWith(`@${domain}`)) throw new Error("account is outside the permitted domain");
-    const hd = args.userinfo.hd ?? args.claims.hd;
-    if (typeof hd === "string" && hd.toLowerCase() !== domain)
-      throw new Error("account is outside the permitted domain");
-  }
-  return rule.emailLocalPart ? email.split("@")[0] : email;
+  return { sub: email };
 }
 
 async function readJson(r: Response, what: string): Promise<Record<string, unknown>> {

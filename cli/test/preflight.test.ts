@@ -1,15 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server, type Socket } from "node:net";
+import { doctorCommon } from "../src/backends/doctor.ts";
 import type { QmConfig } from "../src/config.ts";
 import { CliError } from "../src/log.ts";
 import {
+  emailTransportConfigured,
   emailTransportPreflight,
   flySandboxTokenPreflight,
   nodeEngineProblem,
   smtpVerify,
   SmtpRejectedError,
 } from "../src/preflight.ts";
+import { captureOutputAsync } from "./console-capture.ts";
 
 const CONFIG: QmConfig = {
   contract: 1,
@@ -23,21 +26,6 @@ const CONFIG: QmConfig = {
   imageOverrides: {},
   sandbox: { app: "acme-sandboxes" },
 };
-
-async function quietAsync(fn: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const log = console.log,
-    warnFn = console.warn;
-  console.log = (...args: unknown[]): void => void lines.push(args.join(" "));
-  console.warn = (...args: unknown[]): void => void lines.push(args.join(" "));
-  try {
-    await fn();
-    return lines;
-  } finally {
-    console.log = log;
-    console.warn = warnFn;
-  }
-}
 
 test("nodeEngineProblem accepts a satisfying version and rejects an older one", () => {
   assert.equal(nodeEngineProblem(">=24.15.0", "package.json", "v24.15.0"), undefined);
@@ -64,11 +52,11 @@ test("fly sandbox preflight fails with the exact fix when the token cannot reach
 
 test("fly sandbox preflight passes a live token and skips when no token is present", async () => {
   const fetchImpl = (async () => new Response("{}", { status: 200 })) as typeof fetch;
-  const lines = await quietAsync(() =>
+  const lines = await captureOutputAsync(() =>
     flySandboxTokenPreflight(CONFIG, new Map([["FLY_SANDBOX_API_TOKEN", "fm2_ok"]]), fetchImpl),
   );
   assert.ok(lines.some((line) => line.includes("FLY_SANDBOX_API_TOKEN ok")));
-  const skipped = await quietAsync(() =>
+  const skipped = await captureOutputAsync(() =>
     flySandboxTokenPreflight(CONFIG, new Map(), (async () => {
       throw new Error("must not be called");
     }) as typeof fetch),
@@ -80,7 +68,7 @@ test("fly sandbox preflight warns instead of failing when the Fly API is unreach
   const fetchImpl = (async () => {
     throw new Error("network is down");
   }) as typeof fetch;
-  const lines = await quietAsync(() =>
+  const lines = await captureOutputAsync(() =>
     flySandboxTokenPreflight(CONFIG, new Map([["FLY_SANDBOX_API_TOKEN", "fm2_x"]]), fetchImpl),
   );
   assert.ok(lines.some((line) => line.includes("could not verify FLY_SANDBOX_API_TOKEN")));
@@ -145,10 +133,11 @@ test("email preflight fails check on rejected SMTP credentials and warns on stra
     env: { auth: { AUTH_EMAIL_TRANSPORT: "smtp", SMTP_PORT: String(smtp.port), SMTP_TLS: "none" } },
   };
   try {
-    const okLines = await quietAsync(() =>
+    const okLines = await captureOutputAsync(() =>
       emailTransportPreflight(
         config,
         new Map([
+          ["AUTH_EMAIL_FROM", "QM <noreply@example.com>"],
           ["SMTP_HOST", "127.0.0.1"],
           ["SMTP_USERNAME", "user"],
           ["SMTP_PASSWORD", "right"],
@@ -157,12 +146,16 @@ test("email preflight fails check on rejected SMTP credentials and warns on stra
       ),
     );
     assert.ok(okLines.some((line) => line.includes("credentials accepted")));
-    assert.ok(okLines.some((line) => line.includes("RESEND_API_KEY is set but")));
+    assert.ok(
+      okLines.some((line) => line.includes("RESEND_API_KEY is set but") && line.includes("external-user invitations")),
+      "a Resend key beside an SMTP broker is core's invitation sender, not a stray value",
+    );
     await assert.rejects(
       () =>
         emailTransportPreflight(
           config,
           new Map([
+            ["AUTH_EMAIL_FROM", "QM <noreply@example.com>"],
             ["SMTP_HOST", "127.0.0.1"],
             ["SMTP_USERNAME", "user"],
             ["SMTP_PASSWORD", "wrong"],
@@ -179,9 +172,58 @@ test("email preflight fails check on rejected SMTP credentials and warns on stra
   }
 });
 
+test("email preflight warns instead of failing when a STARTTLS relay does not offer STARTTLS", async () => {
+  const smtp = await fakeSmtp("right");
+  const config = {
+    ...CONFIG,
+    env: { auth: { AUTH_EMAIL_TRANSPORT: "smtp", SMTP_PORT: String(smtp.port), SMTP_TLS: "starttls" } },
+  };
+  try {
+    const lines = await captureOutputAsync(() =>
+      emailTransportPreflight(
+        config,
+        new Map([
+          ["AUTH_EMAIL_FROM", "QM <noreply@example.com>"],
+          ["SMTP_HOST", "127.0.0.1"],
+          ["SMTP_USERNAME", "user"],
+          ["SMTP_PASSWORD", "right"],
+        ]),
+      ),
+    );
+    assert.ok(lines.some((line) => line.includes("could not verify the SMTP credentials")));
+    assert.ok(!lines.some((line) => line.includes("credentials accepted")));
+  } finally {
+    await smtp.close();
+  }
+});
+
+test("doctor reports an SMTP relay reachable when it answers and unreachable when it does not", async () => {
+  const smtp = await fakeSmtp("right");
+  const relay = (port: number): QmConfig => ({
+    ...CONFIG,
+    env: { auth: { AUTH_EMAIL_TRANSPORT: "smtp", SMTP_PORT: String(port), AUTH_ALLOWED_EMAIL_DOMAIN: "example.com" } },
+  });
+  const secrets = new Map([
+    ["SMTP_HOST", "127.0.0.1"],
+    ["SMTP_USERNAME", "user"],
+    ["SMTP_PASSWORD", "right"],
+    ["AUTH_EMAIL_FROM", "noreply@example.com"],
+  ]);
+  try {
+    const lines = await captureOutputAsync(() => doctorCommon(relay(smtp.port), secrets));
+    assert.ok(lines.some((line) => line.includes(`SMTP relay 127.0.0.1:${smtp.port}: reachable`)));
+  } finally {
+    await smtp.close();
+  }
+  await assert.rejects(
+    captureOutputAsync(() => doctorCommon(relay(smtp.port), secrets)),
+    (e: unknown) => e instanceof CliError && e.message.includes("is unreachable"),
+  );
+});
+
 test("email preflight warns when SMTP values are set but the transport is resend", async () => {
   const config = { ...CONFIG, env: { auth: { AUTH_EMAIL_TRANSPORT: "resend" } } };
-  const lines = await quietAsync(() =>
+  const lines = await captureOutputAsync(() =>
     emailTransportPreflight(
       config,
       new Map([
@@ -194,8 +236,46 @@ test("email preflight warns when SMTP values are set but the transport is resend
 });
 
 test("email preflight does nothing without the auth service", async () => {
-  const lines = await quietAsync(() =>
+  const lines = await captureOutputAsync(() =>
     emailTransportPreflight({ ...CONFIG, services: ["core"] }, new Map([["RESEND_API_KEY", "re_x"]])),
   );
   assert.deepEqual(lines, []);
+});
+
+test("missing email credentials disable email without failing deployment checks", async () => {
+  for (const transport of ["resend", "smtp"]) {
+    const config = { ...CONFIG, env: { auth: { AUTH_EMAIL_TRANSPORT: transport } } };
+    assert.equal(emailTransportConfigured(config, new Map()), false);
+    await assert.doesNotReject(emailTransportPreflight(config, new Map()));
+    for (const values of [
+      new Map([["AUTH_EMAIL_FROM", "noreply@example.com"]]),
+      new Map([[transport === "resend" ? "RESEND_API_KEY" : "SMTP_HOST", "configured"]]),
+    ]) {
+      assert.equal(emailTransportConfigured(config, values), false);
+      const output = await captureOutputAsync(() => emailTransportPreflight(config, values));
+      assert.ok(output.some((line) => line.includes("sign-in email: disabled")));
+    }
+  }
+});
+
+test("email preflight rejects conflicting aliases and resolves settings supplied directly in config", async () => {
+  const aliased = {
+    ...CONFIG,
+    env: { auth: { AUTH_EMAIL_TRANSPORT: "resend" } },
+    secretEnv: {
+      auth: { AUTH_EMAIL_FROM: "AUTH_SENDER", RESEND_API_KEY: "MAIL_KEY" },
+    },
+  };
+  const secrets = new Map([
+    ["AUTH_SENDER", "noreply@example.com"],
+    ["MAIL_KEY", "re_configured"],
+  ]);
+  assert.throws(() => emailTransportConfigured(aliased, secrets), /would receive env AUTH_EMAIL_FROM from both/);
+  await assert.rejects(emailTransportPreflight(aliased, secrets), /would receive env AUTH_EMAIL_FROM from both/);
+  const direct = {
+    ...CONFIG,
+    env: { auth: { AUTH_EMAIL_TRANSPORT: "resend", AUTH_EMAIL_FROM: "noreply@example.com" } },
+  };
+  assert.equal(emailTransportConfigured(direct, new Map([["RESEND_API_KEY", "re_configured"]])), true);
+  await assert.doesNotReject(emailTransportPreflight(direct, new Map([["RESEND_API_KEY", "re_configured"]])));
 });

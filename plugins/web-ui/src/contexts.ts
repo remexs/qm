@@ -1,49 +1,45 @@
+import { reportHandledError } from "./browser-errors";
+import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
+import { previewFile } from "./file-open.ts";
+import { sharedScopeGlyph } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { openTaskFromProject, type TaskView } from "./tasks";
-import { createWorkflowManager } from "./workflow-manager";
-import { t } from "../../chassis/src/i18n.ts";
+import { ArrowLeft, Boxes, Hash, Lock, MessageSquare, Plus, Search, User, Users, type IconNode } from "lucide";
 import {
-  ArrowLeft,
-  Boxes,
-  Check,
-  ChevronDown,
-  Folder,
-  FolderPlus,
-  Hash,
-  ListFilter,
-  Lock,
-  Plus,
-  RefreshCw,
-  Search,
-  User,
-  UserPlus,
-  Users,
-  X,
-  type IconNode,
-} from "lucide";
-import {
-  api,
-  isContinuable,
+  isSharedScopeId,
   sharedContextLabel,
-  withBase,
   type CoreContext,
-  type CoreProject,
   type CoreSession,
+  fetchScopePins,
+  setScopePin,
 } from "./core-bridge";
+import { api, fileContentUrl } from "./core-fetch";
+import { pinToggleButton } from "./app-pins";
 import { UI_BASE } from "./deep-link";
-import { errMessage } from "../../chassis/src/errors";
-import { actionSnippet, closeFormMenus, fieldSelect, formatBytes, icon, initials, relTime, toggleFormMenu } from "./ui";
+import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
+import { chatSurfaceMark } from "./surface-mark";
+import { icon } from "./icons";
 import { appState, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
-import { mainConversation } from "./conversations";
-import { groupDmTitle, openSession, refreshSessions, sessionsState, slackLogo, surfaceOf } from "./sessions";
-import { activityOf } from "./session-list";
+import {
+  groupDmTitle,
+  loadScopeSessions,
+  openSession,
+  refreshSessions,
+  sessionsState,
+  sessionTitle,
+  startNewChat,
+} from "./sessions";
+import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
 import type { CronView } from "./crons";
 import { cronRunSummary, cronRunSummaryTitle, cronScheduleSummary } from "./cron-format";
-import { restoreDialogFocus } from "./dialog-focus";
 import { ambientPolicySection, loadAmbientPolicy, resetAmbientPolicy } from "./ambient-policy";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { channelHeaderSection, loadChannelHeader, resetChannelHeader } from "./channel-header";
+import { tip } from "./tooltip";
+import { scopeName } from "./scope-labels";
+import { groupAvatarStackTpl } from "./group-avatars";
+import { t } from "../../chassis/src/i18n.ts";
 
 interface ScopeFile {
   id: string;
@@ -53,7 +49,7 @@ interface ScopeFile {
   createdAt: number;
   openable: boolean;
 }
-interface ScopeDeployment {
+interface ScopeApp {
   id: string;
   name: string;
   status: string;
@@ -70,15 +66,9 @@ interface ScopeResourcesView {
   files: ScopeFile[];
   webhooks: WebhookView[];
   crons: CronView[];
-  deployments: ScopeDeployment[];
+  apps: ScopeApp[];
   skills: ScopeSkill[];
   manageable: boolean;
-}
-
-interface DirectoryMatch {
-  principalId: string;
-  displayName: string;
-  type: string;
 }
 
 export const contextsState = {
@@ -90,38 +80,14 @@ export const contextsState = {
   resourcesScope: null as string | null,
   resourcesLoading: false,
   resourcesNotice: "",
-  createOpen: false,
-  createName: "",
-  createSaving: false,
-  createError: "",
-  memberProjectId: null as string | null,
-  memberQuery: "",
-  memberMatches: [] as DirectoryMatch[],
-  memberSearching: false,
-  memberBusy: false,
-  memberError: "",
-  memberSearchedQuery: "",
-  slackEditing: false,
-  slackValue: "",
-  slackBusy: false,
-  slackError: "",
+  pins: [] as CoreSession[],
+  pinsScope: null as string | null,
+  canPin: false,
+  pinsBusyId: null as string | null,
 };
 
 let contextsLoading = false;
 let contextsNotice = "";
-let memberSearchSeq = 0;
-const MEMBER_SEARCH_DEBOUNCE_MS = 300;
-let memberSearchTimer: ReturnType<typeof setTimeout> | undefined;
-
-function cancelMemberSearchTimer(): void {
-  if (memberSearchTimer !== undefined) {
-    clearTimeout(memberSearchTimer);
-    memberSearchTimer = undefined;
-  }
-}
-let createProjectOpener: HTMLElement | null = null;
-let createProjectSeq = 0;
-let contextsResetSeq = 0;
 let contextsFetchSeq = 0;
 let contextsQuery = "";
 let contextsWorkspaceFilter: "active" | "all" = "active";
@@ -148,28 +114,12 @@ export function resetContextsState(): void {
   contextsState.resourcesScope = null;
   contextsState.resourcesLoading = false;
   contextsState.resourcesNotice = "";
-  contextsState.createOpen = false;
-  contextsState.createName = "";
-  contextsState.createSaving = false;
-  contextsState.createError = "";
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberBusy = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  cancelMemberSearchTimer();
+  contextsState.pins = [];
+  contextsState.pinsScope = null;
+  contextsState.canPin = false;
+  contextsState.pinsBusyId = null;
   contextsNotice = "";
-  memberSearchSeq++;
   contextsFetchSeq++;
-  createProjectSeq++;
-  contextsResetSeq++;
-  createProjectOpener = null;
   contextsQuery = "";
   contextsWorkspaceFilter = "active";
 }
@@ -181,37 +131,34 @@ export async function renderContexts(): Promise<void> {
   contextsLoading = true;
   drawContexts();
   try {
-    await Promise.all([fetchContexts(), refreshSessions({ silent: true })]);
+    await Promise.all([
+      fetchContexts(),
+      refreshSessions({ silent: true }),
+      contextsState.selected ? loadScopeSessions(contextsState.selected) : null,
+    ]);
     if (seq !== appState.viewRenderSeq || appState.currentView !== "contexts") return;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "contexts") return;
     contextsNotice = errMessage(e, t("Failed to load contexts."));
   }
   contextsLoading = false;
-  if (
-    contextsState.selected &&
-    contextsState.list.some((c) => c.scopeId === contextsState.selected) &&
-    contextsState.resourcesScope !== contextsState.selected
-  ) {
-    void loadScopeResources(contextsState.selected);
-    void loadAmbientPolicy(contextsState.selected, drawContexts);
+  if (contextsState.selected && contextsState.list.some((c) => c.scopeId === contextsState.selected)) {
+    if (contextsState.resourcesScope !== contextsState.selected) {
+      void loadScopeResources(contextsState.selected);
+      void loadAmbientPolicy(contextsState.selected, drawContexts);
+      void loadChannelHeader(contextsState.selected, drawContexts);
+    }
+    if (contextsState.pinsScope !== contextsState.selected) {
+      void loadScopePins(contextsState.selected);
+    }
     void loadContextModel(contextsState.selected, drawContexts);
-    void loadChannelHeader(contextsState.selected, drawContexts);
   }
   drawContexts();
 }
 
 function contextMeta(c: CoreContext): { title: string; sub: string; glyph: IconNode } {
-  if (c.project) {
-    const memberCount = projectPeople(c).length;
-    return {
-      title: c.project.name,
-      sub: `${memberCount} ${memberCount === 1 ? "member" : "members"}`,
-      glyph: Folder,
-    };
-  }
   if (c.kind === "personal") {
-    return { title: t("Personal"), sub: "Just you — your web chats and DMs with the agent live here.", glyph: User };
+    return { title: t("Personal"), sub: "Just you. Your web chats and DMs with the agent live here.", glyph: User };
   }
   if (c.kind === "group") {
     return {
@@ -227,30 +174,36 @@ function contextMeta(c: CoreContext): { title: string; sub: string; glyph: IconN
   };
 }
 
-export async function ensureContexts(force = false): Promise<CoreContext[]> {
-  if (contextsState.loaded && !force) return contextsState.list;
-  try {
-    await fetchContexts();
-  } catch {
-    void 0;
-  }
-  return contextsState.list;
+let contextsInFlight: Promise<CoreContext[]> | null = null;
+
+export function ensureContexts(force = false): Promise<CoreContext[]> {
+  if (contextsState.loaded && !force) return Promise.resolve(contextsState.list);
+  if (contextsInFlight && !force) return contextsInFlight;
+  const settle = (): CoreContext[] => {
+    if (contextsInFlight === pending) contextsInFlight = null;
+    return contextsState.list;
+  };
+  const pending: Promise<CoreContext[]> = fetchContexts().then(settle, (error: unknown) => {
+    reportHandledError("web:contexts", error);
+    return settle();
+  });
+  contextsInFlight = pending;
+  return pending;
 }
 
 export function personalScopeId(): string | null {
   return contextsState.list.find((c) => c.kind === "personal")?.scopeId ?? null;
 }
 
-export function resolveProjectScope(contexts: readonly CoreContext[], slug: string): string | null {
-  if (slug.startsWith("channel:") || slug.startsWith("group:")) {
+export function resolveContextScope(contexts: readonly CoreContext[], slug: string): string | null {
+  if (isSharedScopeId(slug)) {
     return contexts.some((context) => context.scopeId === slug) ? slug : null;
   }
-  const normalized = slug.toLowerCase();
-  const matches = contexts.filter((context) => {
-    const match = /^personal:([^@]+)@/.exec(context.scopeId);
-    return match?.[1]?.toLowerCase() === normalized;
-  });
-  return matches.length === 1 ? matches[0]!.scopeId : null;
+  const me = appState.me;
+  const own = me && contexts.some((context) => context.scopeId === me.personalScope);
+  return own && me.user.includes("@") && me.user.split("@")[0]!.toLowerCase() === slug.toLowerCase()
+    ? me.personalScope
+    : null;
 }
 
 function metaForScope(scopeId: string | null, fallbackName?: string | null): { title: string; glyph: IconNode } {
@@ -259,61 +212,57 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
     const { title, glyph } = contextMeta(c);
     return { title, glyph };
   }
-  const shared = sharedContextLabel(scopeId, fallbackName ?? null);
-  if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
+  const shared = sharedContextLabel(scopeId, fallbackName ?? scopeName(scopeId));
+  if (shared) return { title: shared, glyph: sharedScopeGlyph(scopeId) };
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
     return { title: t("Shared personal space"), glyph: User };
-  return { title: fallbackName?.trim() || "Personal", glyph: User };
+  return { title: fallbackName?.trim() || t("Personal"), glyph: User };
 }
 
 export function scopeTitle(scopeId: string | null, fallbackName?: string | null): string {
   return metaForScope(scopeId, fallbackName).title;
 }
 
+export function contextScope(session: Pick<CoreSession, "scopeId">): string | null {
+  return isSharedChatScope(session.scopeId) ? null : session.scopeId;
+}
+
+export function scopeCrumb(scopeId: string | null, fallbackName?: string | null): string | null {
+  if (!scopeId || scopeId.startsWith("personal:")) return null;
+  return scopeTitle(scopeId, fallbackName);
+}
+
+export function scopeGlyph(scopeId: string | null, fallbackName?: string | null): IconNode {
+  return metaForScope(scopeId, fallbackName).glyph;
+}
+
 export function scopeChip(scopeId: string | null, fallbackName?: string | null): TemplateResult {
   const { title, glyph } = metaForScope(scopeId, fallbackName);
-  return html`<span class="scope-chip" title=${`In ${title}`}
-    >${icon(glyph, 12)}<span>${title.replace(/^#/, "")}</span></span
+  return html`<span class="scope-chip" ${tip(`In ${title}`)}
+    >${icon(glyph, 12)}<span dir="auto">${title.replace(/^#/, "")}</span></span
   >`;
 }
 
 export function scopeFilterControl(current: string | null, onSelect: (scopeId: string | null) => void): TemplateResult {
-  const label = current ? metaForScope(current).title : t("All contexts");
-  const option = (scopeId: string | null, text: string, glyph: IconNode) => {
-    const active = (current ?? null) === scopeId;
-    return html`
-      <button
-        class="menu-option ${active ? "active" : ""}"
-        type="button"
-        role="menuitemradio"
-        aria-checked=${active ? "true" : "false"}
-        @click=${(e: Event) => {
-          e.stopPropagation();
-          closeFormMenus();
-          onSelect(scopeId);
-        }}
-      >
-        <span class="menu-option-label scope-option-label">${icon(glyph, 14)}<span>${text}</span></span>
-        ${active ? icon(Check, 15) : nothing}
-      </button>
-    `;
-  };
-  return html`
-    <div class="menu-control form-menu-control scope-filter">
-      <button class="menu-button" type="button" aria-haspopup="menu" aria-expanded="false" @click=${toggleFormMenu}>
-        ${icon(ListFilter, 14)}<span class="menu-label">Filter by: ${label}</span>${icon(ChevronDown, 14)}
-      </button>
-      <div class="menu-popover" role="menu" hidden>
-        <div class="menu-title">${t("Filter by context")}</div>
-        ${option(null, "All contexts", Boxes)}
-        ${contextsState.list.map((c) => option(c.scopeId, contextMeta(c).title, contextMeta(c).glyph))}
-      </div>
-    </div>
-  `;
+  return menuSelect({
+    value: current,
+    prefix: "Filter by: ",
+    ariaLabel: t("Filter by context"),
+    className: "scope-filter",
+    onSelect,
+    options: [
+      { value: null, label: t("All contexts"), glyph: Boxes },
+      ...contextsState.list.map((c) => ({
+        value: c.scopeId,
+        label: contextMeta(c).title,
+        glyph: contextMeta(c).glyph,
+      })),
+    ],
+  });
 }
 
 function sessionsIn(scopeId: string): CoreSession[] {
-  return sessionsState.list
+  return sidebarSessions(sessionsState.list)
     .filter((s) => s.scopeId === scopeId && !s.archived)
     .sort((a, b) => activityOf(b) - activityOf(a));
 }
@@ -325,44 +274,32 @@ function drawContexts(): void {
   const selected = contextsState.selected
     ? contextsState.list.find((c) => c.scopeId === contextsState.selected)
     : undefined;
-  if (selected?.project?.id && !projectTasksLoading.has(selected.project.id)) {
-    void loadProjectTasks(selected.project.id);
-  }
   render(selected ? detailTpl(selected) : gridTpl(), host);
   replacePanePreservingFocus(host);
-  const dialog = host.querySelector<HTMLDialogElement>(".project-dialog");
-  if (dialog && !dialog.open) dialog.showModal();
 }
 
 function gridTpl(): TemplateResult {
-  const status = contextsNotice || (contextsLoading && contextsState.list.length === 0 ? t("Loading projects…") : "");
+  const status = contextsNotice || (contextsLoading && contextsState.list.length === 0 ? "Loading contexts…" : "");
   const q = contextsQuery.trim().toLowerCase();
   const matches = (context: CoreContext) => {
     const meta = contextMeta(context);
     return (
       (!q || `${meta.title} ${meta.sub}`.toLowerCase().includes(q)) &&
-      (contextsWorkspaceFilter === "all" ||
-        context.kind === "personal" ||
-        Boolean(context.project) ||
-        Boolean(context.sessionCount))
+      (contextsWorkspaceFilter === "all" || context.kind === "personal" || Boolean(context.sessionCount))
     );
   };
-  const projects = contextsState.list.filter(matches);
-  const groupOf = (context: CoreContext) => {
-    if (context.kind === "personal") return "personal";
-    return context.project ? "web" : "slack";
-  };
+  const contexts = contextsState.list.filter(matches);
+  const groupOf = (context: CoreContext) => (context.kind === "personal" ? "personal" : "shared");
   const groups = [
-    { key: "personal", label: "Personal" },
-    { key: "web", label: "Web" },
-    { key: "slack", label: "Slack" },
+    { key: "personal", label: t("Personal") },
+    { key: "shared", label: "Shared" },
   ]
-    .map((g) => ({ ...g, items: projects.filter((context) => groupOf(context) === g.key) }))
+    .map((g) => ({ ...g, items: contexts.filter((context) => groupOf(context) === g.key) }))
     .filter((g) => g.items.length > 0);
-  const projectsFiltered = Boolean(q);
-  let projectList: TemplateResult | typeof nothing = nothing;
-  if (projects.length)
-    projectList = html`<div class="project-list">
+  const filtered = Boolean(q);
+  let contextList: TemplateResult | typeof nothing = nothing;
+  if (contexts.length)
+    contextList = html`<div class="project-list">
       ${groups.map(
         (g) =>
           html`<section class="project-group">
@@ -374,80 +311,57 @@ function gridTpl(): TemplateResult {
       )}
     </div>`;
   else if (!contextsLoading) {
-    projectList = html`<div class="empty compact project-empty">
-      ${projectsFiltered ? t("No projects match your search.") : "No projects yet."}
+    contextList = html`<div class="empty compact project-empty">
+      ${filtered ? "No contexts match your search." : "No contexts yet."}
     </div>`;
   }
   return html`
     <div class="project-grid-content">
-      <div class="pane-head">
-        <h1 class="pane-title">${t("Projects")}</h1>
-        <div class="project-head-actions">
-          <button
-            class="pane-refresh"
-            type="button"
-            aria-label=${t("Refresh projects")}
-            title=${t("Refresh projects")}
-            @click=${() => void renderContexts()}
-          >
-            ${icon(RefreshCw, 17)}
-          </button>
-          <button
-            class="btn primary project-create-button"
-            type="button"
-            aria-label=${t("New project")}
-            title=${t("New project")}
-            @click=${openCreateProject}
-          >
-            ${icon(FolderPlus, 15)}<span>${t("New project")}</span>
-          </button>
-        </div>
-      </div>
-      <div class="list-toolbar project-toolbar">
+      <div class="list-page-head">
+        <h1 class="pane-title">Contexts</h1>
         <label class="list-search"
-          ><span class="sr-only">${t("Search projects")}</span
+          >${icon(Search, 16)}<span class="sr-only">Search contexts</span
           ><input
             data-focus-key="contexts-search"
             type="search"
-            aria-label=${t("Search projects")}
-            placeholder=${t("Search projects…")}
+            aria-label="Search contexts"
+            placeholder="Search contexts…"
             .value=${contextsQuery}
             @input=${(event: InputEvent) => {
               contextsQuery = (event.currentTarget as HTMLInputElement).value;
               drawContexts();
             }}
         /></label>
+      </div>
+      <div class="list-toolbar">
         <label class="list-select"
-          ><span>${t("Show")}</span>${fieldSelect({
+          ><span>Show</span>${fieldSelect({
             compact: true,
             value: contextsWorkspaceFilter,
             onChange: (value) => {
               contextsWorkspaceFilter = value as typeof contextsWorkspaceFilter;
               drawContexts();
             },
-            options: [html`<option value="active">${t("Active only")}</option>`, html`<option value="all">${t("Everything")}</option>`],
+            options: [html`<option value="active">Active only</option>`, html`<option value="all">Everything</option>`],
           })}</label
         >
       </div>
-      ${status ? html`<div class="status">${status}</div>` : nothing} ${projectList}
+      ${status ? html`<div class="status">${status}</div>` : nothing} ${contextList}
     </div>
-    ${createProjectDialog()}
   `;
 }
 
 function contextRow(c: CoreContext): TemplateResult {
-  const { title, sub, glyph } = contextMeta(c);
+  const { title, glyph } = contextMeta(c);
   const count = c.sessionCount === 1 ? "1 conversation" : `${c.sessionCount} conversations`;
+  const meta = [count, c.lastActivityAt ? `active ${relTime(c.lastActivityAt)}` : ""].filter(Boolean).join(" · ");
   return html`
-    <button class="card context-card" type="button" @click=${() => selectContext(c.scopeId)}>
-      <div class="card-head">
-        <span class="context-glyph">${icon(glyph, 17)}</span>
-        <h2 class="card-title">${title}</h2>
-        ${c.isPrivate ? html`<span class="context-lock" title=${t("Private channel")}>${icon(Lock, 13)}</span>` : nothing}
-        <span class="badge">${access}</span>
-      </div>
-      <div class="card-meta context-card-sub">${sub}</div>
-      <div class="card-meta">${count}${c.lastActivityAt ? ` · active ${relTime(c.lastActivityAt)}` : ""}</div>
+    <button class="context-row" type="button" @click=${() => selectContext(c.scopeId)}>
+      <span class="context-glyph">${icon(glyph, 15)}</span>
+      <span class="context-row-title" dir="auto">${title}</span>
+      ${c.isPrivate ? html`<span class="context-lock" ${tip(t("Private channel"))}>${icon(Lock, 12)}</span>` : nothing}
+      ${c.kind === "group" ? groupAvatarStackTpl(c.groupMembers ?? [], "context-row-avatars") : nothing}
+      <span class="context-row-meta">${meta}</span>
     </button>
   `;
 }
@@ -455,36 +369,47 @@ function contextRow(c: CoreContext): TemplateResult {
 function detailTpl(c: CoreContext): TemplateResult {
   const { title, sub, glyph } = contextMeta(c);
   const sessions = sessionsIn(c.scopeId);
-  const completelyEmpty = sessions.length === 0 && scopeResourcesEmpty(c.scopeId);
+  const liveById = new Map(sessionsState.list.map((s) => [s.id, s]));
+  const pinned = (contextsState.pinsScope === c.scopeId ? contextsState.pins : []).map((s) => liveById.get(s.id) ?? s);
+  const pinnedIds = new Set(pinned.map((s) => s.id));
+  const unpinned = sessions.filter((s) => !pinnedIds.has(s.id));
+  const completelyEmpty = pinned.length === 0 && sessions.length === 0 && scopeResourcesEmpty(c.scopeId);
   return html`
     <div class="context-detail">
       <button class="context-back" type="button" @click=${() => selectContext(null)}>
-        ${icon(ArrowLeft, 15)}<span>${t("Projects")}</span>
+        ${icon(ArrowLeft, 15)}<span>Contexts</span>
       </button>
       <div class="context-detail-head">
         <span class="context-glyph large">${icon(glyph, 22)}</span>
         <div class="context-detail-titles">
           <h1 class="pane-title">
             ${title}
-            ${c.isPrivate ? html`<span class="context-lock" title=${t("Private channel")}>${icon(Lock, 14)}</span>` : nothing}
+            ${c.isPrivate ? html`<span class="context-lock" ${tip(t("Private channel"))}>${icon(Lock, 14)}</span>` : nothing}
           </h1>
           <div class="context-sub">
-            ${c.project ? sub : `${sub} The agent's files and memory here are separate from your other contexts.`}
+            ${`${sub} The agent's files and memory here are separate from your other contexts.`}
           </div>
         </div>
         <div class="context-detail-actions">
           ${
-            c.project
-              ? html`<button class="btn context-add-member" type="button" @click=${() => toggleMemberPicker(c)}>
-                  ${icon(UserPlus, 15)}<span>${t("Add people")}</span>
+            pinned.length
+              ? html`<button
+                    class="btn primary context-new-chat"
+                    type="button"
+                    @click=${() => void openFromContext(pinned[0]!)}
+                  >
+                    ${icon(MessageSquare, 15)}<span>Chat</span>
+                  </button>
+                  <button class="btn context-new-chat" type="button" @click=${() => startChatIn(c)}>
+                    ${icon(Plus, 15)}<span>New chat</span>
+                  </button>`
+              : html`<button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
+                  ${icon(Plus, 15)}<span>New chat</span>
                 </button>`
-              : nothing
           }
-          <button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
-            ${icon(Plus, 15)}<span>${t("New chat")}</span>
-          </button>
         </div>
       </div>
+      ${contextsNotice ? html`<div class="status" role="alert">${contextsNotice}</div>` : nothing}
       <div class="context-workspace has-settings">
         <div class="context-workspace-main">
           ${
@@ -492,33 +417,55 @@ function detailTpl(c: CoreContext): TemplateResult {
               ? html`
                   <section class="context-panel context-project-empty">
                     <span class="context-glyph large" aria-hidden="true">${icon(glyph, 22)}</span>
-                    <h2>${t("This project is ready for work")}</h2>
+                    <h2>This context is ready for work</h2>
                     <p>
                       Start a conversation with New chat. Files, automations, and other work created there will stay
-                      scoped to this project.
+                      scoped to this context.
                     </p>
                   </section>
-                  ${projectTasksSection(c)}
                 `
               : html`
-                  <section class="context-panel context-conversations" aria-labelledby="context-conversations-title">
-                    <div class="context-panel-heading">
-                      <h2 class="context-panel-title" id="context-conversations-title">${t("Conversations")}</h2>
-                      ${sessions.length ? html`<span class="context-panel-count">${sessions.length}</span>` : nothing}
-                    </div>
-                    ${
-                      sessions.length
-                        ? html`<div class="context-session-list">${sessions.map((s) => contextSessionRow(s))}</div>`
-                        : html`<div class="context-inline-empty">${t("No conversations yet.")}</div>`
-                    }
-                  </section>
-                  ${projectTasksSection(c)}
+                  ${
+                    pinned.length
+                      ? html`<section
+                          class="context-panel context-conversations"
+                          aria-labelledby="context-pinned-title"
+                        >
+                          <div class="context-panel-heading">
+                            <h2 class="context-panel-title" id="context-pinned-title">Pinned</h2>
+                            <span class="context-panel-count">${pinned.length}</span>
+                          </div>
+                          <div class="context-session-list">
+                            ${pinned.map((s) => contextSessionRow(s, c.scopeId, true))}
+                          </div>
+                        </section>`
+                      : nothing
+                  }
+                  ${
+                    unpinned.length || !pinned.length
+                      ? html`<section
+                          class="context-panel context-conversations"
+                          aria-labelledby="context-conversations-title"
+                        >
+                          <div class="context-panel-heading">
+                            <h2 class="context-panel-title" id="context-conversations-title">Conversations</h2>
+                            ${unpinned.length ? html`<span class="context-panel-count">${unpinned.length}</span>` : nothing}
+                          </div>
+                          ${
+                            unpinned.length
+                              ? html`<div class="context-session-list">
+                                  ${unpinned.map((s) => contextSessionRow(s, c.scopeId, false))}
+                                </div>`
+                              : html`<div class="context-inline-empty">No conversations yet.</div>`
+                          }
+                        </section>`
+                      : nothing
+                  }
                   ${resourceSections(c.scopeId)}
                 `
           }
         </div>
-        <aside class="context-settings" aria-label=${c.project ? t("Project settings") : "Context settings"}>
-          ${c.project ? projectMembersSection(c) : nothing} ${c.project ? projectSlackSection(c) : nothing}
+        <aside class="context-settings" aria-label="Context settings">
           ${contextModelSection(c.scopeId)} ${channelHeaderSection(c.scopeId)} ${ambientPolicySection(c.scopeId)}
         </aside>
       </div>
@@ -526,329 +473,13 @@ function detailTpl(c: CoreContext): TemplateResult {
   `;
 }
 
+function resourcesEmpty(r: ScopeResourcesView): boolean {
+  return [r.files, r.webhooks, r.crons, r.apps, r.skills].every((list) => list.length === 0);
+}
+
 function scopeResourcesEmpty(scopeId: string): boolean {
   const r = contextsState.resourcesScope === scopeId ? contextsState.resources : null;
-  return Boolean(
-    r &&
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.deployments.length === 0 &&
-    r.skills.length === 0,
-  );
-}
-
-function projectPeople(context: CoreContext): string[] {
-  if (!context.project) return [];
-  return [...new Set([context.project.ownerId, ...context.project.memberIds].filter(Boolean))];
-}
-
-function isProjectOwner(context: CoreContext): boolean {
-  return context.project?.ownerId === appState.me?.user;
-}
-
-function memberLabel(context: CoreContext, principalId: string): string {
-  if (principalId === appState.me?.user) return t("You");
-  return context.project?.members.find((member) => member.principalId === principalId)?.displayName || principalId;
-}
-
-function channelNameOptions(): string[] {
-  return [
-    ...new Set(
-      contextsState.list
-        .filter((c) => c.kind === "channel" && c.name)
-        .map((c) => c.name!.replace(/^#/, ""))
-        .sort(),
-    ),
-  ];
-}
-
-async function linkProjectSlackChannel(context: CoreContext): Promise<void> {
-  const channel = contextsState.slackValue.trim().replace(/^#/, "");
-  if (!context.project || contextsState.slackBusy || !channel) return;
-  const resetSeq = contextsResetSeq;
-  contextsState.slackBusy = true;
-  contextsState.slackError = "";
-  drawContexts();
-  try {
-    const response = await api(`/api/projects/${encodeURIComponent(context.project.id)}/slack-channel`, {
-      method: "PUT",
-      body: JSON.stringify({ channel }),
-    });
-    if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
-    upsertProject(project);
-    contextsState.slackEditing = false;
-    contextsState.slackValue = "";
-  } catch (error) {
-    if (resetSeq !== contextsResetSeq) return;
-    contextsState.slackError = errMessage(error, "Couldn't link that channel — you must be a member of it.");
-  } finally {
-    if (resetSeq === contextsResetSeq) {
-      contextsState.slackBusy = false;
-      drawContexts();
-    }
-  }
-}
-
-async function unlinkProjectSlackChannel(context: CoreContext): Promise<void> {
-  const linked = context.project?.slackChannel;
-  if (!context.project || !linked || contextsState.slackBusy) return;
-  if (!window.confirm(`Unlink #${linked.channelName} from ${context.name || "this project"}?`)) return;
-  const resetSeq = contextsResetSeq;
-  contextsState.slackBusy = true;
-  contextsState.slackError = "";
-  drawContexts();
-  try {
-    const response = await api(`/api/projects/${encodeURIComponent(context.project.id)}/slack-channel`, {
-      method: "DELETE",
-    });
-    if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
-    upsertProject(project);
-  } catch (error) {
-    if (resetSeq !== contextsResetSeq) return;
-    contextsState.slackError = errMessage(error, "Couldn't unlink the channel.");
-  } finally {
-    if (resetSeq === contextsResetSeq) {
-      contextsState.slackBusy = false;
-      drawContexts();
-    }
-  }
-}
-
-function projectSlackLinked(context: CoreContext): TemplateResult {
-  const linked = context.project!.slackChannel!;
-  return html`
-    <div class="project-member-row">
-      <span class="context-glyph" aria-hidden="true">${icon(Hash, 15)}</span>
-      <span class="project-member-name">${linked.channelName}</span>
-      <button
-        class="project-icon-button danger"
-        type="button"
-        aria-label=${`Unlink #${linked.channelName}`}
-        title=${`Unlink #${linked.channelName}`}
-        ?disabled=${contextsState.slackBusy}
-        @click=${() => void unlinkProjectSlackChannel(context)}
-      >
-        ${icon(X, 15)}
-      </button>
-    </div>
-    <p class="context-hint">
-      The agent posts this project's updates to #${linked.channelName}, and everyone in the channel is in the project.
-    </p>
-  `;
-}
-
-function projectSlackEditor(context: CoreContext): TemplateResult {
-  const options = channelNameOptions();
-  return html`
-    <form
-      class="project-slack-form"
-      @submit=${(e: Event) => {
-        e.preventDefault();
-        void linkProjectSlackChannel(context);
-      }}
-    >
-      <div class="project-member-search-row">
-        ${icon(Hash, 16)}
-        <input
-          type="text"
-          data-focus-key="project-slack-channel"
-          autocomplete="off"
-          maxlength="200"
-          placeholder="channel name"
-          list="project-slack-channels"
-          aria-label="Slack channel to link"
-          .value=${contextsState.slackValue}
-          ?disabled=${contextsState.slackBusy}
-          @input=${(e: Event) => {
-            contextsState.slackValue = (e.target as HTMLInputElement).value;
-          }}
-        />
-      </div>
-      <datalist id="project-slack-channels">${options.map((name) => html`<option value=${name}></option>`)}</datalist>
-      <div class="project-slack-actions">
-        <button class="btn primary" type="submit" ?disabled=${contextsState.slackBusy}>Link</button>
-        <button
-          class="btn"
-          type="button"
-          ?disabled=${contextsState.slackBusy}
-          @click=${() => {
-            contextsState.slackEditing = false;
-            contextsState.slackValue = "";
-            contextsState.slackError = "";
-            drawContexts();
-          }}
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
-  `;
-}
-
-function projectSlackIdle(): TemplateResult {
-  return html`
-    <button
-      class="btn project-slack-link"
-      type="button"
-      ?disabled=${contextsState.slackBusy}
-      @click=${() => {
-        contextsState.slackEditing = true;
-        contextsState.slackError = "";
-        drawContexts();
-      }}
-    >
-      ${icon(Hash, 15)}<span>Link a channel</span>
-    </button>
-    <p class="context-hint">
-      Give this project a home channel on Slack — the agent will post updates there, and everyone in the channel joins
-      the project.
-    </p>
-  `;
-}
-
-function projectSlackSection(context: CoreContext): TemplateResult {
-  const project = context.project!;
-  let body: TemplateResult;
-  if (project.slackChannel) body = projectSlackLinked(context);
-  else if (contextsState.slackEditing) body = projectSlackEditor(context);
-  else body = projectSlackIdle();
-  return html`
-    <section class="context-panel project-slack" aria-labelledby="project-slack-title">
-      <div class="context-panel-heading">
-        <h2 class="context-panel-title" id="project-slack-title">Slack channel</h2>
-      </div>
-      ${body}
-      ${contextsState.slackError ? html`<div class="project-member-status error" aria-live="polite">${contextsState.slackError}</div>` : nothing}
-    </section>
-  `;
-}
-
-function projectMembersSection(context: CoreContext): TemplateResult {
-  const project = context.project!;
-  const pickerOpen = contextsState.memberProjectId === project.id;
-  return html`
-    <section class="context-panel project-members" aria-labelledby="project-people-title">
-      <div class="context-panel-heading">
-        <h2 class="context-panel-title" id="project-people-title">${t("People")}</h2>
-        <span class="context-panel-count">${projectPeople(context).length}</span>
-      </div>
-      <div class="project-member-list">
-        ${projectPeople(context).map((principalId) => {
-          const label = memberLabel(context, principalId);
-          const viaChannel = Boolean(project.members.find((member) => member.principalId === principalId)?.viaChannel);
-          return html`
-            <div class="project-member-row">
-              <span class="project-member-avatar" aria-hidden="true">${initials(label)}</span>
-              <span class="project-member-name">${label}</span>
-              ${principalId === project.ownerId ? html`<span class="badge">${t("Owner")}</span>` : nothing}
-              ${
-                viaChannel && project.slackChannel
-                  ? html`<span class="badge" title="Joined via the linked Slack channel"
-                      >#${project.slackChannel.channelName}</span
-                    >`
-                  : nothing
-              }
-              ${
-                isProjectOwner(context) && principalId !== project.ownerId && !viaChannel
-                  ? html`<button
-                      class="project-icon-button danger"
-                      type="button"
-                      aria-label=${`Remove ${label}`}
-                      title=${`Remove ${label}`}
-                      ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-                      @click=${() => void removeProjectMember(context, principalId)}
-                    >
-                      ${icon(X, 15)}
-                    </button>`
-                  : nothing
-              }
-            </div>
-          `;
-        })}
-      </div>
-      ${pickerOpen ? memberPicker(context) : nothing}
-      ${contextsState.memberError ? html`<div class="project-member-status error" aria-live="polite">${contextsState.memberError}</div>` : nothing}
-    </section>
-  `;
-}
-
-function memberPicker(context: CoreContext): TemplateResult {
-  const members = new Set(projectPeople(context));
-  const matches = contextsState.memberMatches.filter((match) => !members.has(match.principalId)).slice(0, 8);
-  const idle = !contextsState.memberSearching && !contextsState.memberBusy && !contextsState.memberError;
-  let emptyNote = "";
-  if (idle && contextsState.memberSearchedQuery && matches.length === 0) {
-    emptyNote = contextsState.memberMatches.length
-      ? "Everyone matching is already in this project."
-      : `No matches for “${contextsState.memberSearchedQuery}”.`;
-  }
-  let memberStatus = emptyNote;
-  if (contextsState.memberSearching) memberStatus = t("Searching…");
-  else if (contextsState.memberBusy) memberStatus = t("Working…");
-  return html`
-    <form class="project-member-picker" @submit=${(event: SubmitEvent) => void searchProjectMembers(event, context)}>
-      <label for="project-member-search">${t("Add people")}</label>
-      <div class="project-member-search-row">
-        ${icon(Search, 16)}
-        <input
-          id="project-member-search"
-          data-focus-key="project-member-search"
-          name="query"
-          type="search"
-          autocomplete="off"
-          maxlength="80"
-          placeholder=${t("Search by name or handle")}
-          .value=${contextsState.memberQuery}
-          ?disabled=${contextsState.memberBusy}
-          @input=${(event: InputEvent) => {
-            contextsState.memberQuery = (event.currentTarget as HTMLInputElement).value;
-            scheduleMemberSearch(context);
-          }}
-        />
-        <button
-          class="project-icon-button"
-          type="submit"
-          aria-label=${t("Search")}
-          title=${t("Search")}
-          ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-        >
-          ${icon(Search, 15)}
-        </button>
-        <button
-          class="project-icon-button"
-          type="button"
-          aria-label=${t("Close")}
-          title=${t("Close")}
-          ?disabled=${contextsState.memberBusy}
-          @click=${closeMemberPicker}
-        >
-          ${icon(X, 15)}
-        </button>
-      </div>
-      <div class="project-member-results">
-        ${matches.map(
-          (match) => html`
-            <button
-              class="project-member-result"
-              type="button"
-              ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-              @click=${() => void addProjectMember(context, match)}
-            >
-              <span class="project-member-avatar" aria-hidden="true">${initials(match.displayName)}</span>
-              <span class="project-member-name">${match.displayName}</span>
-              ${icon(Plus, 15)}
-            </button>
-          `,
-        )}
-      </div>
-      <div class="project-member-status" aria-live="polite">${memberStatus}</div>
-    </form>
-  `;
+  return Boolean(r && resourcesEmpty(r));
 }
 
 function resourceSections(scopeId: string): TemplateResult | typeof nothing {
@@ -857,18 +488,10 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
   const r = contextsState.resources;
   if (!r) {
     return contextsState.resourcesLoading
-      ? html`<div class="empty compact">${t("Loading this context's files, webhooks, crons, apps and skills…")}</div>`
+      ? html`<div class="empty compact">Loading this context's files, webhooks, crons, apps and skills…</div>`
       : html``;
   }
-  if (
-    r.files.length === 0 &&
-    r.webhooks.length === 0 &&
-    r.crons.length === 0 &&
-    r.deployments.length === 0 &&
-    r.skills.length === 0
-  ) {
-    return nothing;
-  }
+  if (resourcesEmpty(r)) return nothing;
   const manage = r.manageable;
   return html`
     ${r.files.length ? resourceGroup("Files", r.files.map(fileRow)) : nothing}
@@ -889,7 +512,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
         : nothing
     }
     ${r.webhooks.length ? resourceGroup("Webhooks", r.webhooks.map(webhookRow)) : nothing}
-    ${r.deployments.length ? resourceGroup("Apps", r.deployments.map(deploymentRow)) : nothing}
+    ${r.apps.length ? resourceGroup("Apps", r.apps.map(appRow)) : nothing}
   `;
 }
 
@@ -914,10 +537,10 @@ async function manageCron(id: string, action: "enable" | "disable" | "delete"): 
   }
 }
 
-async function deleteScopeSkill(id: string): Promise<void> {
+async function archiveScopeSkill(id: string): Promise<void> {
   const key = `skill:${id}`;
   if (resourceBusy.has(key)) return;
-  if (!confirm("Delete this skill? This can't be undone.")) return;
+  if (!confirm("Archive this skill?")) return;
   resourceBusy.add(key);
   drawContexts();
   try {
@@ -925,7 +548,7 @@ async function deleteScopeSkill(id: string): Promise<void> {
     const scope = contextsState.resourcesScope;
     if (scope) await loadScopeResources(scope);
   } catch (e) {
-    contextsState.resourcesNotice = errMessage(e, t("Couldn't delete that skill."));
+    contextsState.resourcesNotice = errMessage(e, "Couldn't archive that skill.");
   } finally {
     resourceBusy.delete(key);
     drawContexts();
@@ -933,15 +556,15 @@ async function deleteScopeSkill(id: string): Promise<void> {
 }
 
 function resourceGroup(label: string, rows: TemplateResult[]): TemplateResult {
-  const view = label === "Apps" ? "deploys" : label.toLowerCase();
+  const view = label.toLowerCase();
   const scope = contextsState.resourcesScope;
-  const supportsScopeLink = view === "files" || view === "deploys";
+  const supportsScopeLink = view === "files" || view === "apps";
   const href = `${UI_BASE}/${encodeURIComponent(view)}${scope && supportsScopeLink ? `?scope=${encodeURIComponent(scope)}` : ""}`;
   return html`
     <section class="context-panel context-resource-group">
       <div class="context-panel-heading context-resource-heading">
         <h2 class="context-panel-title">${label}</h2>
-        <a href=${href}>${t("View all")}</a>
+        <a href=${href}>View all</a>
       </div>
       <div class="context-session-list">${rows}</div>
     </section>
@@ -950,8 +573,8 @@ function resourceGroup(label: string, rows: TemplateResult[]): TemplateResult {
 
 function fileRow(f: ScopeFile): TemplateResult {
   return html`
-    <div class="context-session-row context-resource-row">
-      <span class="context-session-title">${f.name}</span>
+    <div class="context-resource-row">
+      <span class="context-session-title" dir="auto">${f.name}</span>
       <span class="context-session-meta">
         <span>${formatBytes(f.sizeBytes)}</span>
         <span>${relTime(f.createdAt)}</span>
@@ -959,10 +582,11 @@ function fileRow(f: ScopeFile): TemplateResult {
           f.openable
             ? html`<a
                 class="context-resource-link"
-                href=${withBase(`/api/files/${encodeURIComponent(f.id)}/content`)}
+                href=${fileContentUrl(f.id, f.name)}
+                @click=${(event: MouseEvent) => previewFile(event, f.name, fileContentUrl(f.id, f.name), f.mimetype)}
                 target="_blank"
                 rel="noreferrer"
-                ${t("Open")}</a
+                >Open</a
               >`
             : nothing
         }
@@ -976,7 +600,7 @@ function webhookRow(w: WebhookView): TemplateResult {
   if (w.lastError) lastRun = "error";
   else if (w.lastFiredAt) lastRun = relTime(w.lastFiredAt);
   return html`
-    <div class="context-session-row context-resource-row">
+    <div class="context-resource-row">
       <span class="context-session-title">${actionSnippet(w.action)}</span>
       <span class="context-session-meta">
         <span class="badge">${w.verification.scheme}</span>
@@ -993,12 +617,12 @@ function cronRow(c: CronView, manage = false): TemplateResult {
   else if (c.enabled) status = "enabled";
   const busy = resourceBusy.has(`cron:${c.id}`);
   return html`
-    <div class="context-session-row context-resource-row">
-      <span class="context-session-title">${c.title ?? actionSnippet(c.message ?? c.action ?? "")}</span>
+    <div class="context-resource-row">
+      <span class="context-session-title" dir="auto">${c.title ?? actionSnippet(c.message ?? c.action ?? "")}</span>
       <span class="context-session-meta">
         <span class="badge">${cronScheduleSummary(c)}</span>
         <span class="badge">${status}</span>
-        <span title=${cronRunSummaryTitle(c)}>${cronRunSummary(c)}</span>
+        <span ${tip(cronRunSummaryTitle(c))}>${cronRunSummary(c)}</span>
         ${
           manage && !c.archived
             ? html`
@@ -1029,8 +653,8 @@ function cronRow(c: CronView, manage = false): TemplateResult {
 function skillRow(s: ScopeSkill, manage = false): TemplateResult {
   const busy = resourceBusy.has(`skill:${s.id}`);
   return html`
-    <div class="context-session-row context-resource-row">
-      <span class="context-session-title">${s.name}</span>
+    <div class="context-resource-row">
+      <span class="context-session-title" dir="auto">${s.name}</span>
       <span class="context-session-meta">
         ${s.description ? html`<span class="context-resource-desc">${s.description}</span>` : nothing}
         <span class="badge">${s.status}</span>
@@ -1040,9 +664,9 @@ function skillRow(s: ScopeSkill, manage = false): TemplateResult {
                 class="context-resource-action danger"
                 type="button"
                 ?disabled=${busy}
-                @click=${() => void deleteScopeSkill(s.id)}
+                @click=${() => void archiveScopeSkill(s.id)}
               >
-                Delete
+                Archive
               </button>`
             : nothing
         }
@@ -1051,10 +675,10 @@ function skillRow(s: ScopeSkill, manage = false): TemplateResult {
   `;
 }
 
-function deploymentRow(d: ScopeDeployment): TemplateResult {
+function appRow(d: ScopeApp): TemplateResult {
   return html`
-    <div class="context-session-row context-resource-row">
-      <span class="context-session-title">${d.name}</span>
+    <div class="context-resource-row">
+      <span class="context-session-title" dir="auto">${d.name}</span>
       <span class="context-session-meta">
         <span class="badge">v${d.currentVersion}</span>
         <span class="badge">${d.status}</span>
@@ -1064,494 +688,9 @@ function deploymentRow(d: ScopeDeployment): TemplateResult {
   `;
 }
 
-function openCreateProject(): void {
-  createProjectOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  contextsState.createOpen = true;
-  contextsState.createName = "";
-  contextsState.createError = "";
-  drawContexts();
-  queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-name")?.focus());
-}
-
-function closeCreateProject(): void {
-  createProjectSeq++;
-  contextsState.createOpen = false;
-  contextsState.createSaving = false;
-  contextsState.createName = "";
-  contextsState.createError = "";
-  drawContexts();
-  queueMicrotask(() => {
-    const target = createProjectOpener;
-    createProjectOpener = null;
-    restoreDialogFocus(target, () => document.querySelector<HTMLElement>(".project-create-button"));
-  });
-}
-
-function createProjectDialog(): TemplateResult | typeof nothing {
-  if (!contextsState.createOpen) return nothing;
-  return html`
-    <dialog
-      class="project-dialog"
-      aria-labelledby="project-dialog-title"
-      @close=${closeCreateProject}
-      @click=${(event: MouseEvent) => event.target === event.currentTarget && (event.currentTarget as HTMLDialogElement).close()}
-    >
-      <form @submit=${(event: SubmitEvent) => void createProject(event)}>
-        <div class="project-dialog-head">
-          <span class="context-glyph large">${icon(FolderPlus, 21)}</span>
-          <div><h2 id="project-dialog-title">${t("New project")}</h2></div>
-          <button
-            class="project-icon-button"
-            type="button"
-            aria-label=${t("Close new project")}
-            title=${t("Close")}
-            @click=${closeCreateProject}
-          >
-            ${icon(X, 16)}
-          </button>
-        </div>
-        <label class="project-name-field" for="project-name">
-          <span>${t("Name")}</span>
-          <input
-            id="project-name"
-            data-focus-key="project-name"
-            name="name"
-            maxlength="200"
-            autocomplete="off"
-            placeholder=${t("launch cohort")}
-            .value=${contextsState.createName}
-            ?disabled=${contextsState.createSaving}
-            @input=${(event: InputEvent) => {
-              contextsState.createName = (event.currentTarget as HTMLInputElement).value;
-              contextsState.createError = "";
-            }}
-          />
-        </label>
-        <div class="form-error" aria-live="polite">${contextsState.createError}</div>
-        <div class="project-dialog-actions">
-          <button class="btn" type="button" @click=${closeCreateProject}>
-            ${contextsState.createSaving ? t("Close") : "Cancel"}
-          </button>
-          <button class="btn primary" type="submit" ?disabled=${contextsState.createSaving}>
-            ${icon(FolderPlus, 15)}<span>${contextsState.createSaving ? t("Creating…") : "Create project"}</span>
-          </button>
-        </div>
-      </form>
-    </dialog>
-  `;
-}
-
-export function openProjectDetail(scopeId: string): void {
+export function openContextDetail(scopeId: string): void {
   switchView("contexts");
   selectContext(scopeId);
-}
-
-export async function renameProject(project: CoreProject, name: string): Promise<boolean> {
-  try {
-    const updated = projectFromResponse(
-      await api(`/api/projects/${encodeURIComponent(project.id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
-    );
-    if (!updated) return false;
-    upsertProject(updated);
-    if (appState.currentView === "contexts") drawContexts();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const projectTasks = new Map<string, TaskView[]>();
-const projectTasksLoading = new Set<string>();
-let projectTaskNotice: string | null = null;
-let projectViewTab: "tasks" | "workflows" = "tasks";
-const projectWorkflowManager = createWorkflowManager(() => drawContexts());
-let creatingProjectTask: { title: string; workflowId: string } | null = null;
-let projectTaskWorkflows: Array<{ id: string; name: string }> = [];
-
-async function loadProjectTasks(projectId: string): Promise<void> {
-  if (projectTasksLoading.has(projectId)) return;
-  projectTasksLoading.add(projectId);
-  try {
-    const d = await api<{ tasks: TaskView[] }>(`/api/tasks?projectId=${encodeURIComponent(projectId)}`);
-    projectTasks.set(projectId, d.tasks ?? []);
-  } catch (error) {
-    projectTaskNotice = errMessage(error, t("加载任务失败"));
-  } finally {
-    projectTasksLoading.delete(projectId);
-  }
-}
-
-async function ensureProjectWorkflows(): Promise<void> {
-  if (projectTaskWorkflows.length) return;
-  try {
-    const d = await api<{ workflows: Array<{ id: string; name: string }> }>("/api/workflows");
-    projectTaskWorkflows = d.workflows ?? [];
-  } catch {
-    projectTaskWorkflows = [];
-  }
-}
-
-async function createProjectTask(projectId: string): Promise<void> {
-  const form = creatingProjectTask;
-  if (!form?.title.trim()) return;
-  try {
-    await api("/api/tasks", {
-      method: "POST",
-      body: JSON.stringify({ projectId, title: form.title.trim(), workflowId: form.workflowId || undefined }),
-    });
-    creatingProjectTask = null;
-    await loadProjectTasks(projectId);
-  } catch (error) {
-    projectTaskNotice = errMessage(error, t("创建任务失败"));
-  }
-  drawContexts();
-}
-
-function projectTaskStepName(task: TaskView): string {
-  const step = task.steps?.find((s) => s.id === task.currentStep);
-  return step?.name ?? task.currentStep;
-}
-
-const PROJECT_TASK_STATUS_LABELS: Record<string, string> = {
-  in_review: t("审批中"),
-  approved: t("已通过"),
-  rejected: t("已驳回"),
-  returned: t("已退回"),
-  branching: t("分支中"),
-};
-
-function projectMiniSteps(task: TaskView): TemplateResult {
-  const steps = task.steps?.length ? task.steps : [];
-  if (!steps.length) return html`<span class="context-task-mini-steps empty">—</span>`;
-  return html`<div class="context-task-mini-steps">
-    ${steps.map((s) => {
-      const idx = steps.findIndex((x) => x.id === s.id);
-      const curIdx = steps.findIndex((x) => x.id === task.currentStep);
-      const done = idx < curIdx || task.status === "approved";
-      const current = idx === curIdx && task.status !== "approved";
-      return html`<span class="context-step-dot ${done ? "done" : ""} ${current ? "current" : ""}" title=${s.name ?? s.id}></span>`;
-    })}
-  </div>`;
-}
-
-function projectTaskCard(task: TaskView, projectId: string): TemplateResult {
-  const statusLabel = PROJECT_TASK_STATUS_LABELS[task.status] ?? task.status;
-  return html`<button type="button" class="context-task-card status-${task.status}" @click=${() => openTaskFromProject(projectId, task.id)}>
-      <div class="context-task-card-head">
-        <span class="context-task-badge">${statusLabel}</span>
-        ${task.branch ? html`<span class="context-task-branch">${task.branch}</span>` : nothing}
-        <span class="context-task-card-title">${task.title}</span>
-      </div>
-      ${projectMiniSteps(task)}
-      <div class="context-task-card-meta">
-        <span>${projectTaskStepName(task)}</span>
-        <span>· ${task.currentAssignee ?? "—"}</span>
-        ${task.steps?.some((s) => s.agentReview) ? html`<span>· 🤖</span>` : nothing}
-      </div>
-    </button>`;
-}
-
-function projectTaskGroups(tasks: TaskView[], projectId: string): TemplateResult {
-  if (!tasks.length) return html`<div class="context-inline-empty">${t("暂无任务")}</div>`;
-  const active = tasks.filter((t) => t.status === "in_review" || t.status === "branching" || t.status === "returned");
-  const done = tasks.filter((t) => t.status === "approved");
-  const groups: Array<{ label: string; list: TaskView[] }> = [];
-  if (active.length) groups.push({ label: `${t("进行中")}（${active.length}）`, list: active });
-  if (done.length) groups.push({ label: `${t("已完成")}（${done.length}）`, list: done });
-  return html`<div class="context-task-groups">
-    ${groups.map(
-      (g) => html`<div class="context-task-group">
-        <div class="context-task-group-title">${g.label}</div>
-        <div class="context-task-cards">
-          ${g.list.map((task) => projectTaskCard(task, projectId))}
-        </div>
-      </div>`,
-    )}
-  </div>`;
-}
-
-function projectTasksSection(context: CoreContext): TemplateResult {
-  const project = context.project;
-  if (!project) return nothing;
-  const tasks = projectTasks.get(project.id) ?? [];
-  return html`<section class="context-panel context-tasks">
-      <div class="context-tabs">
-        <button class="context-tab ${projectViewTab === "tasks" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "tasks"; drawContexts(); }}>${t("任务")}${tasks.length ? html`<span class="context-tab-count">${tasks.length}</span>` : nothing}</button>
-        <button class="context-tab ${projectViewTab === "workflows" ? "active" : ""}" type="button" @click=${() => { projectViewTab = "workflows"; void projectWorkflowManager.refreshWorkflows(); drawContexts(); }}>${t("流程管理")}</button>
-      </div>
-      ${
-        projectViewTab === "workflows"
-          ? projectWorkflowManager.workflowsView()
-          : html`
-              <div class="context-task-bar">
-                <button class="btn small" type="button" @click=${() => { creatingProjectTask = { title: "", workflowId: projectTaskWorkflows[0]?.id ?? "site-approval" }; void ensureProjectWorkflows().then(() => drawContexts()); drawContexts(); }}>${icon(Plus, 13)}${t("新建任务")}</button>
-              </div>
-              ${creatingProjectTask ? projectTaskCreateForm(project.id) : nothing}
-              ${projectTaskGroups(tasks, project.id)}
-              ${projectTaskNotice ? html`<div class="notice error">${projectTaskNotice}</div>` : nothing}
-            `
-      }
-    </section>`;
-}
-
-function projectTaskCreateForm(projectId: string): TemplateResult {
-  const form = creatingProjectTask;
-  if (!form) return nothing;
-  return html`<div class="project-task-form">
-      <select @change=${(e: Event) => { if (creatingProjectTask) { creatingProjectTask = { ...creatingProjectTask, workflowId: (e.target as HTMLSelectElement).value }; drawContexts(); } }}>
-        ${projectTaskWorkflows.length ? projectTaskWorkflows.map((w) => html`<option value=${w.id} .selected=${w.id === form.workflowId}>${w.name}</option>`) : html`<option value="site-approval">${t("工地审批")}</option>`}
-      </select>
-      <input .value=${form.title} @input=${(e: Event) => { if (creatingProjectTask) { creatingProjectTask = { ...creatingProjectTask, title: (e.target as HTMLInputElement).value }; drawContexts(); } }} placeholder=${t("任务标题（如：XX工地审批）")} />
-      <div class="dialog-btns">
-        <button class="btn primary" type="button" @click=${() => void createProjectTask(projectId)} .disabled=${!form.title.trim()}>${t("创建")}</button>
-        <button class="btn" type="button" @click=${() => { creatingProjectTask = null; drawContexts(); }}>${t("取消")}</button>
-      </div>
-    </div>`;
-}
-
-function projectFromResponse(response: unknown): CoreProject | null {
-  const project = (response as { project?: CoreProject } | null)?.project;
-  if (
-    !project ||
-    !project.id ||
-    !project.name ||
-    !project.ownerId ||
-    !project.scopeId?.trim() ||
-    !Array.isArray(project.memberIds) ||
-    !Array.isArray(project.members) ||
-    project.members.some((member) => !member?.principalId || !member.displayName)
-  )
-    return null;
-  return project;
-}
-
-function upsertProject(project: CoreProject): CoreContext {
-  const loaded = contextsState.loaded;
-  contextsFetchSeq++;
-  const scopeId = project.scopeId;
-  const current = contextsState.list.find((context) => context.scopeId === scopeId);
-  const next: CoreContext = {
-    ...current,
-    scopeId,
-    kind: "group",
-    name: project.name,
-    sessionCount: current?.sessionCount ?? 0,
-    lastActivityAt: current?.lastActivityAt ?? null,
-    project,
-  };
-  contextsState.list = [next, ...contextsState.list.filter((context) => context.scopeId !== scopeId)];
-  contextsState.loaded = loaded;
-  if (loaded) contextsState.loadedAt = Date.now();
-  return next;
-}
-
-async function createProject(event: SubmitEvent): Promise<void> {
-  event.preventDefault();
-  if (contextsState.createSaving) return;
-  const name = contextsState.createName.trim();
-  if (!name) {
-    contextsState.createError = t("Enter a project name.");
-    drawContexts();
-    queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-name")?.focus());
-    return;
-  }
-  const seq = ++createProjectSeq;
-  const resetSeq = contextsResetSeq;
-  contextsState.createSaving = true;
-  drawContexts();
-  try {
-    const project = projectFromResponse(await api("/api/projects", { method: "POST", body: JSON.stringify({ name }) }));
-    if (resetSeq !== contextsResetSeq) return;
-    if (!project) throw new Error(t("Core returned an invalid project"));
-    const loaded = contextsState.loaded;
-    let context = upsertProject(project);
-    if (!loaded) {
-      await fetchContexts().catch(() => contextsState.list);
-      if (resetSeq !== contextsResetSeq) return;
-      context = upsertProject(project);
-    }
-    if (seq !== createProjectSeq) {
-      if (appState.currentView === "contexts") drawContexts();
-      return;
-    }
-    contextsState.createOpen = false;
-    contextsState.createSaving = false;
-    contextsState.createName = "";
-    selectContext(context.scopeId);
-  } catch (error) {
-    if (seq !== createProjectSeq || resetSeq !== contextsResetSeq) return;
-    contextsState.createSaving = false;
-    contextsState.createError = errMessage(error, t("Couldn't create that project."));
-    drawContexts();
-    queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-name")?.focus());
-  }
-}
-
-function toggleMemberPicker(context: CoreContext): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId =
-    contextsState.memberProjectId === context.project?.id ? null : (context.project?.id ?? null);
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  drawContexts();
-  if (contextsState.memberProjectId)
-    queueMicrotask(() => document.querySelector<HTMLInputElement>("#project-member-search")?.focus());
-}
-
-function closeMemberPicker(): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  drawContexts();
-}
-
-function scheduleMemberSearch(context: CoreContext): void {
-  cancelMemberSearchTimer();
-  memberSearchSeq++;
-  const hadVisibleState =
-    contextsState.memberSearching || contextsState.memberError !== "" || contextsState.memberSearchedQuery !== "";
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
-  const query = contextsState.memberQuery.trim();
-  if (query.length < 2) {
-    if (hadVisibleState || contextsState.memberMatches.length) {
-      contextsState.memberMatches = [];
-      drawContexts();
-    }
-    return;
-  }
-  memberSearchTimer = setTimeout(() => {
-    memberSearchTimer = undefined;
-    void runMemberSearch(context, query);
-  }, MEMBER_SEARCH_DEBOUNCE_MS);
-  if (hadVisibleState) drawContexts();
-}
-
-async function searchProjectMembers(event: SubmitEvent, context: CoreContext): Promise<void> {
-  event.preventDefault();
-  if (!context.project || contextsState.memberBusy) return;
-  cancelMemberSearchTimer();
-  const input = (event.currentTarget as HTMLFormElement).elements.namedItem("query") as HTMLInputElement | null;
-  const query = input?.value.trim() ?? "";
-  contextsState.memberQuery = query;
-  contextsState.memberError = "";
-  if (query.length < 2) {
-    contextsState.memberMatches = [];
-    contextsState.memberSearchedQuery = "";
-    contextsState.memberError = t("Enter at least two characters.");
-    drawContexts();
-    return;
-  }
-  await runMemberSearch(context, query);
-}
-
-async function runMemberSearch(context: CoreContext, query: string): Promise<void> {
-  if (!context.project || contextsState.memberBusy) return;
-  if (contextsState.memberProjectId !== context.project.id) return;
-  const projectId = context.project.id;
-  const searchSeq = ++memberSearchSeq;
-  contextsState.memberSearching = true;
-  drawContexts();
-  try {
-    const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
-    if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
-    contextsState.memberMatches = (response.matches ?? []).filter((match) => match.type === "internal");
-    contextsState.memberSearchedQuery = query;
-  } catch (error) {
-    if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
-    contextsState.memberSearchedQuery = "";
-    contextsState.memberError = errMessage(error, t("Couldn't search for people."));
-  } finally {
-    if (searchSeq === memberSearchSeq) {
-      contextsState.memberSearching = false;
-      drawContexts();
-    }
-  }
-}
-
-async function addProjectMember(context: CoreContext, member: DirectoryMatch): Promise<void> {
-  if (!context.project || contextsState.memberBusy) return;
-  const resetSeq = contextsResetSeq;
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberSearching = false;
-  contextsState.memberBusy = true;
-  contextsState.memberError = "";
-  drawContexts();
-  try {
-    const response = await api(`/api/projects/${encodeURIComponent(context.project.id)}/members`, {
-      method: "POST",
-      body: JSON.stringify({ memberId: member.principalId }),
-    });
-    if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error(t("Core returned an invalid project"));
-    upsertProject(project);
-    contextsState.memberQuery = "";
-    contextsState.memberMatches = [];
-    contextsState.memberSearchedQuery = "";
-  } catch (error) {
-    if (resetSeq !== contextsResetSeq) return;
-    contextsState.memberError = errMessage(error, t("Couldn't add that person."));
-  } finally {
-    if (resetSeq === contextsResetSeq) {
-      contextsState.memberBusy = false;
-      drawContexts();
-    }
-  }
-}
-
-async function removeProjectMember(context: CoreContext, principalId: string): Promise<void> {
-  if (!context.project || contextsState.memberBusy) return;
-  const label = memberLabel(context, principalId);
-  if (!window.confirm(`Remove ${label} from ${context.name || "this project"}?`)) return;
-  const resetSeq = contextsResetSeq;
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberSearching = false;
-  contextsState.memberBusy = true;
-  contextsState.memberError = "";
-  drawContexts();
-  try {
-    const response = await api(
-      `/api/projects/${encodeURIComponent(context.project.id)}/members/${encodeURIComponent(principalId)}`,
-      { method: "DELETE" },
-    );
-    if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error(t("Core returned an invalid project"));
-    upsertProject(project);
-  } catch (error) {
-    if (resetSeq !== contextsResetSeq) return;
-    contextsState.memberError = errMessage(error, t("Couldn't remove that person."));
-  } finally {
-    if (resetSeq === contextsResetSeq) {
-      contextsState.memberBusy = false;
-      drawContexts();
-    }
-  }
 }
 
 async function loadScopeResources(scopeId: string): Promise<void> {
@@ -1570,7 +709,7 @@ async function loadScopeResources(scopeId: string): Promise<void> {
       files: r.files ?? [],
       webhooks: r.webhooks ?? [],
       crons: r.crons ?? [],
-      deployments: r.deployments ?? [],
+      apps: r.apps ?? [],
       skills: r.skills ?? [],
       manageable: r.manageable === true,
     };
@@ -1585,46 +724,93 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   }
 }
 
-function contextSessionRow(s: CoreSession): TemplateResult {
-  const surface = surfaceOf(s);
-  const readOnly = !isContinuable(s, appState.me?.user ?? "");
-  return html`
+async function loadScopePins(scopeId: string): Promise<void> {
+  contextsState.pins = [];
+  contextsState.pinsScope = scopeId;
+  contextsState.canPin = false;
+  const seq = appState.viewRenderSeq;
+  const stale = () =>
+    seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
+  try {
+    const view = await fetchScopePins(scopeId);
+    if (stale()) return;
+    contextsState.pins = view.sessions ?? [];
+    contextsState.canPin = view.canPin === true;
+  } catch (e) {
+    if (stale()) return;
+    contextsNotice = errMessage(e, "Failed to load pinned conversations.");
+  } finally {
+    if (!stale()) drawContexts();
+  }
+}
+
+async function toggleScopePin(scopeId: string, sessionId: string, pinned: boolean): Promise<void> {
+  if (contextsState.pinsBusyId) return;
+  contextsState.pinsBusyId = sessionId;
+  contextsNotice = "";
+  drawContexts();
+  try {
+    const view = await setScopePin(scopeId, sessionId, pinned);
+    if (contextsState.selected === scopeId) {
+      contextsState.pins = view.sessions ?? [];
+      contextsState.canPin = view.canPin === true;
+    }
+    if (scopeId === personalScopeId()) void refreshSessions({ silent: true });
+  } catch (e) {
+    contextsNotice = errMessage(e, pinned ? "Couldn't unpin that conversation." : "Couldn't pin that conversation.");
+  } finally {
+    contextsState.pinsBusyId = null;
+    drawContexts();
+  }
+}
+
+function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): TemplateResult {
+  const readOnly = !s.canContinue;
+  const rowBtn = html`
     <button class="context-session-row" type="button" @click=${() => void openFromContext(s)}>
-      <span class="context-session-title">${groupDmTitle(s)}</span>
+      <span class="context-session-title" dir="auto">${groupDmTitle(s)}</span>
       <span class="context-session-meta">
-        ${surface === "slack" ? html`<span class="surface surface-slack">${slackLogo(13)}</span>` : html`<span class="badge">${surface}</span>`}
-        ${readOnly ? html`<span class="ro-lock" title=${t("Read-only — replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
+        ${surfaceOf(s) === "chat" ? chatSurfaceMark(s, 13, "surface surface-mark") : html`<span class="badge">${surfaceOf(s)}</span>`}
+        ${readOnly ? html`<span class="ro-lock" ${tip("Read-only. Replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
         <span>${relTime(activityOf(s))}</span>
       </span>
     </button>
   `;
+  if (!contextsState.canPin || contextsState.pinsScope !== scopeId) return rowBtn;
+  return html`
+    <div class="context-session-item${pinned ? " pinned" : ""}">
+      ${rowBtn}
+      ${pinToggleButton({
+        pinned,
+        busy: contextsState.pinsBusyId === s.id,
+        ariaLabel: `${pinned ? "Unpin" : "Pin"} ${sessionTitle(s)}`,
+        tooltip: pinned ? "Unpin" : "Pin",
+        onClick: () => void toggleScopePin(scopeId, s.id, pinned),
+      })}
+    </div>
+  `;
 }
 
 function selectContext(scopeId: string | null): void {
-  memberSearchSeq++;
-  cancelMemberSearchTimer();
-  contextsState.memberProjectId = null;
-  contextsState.memberQuery = "";
-  contextsState.memberMatches = [];
-  contextsState.memberSearching = false;
-  contextsState.memberError = "";
-  contextsState.memberSearchedQuery = "";
-  contextsState.slackEditing = false;
-  contextsState.slackValue = "";
-  contextsState.slackBusy = false;
-  contextsState.slackError = "";
   contextsState.selected = scopeId;
   contextsState.resources = null;
   contextsState.resourcesScope = null;
   contextsState.resourcesNotice = "";
   contextsState.resourcesLoading = false;
+  contextsState.pins = [];
+  contextsState.pinsScope = null;
+  contextsState.canPin = false;
+  contextsState.pinsBusyId = null;
+  contextsNotice = "";
   resetAmbientPolicy();
   resetContextModel();
   resetChannelHeader();
   syncUrlFromState();
   drawContexts();
   if (scopeId) {
+    void loadScopeSessions(scopeId).then(drawContexts).catch(swallowAs("web-ui: load context chats", undefined));
     void loadScopeResources(scopeId);
+    void loadScopePins(scopeId);
     void loadAmbientPolicy(scopeId, drawContexts);
     void loadContextModel(scopeId, drawContexts);
     void loadChannelHeader(scopeId, drawContexts);
@@ -1632,7 +818,7 @@ function selectContext(scopeId: string | null): void {
 }
 
 function startChatIn(c: CoreContext): void {
-  mainConversation().newChat(c.kind === "personal" ? undefined : { scopeId: c.scopeId, name: c.name });
+  startNewChat(c.kind === "personal" ? null : c.scopeId, c.name);
 }
 
 async function openFromContext(s: CoreSession): Promise<void> {

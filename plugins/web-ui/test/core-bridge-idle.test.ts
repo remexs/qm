@@ -1,74 +1,14 @@
-import { test, afterEach } from "node:test";
+import { activitySeq } from "../src/items.ts";
+import { item } from "./item-fixture.ts";
+import { buildTimeline } from "../src/timeline.ts";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
-import {
-  makeRunResumeStreamFn,
-  pollRun,
-  setClock,
-  RUN_IDLE_MS,
-  type Acc,
-  type AssistantWork,
-} from "../src/core-bridge.ts";
-
-const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
-
-function blankAssistant(): AssistantMessage {
-  return {
-    role: "assistant",
-    content: [{ type: "text", text: "" }],
-    api: MODEL.api,
-    provider: MODEL.provider,
-    model: MODEL.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-    stopReason: "stop",
-    timestamp: 0,
-  };
-}
-
-function freshAcc(t0: number): Acc {
-  return { acc: "", lastProgressAt: t0 };
-}
-
-function drain(stream: ReturnType<typeof createAssistantMessageEventStream>): Promise<AssistantMessage> {
-  return stream.result();
-}
-
-const realFetch = globalThis.fetch;
-const realSetTimeout = globalThis.setTimeout;
-afterEach(() => {
-  setClock(() => Date.now());
-  globalThis.fetch = realFetch;
-  globalThis.setTimeout = realSetTimeout;
-});
-
-function instantSleep(): void {
-  globalThis.setTimeout = ((fn: (...a: unknown[]) => void) => {
-    queueMicrotask(() => fn());
-    return 0 as unknown as ReturnType<typeof setTimeout>;
-  }) as typeof setTimeout;
-}
-
-function stubRuns(snapshots: Array<Record<string, unknown>>): void {
-  let i = 0;
-  globalThis.fetch = (async () => {
-    const body = snapshots[Math.min(i, snapshots.length - 1)] ?? {};
-    i++;
-    return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
-}
+import { makeRunResumeStreamFn, pollRun, RUN_IDLE_MS, type AssistantWork } from "../src/core-bridge.ts";
+import { MODEL, blankAssistant, drain, freshAcc, instantSleep, startClock, stubRuns } from "./core-bridge-fixture.ts";
 
 test("the idle deadline RESETS on each delta — sustained progress past the window never times out", async () => {
-  let clock = 1_000_000;
-  setClock(() => clock);
-  instantSleep();
+  const clock = startClock(1_000_000);
 
   const step = RUN_IDLE_MS - 1;
   const partials = ["aa", "aabb", "aabbcc", "aabbccdd", "aabbccddee"];
@@ -79,17 +19,11 @@ test("the idle deadline RESETS on each delta — sustained progress past the win
   }));
   snapshots.push({ status: "done", result: { status: "ok", reply: "aabbccddeeFINAL" }, partial: "aabbccddee" });
 
-  let i = 0;
-  globalThis.fetch = (async () => {
-    const body = snapshots[Math.min(i, snapshots.length - 1)] ?? {};
-    i++;
-    clock += step;
-    return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
+  stubRuns(snapshots, () => (clock.now += step));
 
   const stream = createAssistantMessageEventStream();
   const partial = blankAssistant();
-  const st = freshAcc(clock);
+  const st = freshAcc(clock.now);
 
   await pollRun(stream, partial, "run-1", st);
   const final = await drain(stream);
@@ -100,24 +34,17 @@ test("the idle deadline RESETS on each delta — sustained progress past the win
 });
 
 test("the idle deadline DOES fire after the idle window with no progress", async () => {
-  let clock = 2_000_000;
-  setClock(() => clock);
-  instantSleep();
+  const clock = startClock(2_000_000);
 
-  stubRuns([{ status: "running", result: null, partial: "stuck" }]);
+  let polls = 0;
+  stubRuns([{ status: "running", result: null, partial: "stuck" }], () => {
+    if (++polls >= 2) clock.now += RUN_IDLE_MS + 1;
+  });
 
   const stream = createAssistantMessageEventStream();
   const partial = blankAssistant();
-  const st = freshAcc(clock);
+  const st = freshAcc(clock.now);
   st.acc = "stuck";
-
-  const realF = globalThis.fetch;
-  let polls = 0;
-  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
-    polls++;
-    if (polls >= 2) clock += RUN_IDLE_MS + 1;
-    return realF(...args);
-  }) as typeof fetch;
 
   await pollRun(stream, partial, "run-2", st);
   const final = await drain(stream);
@@ -127,26 +54,18 @@ test("the idle deadline DOES fire after the idle window with no progress", async
 });
 
 test("a delta just before the window resets it — no premature timeout", async () => {
-  let clock = 3_000_000;
-  setClock(() => clock);
-  instantSleep();
+  const clock = startClock(3_000_000);
 
   const snapshots: Array<Record<string, unknown>> = [
     { status: "running", result: null, partial: "x" },
     { status: "running", result: null, partial: "x" },
     { status: "done", result: { status: "ok", reply: "xy" }, partial: "x" },
   ];
-  let i = 0;
-  globalThis.fetch = (async () => {
-    const body = snapshots[Math.min(i, snapshots.length - 1)] ?? {};
-    i++;
-    clock += Math.floor(RUN_IDLE_MS / 4);
-    return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
+  stubRuns(snapshots, () => (clock.now += Math.floor(RUN_IDLE_MS / 4)));
 
   const stream = createAssistantMessageEventStream();
   const partial = blankAssistant();
-  const st = freshAcc(clock);
+  const st = freshAcc(clock.now);
 
   await pollRun(stream, partial, "run-3", st);
   const final = await drain(stream);
@@ -154,16 +73,14 @@ test("a delta just before the window resets it — no premature timeout", async 
 });
 
 test("tool-activity growth (no assistant text) ALSO resets the idle clock", async () => {
-  let clock = 4_000_000;
-  setClock(() => clock);
-  instantSleep();
+  const clock = startClock(4_000_000);
 
   const step = RUN_IDLE_MS - 1;
   const snapshots: Array<Record<string, unknown>> = [1, 2, 3, 4, 5].map((n) => ({
     status: "running",
     result: null,
     partial: "",
-    activity: Array.from({ length: n }, (_, i) => ({ seq: i, type: "tool_call" })),
+    activity: Array.from({ length: n }, (_, i) => ({ item: item("ToolCall", { seq: i }) })),
   }));
   snapshots.push({
     status: "done",
@@ -172,18 +89,12 @@ test("tool-activity growth (no assistant text) ALSO resets the idle clock", asyn
     activity: snapshots[snapshots.length - 1]!.activity,
   });
 
-  let i = 0;
-  globalThis.fetch = (async () => {
-    const body = snapshots[Math.min(i, snapshots.length - 1)] ?? {};
-    i++;
-    clock += step;
-    return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
+  stubRuns(snapshots, () => (clock.now += step));
 
   const stream = createAssistantMessageEventStream();
   const partial = blankAssistant();
   (partial as AssistantWork).work = { status: "thinking", activity: [] };
-  const st = freshAcc(clock);
+  const st = freshAcc(clock.now);
 
   await pollRun(stream, partial, "run-4", st);
   const final = await drain(stream);
@@ -192,9 +103,7 @@ test("tool-activity growth (no assistant text) ALSO resets the idle clock", asyn
 });
 
 test("core-attested liveness (alive:true) resets the idle clock — a long silent tool call never times out", async () => {
-  let clock = 5_000_000;
-  setClock(() => clock);
-  instantSleep();
+  const clock = startClock(5_000_000);
 
   const step = RUN_IDLE_MS - 1;
   const snapshots: Array<Record<string, unknown>> = [1, 2, 3, 4, 5].map(() => ({
@@ -205,17 +114,11 @@ test("core-attested liveness (alive:true) resets the idle clock — a long silen
   }));
   snapshots.push({ status: "done", result: { status: "ok", reply: "finally" }, partial: "" });
 
-  let i = 0;
-  globalThis.fetch = (async () => {
-    const body = snapshots[Math.min(i, snapshots.length - 1)] ?? {};
-    i++;
-    clock += step;
-    return { ok: true, status: 200, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
+  stubRuns(snapshots, () => (clock.now += step));
 
   const stream = createAssistantMessageEventStream();
   const partial = blankAssistant();
-  const st = freshAcc(clock);
+  const st = freshAcc(clock.now);
 
   await pollRun(stream, partial, "run-5", st);
   const final = await drain(stream);
@@ -223,32 +126,6 @@ test("core-attested liveness (alive:true) resets the idle clock — a long silen
   assert.equal(final.stopReason, "stop", "alive polls count as progress; no false timeout during a quiet tool call");
   const block = final.content[0];
   assert.equal(block?.type === "text" ? block.text : "", "finally");
-});
-
-test("a running snapshot WITHOUT alive still hits the idle deadline (stale run record)", async () => {
-  let clock = 6_000_000;
-  setClock(() => clock);
-  instantSleep();
-
-  stubRuns([{ status: "running", result: null, partial: "" }]);
-
-  const realF = globalThis.fetch;
-  let polls = 0;
-  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
-    polls++;
-    if (polls >= 2) clock += RUN_IDLE_MS + 1;
-    return realF(...args);
-  }) as typeof fetch;
-
-  const stream = createAssistantMessageEventStream();
-  const partial = blankAssistant();
-  const st = freshAcc(clock);
-
-  await pollRun(stream, partial, "run-6", st);
-  const final = await drain(stream);
-
-  assert.equal(final.stopReason, "error", "no liveness claim → the watchdog still protects against stale runs");
-  assert.equal(final.errorMessage, "Timed out waiting for the agent to respond.");
 });
 
 test("resume streams can finish from an initial terminal run snapshot without polling", async () => {
@@ -260,7 +137,7 @@ test("resume streams can finish from an initial terminal run snapshot without po
     status: "done",
     result: { status: "ok", reply: "done" },
     partial: "do",
-    activity: [{ seq: 1, type: "tool_call", payload: { tool: "execute" }, createdAt: 100 }],
+    activity: [{ item: item("ToolCall", { seq: 1, createdAt: 100, tool: "execute" }) }],
     startedAt: 100,
     finishedAt: 200,
   });
@@ -291,10 +168,12 @@ test("pending approval pauses without adding approval instructions to the transc
     partial: "",
     activity: [
       {
-        seq: 1,
-        type: "tool_call",
-        payload: { tool: "execute", command: "git push --force origin main" },
-        createdAt: 100,
+        item: item("ToolCall", {
+          seq: 1,
+          createdAt: 100,
+          tool: "execute",
+          body: { command: "git push --force origin main" },
+        }),
       },
     ],
     startedAt: 100,
@@ -319,7 +198,7 @@ test("a reattached background wake that ended silent is a clean stop, never 'The
     status: "done",
     result: { status: "silent" },
     partial: "",
-    activity: [{ seq: 1, type: "tool_call", payload: { tool: "background" }, createdAt: 100 }],
+    activity: [{ item: item("ToolCall", { seq: 1, createdAt: 100, tool: "background" }) }],
     startedAt: 100,
     finishedAt: 200,
   });
@@ -339,14 +218,16 @@ test("approval denial is rendered as a normal status, not a stream error", async
 
   const streamFn = makeRunResumeStreamFn("run-denied", {
     status: "done",
-    result: { status: "refused", reason: "approval denied for git push --force origin main" },
+    result: { status: "refused", refusalKind: "approval_denied", reason: "the approver declined this push" },
     partial: "",
     activity: [
       {
-        seq: 1,
-        type: "tool_call",
-        payload: { tool: "execute", command: "git push --force origin main" },
-        createdAt: 100,
+        item: item("ToolCall", {
+          seq: 1,
+          createdAt: 100,
+          tool: "execute",
+          body: { command: "git push --force origin main" },
+        }),
       },
     ],
     startedAt: 100,
@@ -360,7 +241,112 @@ test("approval denial is rendered as a normal status, not a stream error", async
   assert.equal(final.stopReason, "stop");
   assert.equal(final.errorMessage, undefined);
   assert.equal((final as AssistantWork & { approvalDecision?: string }).approvalDecision, "denied");
-  assert.equal(block?.type === "text" ? block.text : "", "Denied.");
+  assert.equal(block?.type === "text" ? block.text : "", "Declined.");
   assert.equal(work?.status, "complete");
   assert.equal(work?.activity.length, 1);
+});
+
+test("a refusal that only mentions a denied approval in its reason is a failure, not a denial", async () => {
+  const streamFn = makeRunResumeStreamFn("run-refused", {
+    status: "done",
+    result: { status: "refused", reason: "approval declined for git push --force origin main" },
+    partial: "",
+    startedAt: 100,
+    finishedAt: 200,
+  });
+  const final = await drain(await streamFn(MODEL, { systemPrompt: "", messages: [], tools: [] } as never));
+
+  assert.equal((final as AssistantWork & { approvalDecision?: string }).approvalDecision, undefined);
+  assert.equal((final as AssistantWork).work?.status, "failed");
+});
+
+test("a failed run renders friendly copy, never the internal failure reason", async () => {
+  startClock(1_000_000);
+  stubRuns([
+    { status: "failed", result: { status: "failed", reason: "TypeError: fetch failed at sandbox.ts:42" }, partial: "" },
+  ]);
+
+  const stream = createAssistantMessageEventStream();
+  await pollRun(stream, blankAssistant(), "run-failed-copy", freshAcc(1_000_000));
+  const final = await drain(stream);
+
+  assert.equal(final.stopReason, "error");
+  assert.doesNotMatch(final.errorMessage ?? "", /TypeError|sandbox\.ts/, "raw internals never reach the transcript");
+  assert.equal(final.errorMessage, "Something went wrong on my end and I couldn't finish that. Try again in a moment.");
+});
+
+test("a refused run still shows its authored, user-facing reason", async () => {
+  startClock(1_000_000);
+  stubRuns([
+    { status: "done", result: { status: "refused", reason: "you're not a member of that context" }, partial: "" },
+  ]);
+
+  const stream = createAssistantMessageEventStream();
+  await pollRun(stream, blankAssistant(), "run-refused-copy", freshAcc(1_000_000));
+  const final = await drain(stream);
+
+  assert.equal(final.stopReason, "error");
+  assert.equal(final.errorMessage, "you're not a member of that context");
+});
+
+test("a stored quarantine refusal renders the canned copy on the web, never the internal verdict", async () => {
+  startClock(1_000_000);
+  stubRuns([
+    {
+      status: "done",
+      result: { status: "refused", refusalKind: "security_quarantine", reason: "internal screening details" },
+      partial: "",
+    },
+  ]);
+
+  const stream = createAssistantMessageEventStream();
+  await pollRun(stream, blankAssistant(), "run-quarantine-copy", freshAcc(1_000_000));
+  const final = await drain(stream);
+
+  assert.equal(final.stopReason, "error");
+  assert.doesNotMatch(final.errorMessage ?? "", /internal screening details/);
+  assert.match(final.errorMessage ?? "", /security screen flagged/);
+});
+
+test("live run polling includes only consumed visible steering in activity order", async () => {
+  instantSleep();
+  stubRuns([
+    {
+      status: "done",
+      result: { status: "ok", reply: "Done" },
+      activity: [
+        { item: item("UserMessage", { seq: 1, createdAt: 1, text: "start" }) },
+        { item: item("ToolCall", { seq: 2, createdAt: 2, tool: "execute", callId: "a" }) },
+        { item: item("ToolResult", { seq: 3, createdAt: 3, tool: "execute", callId: "a" }) },
+        { item: item("SteeringMessage", { seq: 4, createdAt: 4, text: "Change direction" }) },
+        { item: item("SteeringMessage", { seq: 5, createdAt: 5, text: "Hidden", body: { hidden: true } }) },
+        { item: item("ToolCall", { seq: 6, createdAt: 6, tool: "execute", callId: "b" }) },
+      ],
+    },
+  ]);
+  const stream = createAssistantMessageEventStream();
+  const partial = blankAssistant() as AssistantWork;
+  partial.work = { status: "thinking", activity: [] };
+  await pollRun(stream, partial, "run-steer", freshAcc(Date.now()));
+  const final = (await drain(stream)) as AssistantWork;
+  assert.deepEqual(final.work!.activity.map(activitySeq), [2, 3, 4, 6]);
+  assert.deepEqual(
+    buildTimeline(final.work!).map((item) => item.kind),
+    ["tool", "steer", "tool"],
+  );
+});
+
+test("polling advances a trimmed window even when every snapshot has the same length", async () => {
+  instantSleep();
+  stubRuns([
+    { status: "running", result: null, partial: "first tail", partialStartOffset: 200_000 },
+    { status: "running", result: null, partial: "later tail", partialStartOffset: 200_010 },
+    { status: "done", result: { status: "ok" }, partial: "final tail", partialStartOffset: 200_020 },
+  ]);
+  const stream = createAssistantMessageEventStream();
+  const partial = blankAssistant();
+  const st = freshAcc(Date.now());
+  await pollRun(stream, partial, "r", st);
+  assert.deepEqual((await drain(stream)).content, [{ type: "text", text: "final tail" }]);
+  assert.equal(st.startOffset, 200_020);
 });

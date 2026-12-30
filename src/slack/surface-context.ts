@@ -1,85 +1,120 @@
-import { swallow, swallowAs } from "../util/errors.ts";
+import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
+import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
+import type { SlackHistoryReader } from "./history.ts";
+import { errText, swallow, swallowAs } from "../util/errors.ts";
 import { WebClient } from "@slack/web-api";
 import {
+  type ChannelMeta,
   type RecentMessage,
   type SlackFile,
-  buildContextWindow,
-  downloadSlackFile,
+  buildSlackContextWindow,
   isExternallyShared,
-  isOversize,
+  isSameWorkspaceChannel,
   openConversationFor,
-  oversizeMsg,
   parseDeliveryTarget,
-} from "./lib.ts";
-import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
-import type { CoreBridge } from "./core-bridge.ts";
-import type { Directory } from "./directory.ts";
-import {
-  type ConversationSerializer,
-  RECENT_HISTORY_LIMIT,
-  RECENT_THREAD_LIMIT,
   slackFileName,
-} from "./conversation-view.ts";
+  stageSlackFiles,
+} from "./lib.ts";
+import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErrorCode } from "./payloads.ts";
+import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
+import type { SurfaceContextQuery } from "../reach/reach.ts";
+import type { Directory } from "./directory.ts";
+import { createSearchFloor } from "./search-floor.ts";
+import { roomScope } from "./outsider-trust.ts";
+import type { OutsiderAccess } from "../resolution/config-store.ts";
+import type { ActorAssertion, ScopeId } from "../types.ts";
+import { slackMessageContent } from "./message-content.ts";
+import { type ConversationSerializer, type SlackPeople, RECENT_THREAD_LIMIT } from "./conversation-view.ts";
 
 export function createSurfaceContextFulfiller(deps: {
+  rateLimitNotice?: SlackRateLimitNotice;
   core: SlackCoreClient;
-  bridge: CoreBridge;
   directory: Directory;
   serializer: ConversationSerializer;
+  externalParticipantsEnabled(): Promise<boolean>;
+  outsiderAccess(room: ScopeId, audience: readonly ActorAssertion[]): Promise<OutsiderAccess>;
+  externalAccess?: boolean;
   botToken: string;
   trustedFileHost?: string;
   userToken?: string;
   clientOptions: Record<string, unknown>;
+  readHistory: SlackHistoryReader;
+  historyClient?: any;
+  historyLimit?: number;
+  historyRateLimitOptions?: { managed?: boolean; setupUrl?: string };
 }): { fulfillSurfaceContext(client: any, r: SurfaceContextRequest): Promise<void> } {
-  const { core, bridge, directory, serializer, botToken, trustedFileHost, userToken, clientOptions } = deps;
+  const { core, directory, serializer, botToken, trustedFileHost, userToken, clientOptions } = deps;
+
+  const managed = deps.historyRateLimitOptions?.managed === true;
+  const searchFloor = createSearchFloor({ directory });
+
+  async function outsidersTrusted(client: any, channel: string): Promise<boolean> {
+    const info = await directory.getChannelInfo(client, channel);
+    if (!info) return false;
+    const self = { externalId: "self", isBot: true };
+    const { audience } = await directory.channelMembership(client, channel, self, undefined, info);
+    return (await deps.outsiderAccess(roomScope(channel, info), audience)) === "allowed";
+  }
 
   async function fulfillLiveSearch(
-    query: string,
+    client: any,
+    callerChannel: string,
+    callerInfo: ChannelMeta,
+    q: SurfaceContextQuery,
     count: number,
     post: (body: unknown) => Promise<void>,
-    viewerToken?: string,
   ): Promise<void> {
+    const viewerToken = typeof q.viewerToken === "string" && q.viewerToken ? q.viewerToken : undefined;
     const token = viewerToken || userToken;
     if (!token) {
-      await post({ messages: [], note: "live-search-unconnected" });
+      await post({ messages: [], liveSearch: "unconnected" });
       return;
     }
     try {
+      const externalAllowed = await deps.externalParticipantsEnabled();
       const userClient = new WebClient(token, { ...clientOptions });
-      const res = (await userClient.search.messages({ query, count: Math.min(count, 100) })) as any;
-      const matches: any[] = res?.messages?.matches ?? [];
-      const shaped: RecentMessage[] = matches
-        .map((m) => ({
-          ts: String(m?.ts ?? ""),
-          name: String(m?.username || m?.user || "someone"),
-          text: String(m?.text ?? ""),
-          ...(m?.user ? { authorId: String(m.user) } : {}),
-        }))
-        .filter((m) => m.ts);
-      await post(buildContextWindow(shaped, { count }));
-    } catch (err) {
-      const msg = (err as Error).message;
-      if (viewerToken && /invalid_auth|token_revoked|account_inactive|token_expired/.test(msg)) {
-        await post({ messages: [], note: "live-search-unconnected" });
+      const floor = await searchFloor.resolveSearchFloor(
+        client,
+        callerChannel,
+        callerInfo,
+        q,
+        userClient,
+        Boolean(viewerToken),
+        externalAllowed,
+      );
+      if (floor.kind === "unconnected") {
+        await post({ messages: [], liveSearch: "unconnected" });
         return;
       }
-      await post({ error: `Slack search failed: ${msg}` });
+      const res = await userClient.search.messages({
+        query: q.searchAll!,
+        count: floor.kind === "dm" ? Math.min(count, 100) : 100,
+      });
+      const matches = await searchFloor.filterSearchMatches(
+        client,
+        userClient,
+        res.messages?.matches ?? [],
+        floor,
+        callerChannel,
+        callerInfo,
+        externalAllowed,
+      );
+      const shaped: RecentMessage[] = matches
+        .map((m) => ({
+          ts: String(m.ts ?? ""),
+          name: String(m.username || m.user || "someone"),
+          text: slackMessageContent(m).text,
+          ...(m.user ? { authorId: String(m.user) } : {}),
+        }))
+        .filter((m) => m.ts);
+      await post(buildSlackContextWindow(shaped, { count }));
+    } catch (err) {
+      if (viewerToken && SLACK_AUTH_ERRORS.has(slackErrorCode(err) ?? "")) {
+        await post({ messages: [], liveSearch: "unconnected" });
+        return;
+      }
+      await post({ error: `Slack search failed: ${errText(err)}` });
     }
-  }
-
-  async function fetchContextHistory(
-    client: any,
-    channel: string,
-    threadTs: string | undefined,
-    before: string | undefined,
-  ): Promise<{ raw: any[]; hasMore: boolean }> {
-    const page = before ? { latest: before, inclusive: false } : {};
-    if (threadTs) {
-      const res = await client.conversations.replies({ channel, ts: threadTs, limit: RECENT_THREAD_LIMIT, ...page });
-      return { raw: res.messages ?? [], hasMore: Boolean(res.has_more) };
-    }
-    const res = await client.conversations.history({ channel, limit: RECENT_HISTORY_LIMIT, ...page });
-    return { raw: ((res.messages ?? []) as any[]).slice().reverse(), hasMore: Boolean(res.has_more) };
   }
 
   async function findMessageAt(
@@ -87,15 +122,15 @@ export function createSurfaceContextFulfiller(deps: {
     channel: string,
     ts: string,
     threadTs: string | undefined,
-  ): Promise<any | undefined> {
+  ): Promise<SlackHistoryMessage | undefined> {
+    client = deps.historyClient ?? client;
     if (threadTs) {
       const res = await client.conversations.replies({ channel, ts: threadTs, oldest: ts, inclusive: true, limit: 2 });
-      const hit = ((res.messages ?? []) as any[]).find((m) => m?.ts === ts);
+      const hit = parseMessageList(res).messages.find((m) => m?.ts === ts);
       if (hit) return hit;
     }
     const res = await client.conversations.history({ channel, latest: ts, inclusive: true, limit: 1 });
-    const hit = ((res.messages ?? []) as any[]).find((m) => m?.ts === ts);
-    return hit;
+    return parseMessageList(res).messages.find((m) => m?.ts === ts);
   }
 
   async function fetchSurfaceFile(
@@ -111,7 +146,7 @@ export function createSurfaceContextFulfiller(deps: {
         error: "I couldn't find that message — if it's a thread reply, pass its threadTs (the parent message's ts) too",
       };
     }
-    const files = ((msg.files ?? []) as SlackFile[]).filter((f) => f?.id);
+    const files = (msg.files ?? []).filter((f) => f?.id);
     if (!files.length) return { error: "that message has no files attached" };
     let file: SlackFile | undefined;
     if (ref.name) {
@@ -130,34 +165,22 @@ export function createSurfaceContextFulfiller(deps: {
         error: `that message carries ${files.length} files — pass a name: ${files.map(slackFileName).join(", ")}`,
       };
     }
-    if (isOversize(file)) return { error: oversizeMsg(slackFileName(file)) };
-    let bytes: Uint8Array;
-    let blobId: string;
-    try {
-      bytes = await downloadSlackFile(file, {
-        token: botToken,
-        ...(trustedFileHost ? { trustedHost: trustedFileHost } : {}),
-      });
-      ({ blobId } = await bridge.stageBlobInCore(bytes));
-    } catch (err) {
-      swallow("slack: surface-file fetch", err);
-      return { error: `I couldn't read "${slackFileName(file)}" — it may be restricted, deleted, or too large for me` };
-    }
-    const author = file.user
-      ? await directory.classifyUserCached(client, file.user).then(
-          (c) => c.actor.displayName,
-          () => undefined,
-        )
-      : undefined;
-    return {
-      file: {
-        blobId,
-        name: slackFileName(file),
-        sizeBytes: bytes.length,
-        ...(file.mimetype ? { mimetype: file.mimetype } : {}),
-        ...(author ? { author } : {}),
-      },
-    };
+    const {
+      attachments: [staged],
+      issues,
+    } = await stageFiles(client, channel, [file]);
+    if (!staged) return { error: issues.join("; ") };
+    return { attachments: [staged] };
+  }
+
+  function stageFiles(client: any, channel: string, files: SlackFile[]) {
+    return stageSlackFiles(client, files, {
+      token: botToken,
+      where: { chat: channel },
+      ...(trustedFileHost ? { trustedHost: trustedFileHost } : {}),
+      core,
+      directory,
+    });
   }
 
   async function openGroupDm(client: any, participants: readonly string[]): Promise<Record<string, unknown>> {
@@ -167,10 +190,10 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       groupId = await openConversationFor(client, people);
     } catch (err) {
-      const code = (err as any)?.data?.error;
+      const code = slackErrorCode(err);
       if (code === "method_not_supported_for_channel_type" || code === "missing_scope")
         return { error: "I'm not allowed to open group DMs in this workspace (the app needs the mpim:write scope)" };
-      return { error: `I couldn't open that group DM: ${(err as Error).message}` };
+      return { error: `I couldn't open that group DM: ${errText(err)}` };
     }
     try {
       void directory.forceDirectorySync(client).catch(swallowAs("slack: sync after opening a group DM", undefined));
@@ -191,65 +214,149 @@ export function createSurfaceContextFulfiller(deps: {
     try {
       const q = r.query ?? {};
       if (q.syncDirectory) {
-        await directory.forceDirectorySync(client).catch(swallowAs("slack: on-demand directory sync", undefined));
+        if (!deps.externalAccess) {
+          if (!q.channelId) return post({ error: "channel ID required for roster refresh" });
+          await directory.refreshChannelRoster(client, q.channelId);
+        }
         return await post({ messages: [] });
       }
+      if (deps.externalAccess)
+        return post({ error: "surface context reads aren't available on external Slack accounts" });
       if (q.openGroup) return await post(await openGroupDm(client, q.openGroup.participants ?? []));
       if (typeof q.searchAll === "string" && q.searchAll) {
+        if (typeof q.conversationTarget !== "string" || !q.conversationTarget)
+          return post({ error: "live search requires a conversation target" });
+        const { channel } = parseDeliveryTarget(q.conversationTarget);
+        const info = await directory.getChannelInfo(client, channel);
+        if (!info) return post({ error: "I can't see that channel" });
+        if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
+        if (!isSameWorkspaceChannel(info, directory.ownTeamId || undefined))
+          return post({ error: "that channel is shared outside this workspace, so I won't read it" });
+        if (!(await directory.isAllInternalRoom(client, channel, { info })))
+          return post({ error: "that channel has external participants or guests, so I won't read it" });
         return fulfillLiveSearch(
-          q.searchAll,
+          client,
+          channel,
+          info,
+          q,
           Math.max(1, Math.min(RECENT_THREAD_LIMIT, Number(q.count) || 100)),
           post,
-          typeof q.viewerToken === "string" && q.viewerToken ? q.viewerToken : undefined,
         );
       }
       let channel: string;
       let threadTs: string | undefined;
+      let info: ChannelMeta | undefined;
       if (typeof q.conversationTarget === "string" && q.conversationTarget) {
         ({ channel, threadTs } = parseDeliveryTarget(q.conversationTarget));
       } else if (typeof q.channelId === "string" && q.channelId) {
         channel = q.channelId;
-        const info = await directory.getChannelInfo(client, channel);
+        info = await directory.getChannelInfo(client, channel);
         if (!info) return post({ error: "I can't see that channel" });
         if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
-        if ((info as any).is_member === false)
+        if (info.is_member === false)
           return post({ error: "I'm not a member of that channel — ask someone to /invite me there" });
+        if (q.searchRoom && q.searchRoom.kind !== "dm") {
+          const externalAllowed = await deps.externalParticipantsEnabled();
+          const floor = await searchFloor.resolveChannelReadFloor(client, q.searchRoom, externalAllowed);
+          if (
+            !(await searchFloor.channelAllowedInFloor(
+              client,
+              channel,
+              info,
+              floor,
+              q.searchRoom.callerChannelId,
+              externalAllowed,
+            ))
+          )
+            return post({ error: "that channel isn't readable by everyone in this conversation" });
+        }
       } else {
         return post({ error: "malformed context request" });
+      }
+      if (
+        !(await deps.externalParticipantsEnabled()) &&
+        !(await directory.isAllInternalRoom(client, channel, info ? { info } : {})) &&
+        !(q.ownRoom && (await outsidersTrusted(client, channel)))
+      ) {
+        return post({ error: "that channel has external participants or guests, so I won't read it" });
       }
       if (q.file && typeof q.file.ts === "string" && q.file.ts) {
         return await post(await fetchSurfaceFile(client, channel, threadTs, q.file));
       }
-      const count = Math.max(1, Math.min(RECENT_THREAD_LIMIT, Number(q.count) || 100));
+      if (q.fileIds?.length)
+        return await post(
+          await stageFiles(
+            client,
+            channel,
+            q.fileIds.map((id) => ({ id })),
+          ),
+        );
+      const count = Math.max(
+        1,
+        Math.min(
+          RECENT_THREAD_LIMIT,
+          Number(q.count) || (managed ? SHARED_SLACK_HISTORY_LIMIT : (deps.historyLimit ?? 100)),
+        ),
+      );
       const before = typeof q.before === "string" && q.before ? q.before : undefined;
-      const [chanPage, threadPage] = await Promise.all([
-        fetchContextHistory(client, channel, undefined, before),
+      const outcomes = await Promise.allSettled([
+        deps.readHistory(client, channel, undefined, before, false, q.live === true),
         threadTs
-          ? fetchContextHistory(client, channel, threadTs, before)
-          : Promise.resolve({ raw: [] as any[], hasMore: false }),
+          ? deps.readHistory(client, channel, threadTs, before, false, q.live === true)
+          : Promise.resolve<{ raw: SlackHistoryMessage[]; hasMore: boolean }>({ raw: [], hasMore: false }),
       ]);
-      const byTs = new Map<string, any>();
-      for (const m of [...chanPage.raw, ...threadPage.raw]) if (m?.ts) byTs.set(m.ts, m);
+      const byTs = new Map<string, SlackHistoryMessage>();
+      const notes = new Set<string>();
+      let hasMore = false;
+      for (const outcome of outcomes) {
+        if (outcome.status === "rejected") {
+          hasMore = true;
+          notes.add(
+            slackHistoryRateLimitMessage(outcome.reason, deps.historyRateLimitOptions) ??
+              "Some Slack context could not be read; earlier messages may be missing.",
+          );
+          continue;
+        }
+        for (const message of outcome.value.raw) if (message.ts) byTs.set(message.ts, message);
+        hasMore ||= outcome.value.hasMore;
+        if ("note" in outcome.value && outcome.value.note) notes.add(outcome.value.note);
+      }
       const raw = [...byTs.values()];
-      const hasMore = chanPage.hasMore || threadPage.hasMore;
-      const nameById = new Map<string, string>();
-      const shaped = await serializer.shapeRecentMessages(client, raw, "", nameById);
-      await post(
-        buildContextWindow(shaped, {
+      const failure = outcomes.find((outcome) => outcome.status === "rejected");
+      if (q.live === true && failure?.status === "rejected") throw failure.reason;
+      if (q.live === true && threadTs && outcomes[0]?.status === "fulfilled" && outcomes[0].value.hasMore)
+        throw new Error("Live Slack thread context includes truncated channel history; read the channel separately.");
+      if (!raw.length && failure?.status === "rejected") throw failure.reason;
+      const note = [...notes].join(" ");
+      const people: SlackPeople = { names: new Map(), principals: new Map() };
+      const shaped = await serializer.shapeRecentMessages(client, raw, "", people);
+      if (q.live === true && hasMore && !shaped.length)
+        throw new Error("Live Slack history contains only filtered messages; an earlier page could not be located.");
+      if (q.live === true) for (const message of shaped) message.reactions ??= [];
+      await post({
+        ...buildSlackContextWindow(shaped, {
           count,
           ...(typeof q.match === "string" && q.match ? { match: q.match } : {}),
           scanHasMore: hasMore,
-          nameById,
+          nameById: people.names,
         }),
-      );
+        ...(note ? { note } : {}),
+      });
     } catch (err) {
-      const code = (err as any)?.data?.error;
-      let msg = `Slack read failed: ${(err as Error).message}`;
+      const code = slackErrorCode(err);
+      let msg = slackHistoryRateLimitMessage(err, deps.historyRateLimitOptions) ?? `Slack read failed: ${errText(err)}`;
       if (code === "not_in_channel") msg = "I'm not a member of that channel — ask someone to /invite me there";
       else if (code === "channel_not_found") msg = "I can't see that channel";
       await post({ error: msg });
     }
   }
 
-  return { fulfillSurfaceContext };
+  return {
+    fulfillSurfaceContext: (client, request) =>
+      deps.rateLimitNotice
+        ? deps.rateLimitNotice.run(client, request.query.rateLimitRecipient, () =>
+            fulfillSurfaceContext(client, request),
+          )
+        : fulfillSurfaceContext(client, request),
+  };
 }

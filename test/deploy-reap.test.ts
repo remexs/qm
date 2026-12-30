@@ -1,16 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
 import type { DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { scopeId } from "../src/types.ts";
+import { testDeployService } from "./support/deploy-service.ts";
 
 function svc(managedScaleToZero: boolean) {
-  const deployStore = createDeployStore();
   let destroys = 0;
   const provider: DeployProvider = {
     profile: { managedScaleToZero },
@@ -19,13 +13,7 @@ function svc(managedScaleToZero: boolean) {
       destroys++;
     },
   };
-  const deploy = createDeployService({
-    deployStore,
-    provider,
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(),
-    deployDir: mkdtempSync(join(tmpdir(), "reap-")),
-  });
+  const { deploy, deployStore } = testDeployService({ provider });
   return {
     deploy,
     deployStore,
@@ -37,7 +25,7 @@ function svc(managedScaleToZero: boolean) {
 
 const future = Date.now() + 1_000_000;
 
-test("unmanaged provider: an idle deployment is reaped (destroyed, stopped, endpoint cleared)", async () => {
+test("unmanaged provider: an idle app is reaped (destroyed, stopped, endpoint cleared)", async () => {
   const { deploy, deployStore } = svc(false);
   const d = await deploy.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -47,7 +35,7 @@ test("unmanaged provider: an idle deployment is reaped (destroyed, stopped, endp
   });
   assert.equal((await deployStore.get(d.id))!.status, "running");
 
-  const stopped = await deploy.reapIdleDeployments(60_000, future);
+  const stopped = await deploy.reapIdleApps(60_000, future);
   assert.equal(stopped, 1);
   assert.equal((await deployStore.get(d.id))!.status, "stopped");
   assert.equal((await deployStore.get(d.id))!.endpoint, null);
@@ -62,9 +50,24 @@ test("managed provider: reap is a no-op — the platform sleeps/wakes it, endpoi
     files: [],
   });
 
-  const stopped = await deploy.reapIdleDeployments(60_000, future);
+  const stopped = await deploy.reapIdleApps(60_000, future);
   assert.equal(stopped, 0);
   assert.equal(destroys, 0);
   assert.equal((await deployStore.get(d.id))!.status, "running");
   assert.deepEqual((await deployStore.get(d.id))!.endpoint, { host: "127.0.0.1", port: 5000 });
+});
+
+test("unmanaged provider: an always-on app is never reaped", async () => {
+  const { deploy, deployStore } = svc(false);
+  const d = await deploy.deploy({
+    ownerScopeId: scopeId("personal", "U1"),
+    createdBy: "U1",
+    entrypoint: "x",
+    files: [],
+  });
+  await deploy.setAppAlwaysOn(d.id, true);
+
+  const stopped = await deploy.reapIdleApps(60_000, future);
+  assert.equal(stopped, 0);
+  assert.equal((await deployStore.get(d.id))!.status, "running");
 });

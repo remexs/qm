@@ -19,14 +19,8 @@ jobs:
         include:
           - name: core
             dockerfile: deploy/core/Dockerfile
-          - name: web-ui
-            dockerfile: deploy/web-ui/Dockerfile
-          - name: admin
-            dockerfile: deploy/admin/Dockerfile
-          - name: portal
-            dockerfile: deploy/portal/Dockerfile
-          - name: auth
-            dockerfile: deploy/auth/Dockerfile
+          - name: egress-proxy
+            dockerfile: deploy/egress-proxy/Dockerfile
           - name: sandbox-base
             dockerfile: fly/Dockerfile
             build-args: INSTALL_BROWSER_ENGINE=1
@@ -47,7 +41,9 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: true
-          build-args: ${{ matrix.build-args }}
+          build-args: |
+            ${{ matrix.build-args }}
+            GIT_SHA=${{ github.sha }}
           tags: ghcr.io/yc-software/qm/${{ matrix.name }}:${{ github.sha }}
           cache-from: type=gha,scope=qm-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=qm-${{ matrix.name }}

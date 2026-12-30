@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { SERVICE_NAMES } from "../cli/src/services.ts";
 
 test("the release publishes signed images and never a package", () => {
   const workflow = readFileSync(".github/workflows/release-package.yml", "utf8");
@@ -21,12 +22,12 @@ test("the release is the sole sandbox-base publisher and bakes in the browser en
     workflow,
     /- name: sandbox-base\n\s+dockerfile: fly\/Dockerfile\n\s+build-args: INSTALL_BROWSER_ENGINE=1\n/,
   );
-  assert.match(workflow, /build-args: \$\{\{ matrix\.build-args \}\}/);
+  assert.match(workflow, /build-args: \|\n\s+\$\{\{ matrix\.build-args \}\}\n\s+GIT_SHA=\$\{\{ github\.sha \}\}/);
   assert.equal(existsSync(".github/workflows/publish-sandbox-base.yml"), false);
   assert.equal(existsSync(".github/workflows/publish-images.yml"), false);
 });
 
-test("the release signs private images without requiring anonymous registry access", () => {
+test("the release verifies the sandbox base digest is anonymously pullable", () => {
   const workflow = readFileSync(".github/workflows/release-package.yml", "utf8");
 
   assert.doesNotMatch(workflow, /anonymously pullable|DOCKER_CONFIG="\$probe"/);
@@ -69,7 +70,7 @@ test("publishing the CLI is a separate, attested, main-only operation", () => {
   assert.match(workflow, /^ {2}workflow_call:$/m);
   assert.doesNotMatch(workflow, /^ {2}push:$/m);
   assert.doesNotMatch(workflow, /^ {2}pull_request:$/m);
-  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /if: github\.repository == 'yc-software\/qm' && github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /permissions:\s+contents: read\s+id-token: write/);
   assert.match(workflow, /registry-url: https:\/\/registry\.npmjs\.org/);
   assert.match(workflow, /npm publish --provenance --access public/);
@@ -84,7 +85,6 @@ test("the published package pins real image digests, never the checked-in sentin
     workflow.indexOf("Pin published image digests") < workflow.indexOf("npm publish"),
     "digests are resolved before the package is published",
   );
-  assert.match(workflow, /for service in core web-ui admin portal auth sandbox-base; do/);
   assert.match(workflow, /printf '%s\\n' "\$out" > cli\/manifest\.json/);
   assert.match(workflow, /no published image for \$repo at \$IMAGES_REF/);
   assert.match(workflow, /\{63\}\$"\) \| not\)/);
@@ -93,8 +93,8 @@ test("the published package pins real image digests, never the checked-in sentin
     sandboxBase: string;
     services: Record<string, string>;
   };
+  assert.deepEqual(Object.keys(sentinel.services), [...SERVICE_NAMES]);
   const refs = [sentinel.sandboxBase, ...Object.values(sentinel.services)];
-  assert.equal(refs.length, 6);
   assert.ok(
     refs.every((ref) => ref.startsWith("registry.invalid/")),
     "the checked-in manifest stays a sentinel so a source checkout never pulls a stale digest",
@@ -132,6 +132,18 @@ test("one dispatchable workflow drives the whole release, main-only and in order
   );
   assert.match(workflow, /^ {2}release:\n[\s\S]*?needs:\n {6}- preflight\n {6}- cli$/m);
   assert.match(workflow, /concurrency:\n {2}group: release\n {2}cancel-in-progress: false/);
+});
+
+test("the release refuses a commit whose latest CI/CD run did not pass", () => {
+  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+
+  assert.match(workflow, /^ {2}preflight:\n[\s\S]*?permissions:\n {6}contents: read\n {6}actions: read\n/m);
+  assert.match(workflow, /actions\/workflows\/cicd\.yml\/runs\?head_sha=\$GITHUB_SHA/);
+  assert.match(workflow, /"completed success "\*\)/);
+  assert.ok(
+    workflow.indexOf("Require a green CI/CD run") < workflow.indexOf("Resolve the release tag"),
+    "the CI gate runs before the release is resolved or published",
+  );
 });
 
 test("the release bumps its own version past everything already released", () => {

@@ -1,30 +1,33 @@
-import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { CONFIG_FILENAME, configPathInDir, loadConfigAt, validOrgId, type Target, type QmConfig } from "../config.ts";
+import {
+  CONFIG_FILENAME,
+  configPathInDir,
+  loadConfigAt,
+  validEmailAddress,
+  validOrgId,
+  type Target,
+  type QmConfig,
+} from "../config.ts";
 import { bold, die, dim, header, note, ok, warn } from "../log.ts";
 import { HOSTING_PROVIDER_IDS, isTarget } from "../providers.ts";
-import { computedSecrets, MINT_JWK, MINT_LOCALLY, type ComputedSecret } from "../secrets.ts";
-import { isInvalidSecret, readEnvFile } from "../util.ts";
+import {
+  computedSecrets,
+  emailSecretNames,
+  mintLocalSecret,
+  serviceSecretLookup,
+  type ComputedSecret,
+} from "../secrets.ts";
+import { adminGrantEntries, isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
 import { runInit } from "./init.ts";
 
 export function adminGrantEmails(adminGrants: string | undefined): string {
-  return (adminGrants ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const separator = entry.lastIndexOf(":");
-      return (separator === -1 ? entry : entry.slice(0, separator)).trim();
-    })
-    .filter((principal) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(principal))
+  return adminGrantEntries(adminGrants)
+    .map((entry) => entry.principal)
+    .filter(validEmailAddress)
     .join(",");
-}
-
-export function mintSigningJwk(): string {
-  return JSON.stringify(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }));
 }
 
 const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
@@ -64,6 +67,12 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
     "refused, both when a link is requested and again when one is opened.",
     "Set env.auth.AUTH_ALLOWED_EMAIL_DOMAIN in the config instead to admit a whole domain.",
   ],
+  AUTH_PASSWORD_USERS: [
+    "Optional. Comma-separated <email>:<hash> entries for password sign-in during onboarding.",
+    "Make a hash with: node plugins/auth/src/hash-password.ts admin@example.com",
+    "Each address must also be on AUTH_ALLOWED_EMAILS or under AUTH_ALLOWED_EMAIL_DOMAIN.",
+    "Move to email links or an identity provider once the deployment is running.",
+  ],
   AUTH_EMAIL_FROM: [
     "The verified sender sign-in links come from, for example",
     "Acme <no-reply@acme.com>. It must be a domain your email provider has verified.",
@@ -94,14 +103,15 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
     "Copy the Slack workspace ID from the workspace About dialog or the team_id",
     "returned after installing the Slack sign-in app.",
   ],
+  RENDER_API_KEY: [
+    "Create an API key at https://dashboard.render.com/u/settings#api-keys.",
+    "The key must have access to the configured Render workspace, plus Sandboxes and",
+    "Shared Filesystems read/write permissions if scoped.",
+  ],
   PUBLIC_API_URL: [
     "The public URL agent sandboxes use to reach core's self-API. For docker this",
     "is usually a tunnel or LAN address; for fly/aws it matches your apiUrl when",
     "configured (split-hostname stacks), otherwise your publicUrl.",
-  ],
-  FLY_SANDBOX_API_TOKEN: [
-    "A Fly deploy token scoped to the agent-computer app <sandbox-app>.",
-    "Create the app first if it does not exist: fly apps create <sandbox-app>",
   ],
   FLY_DEPLOY_API_TOKEN: [
     "Required only when env.core.DEPLOY_PROVIDER is explicitly set to fly.",
@@ -110,6 +120,7 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
   ],
   GOOGLE_OAUTH_CLIENT_SECRET: ["From your Google Cloud OAuth client (APIs & Services -> Credentials)."],
   DROPBOX_OAUTH_CLIENT_SECRET: ["From your Dropbox app console (https://www.dropbox.com/developers/apps)."],
+  MICROSOFT_OAUTH_CLIENT_SECRET: ["From your Microsoft Entra app registration (Certificates & secrets)."],
   LINEAR_OAUTH_CLIENT_SECRET: ["From your Linear OAuth application settings."],
 };
 
@@ -124,11 +135,9 @@ const FORMAT_HINTS: Readonly<Record<string, { prefix: string; label: string }>> 
 export function playbookFor(name: string, config: QmConfig): string[] {
   const lines = PLAYBOOKS[name];
   if (!lines) return [];
-  const app = config.sandbox?.app ?? "<sandbox-app>";
   const flyOrg = config.flyOrg ?? "<fly-org>";
   return lines.map((line) =>
     line
-      .replaceAll("<sandbox-app>", app)
       .replaceAll("<fly-org>", flyOrg)
       .replaceAll("<public-url>", config.publicUrl.replace(/\/$/, ""))
       .replaceAll("<manifest>", "slack-app-manifest.yml"),
@@ -138,8 +147,16 @@ export function playbookFor(name: string, config: QmConfig): string[] {
 export function pendingSecrets(
   config: QmConfig,
   env: Map<string, string>,
+  includeEmail = false,
 ): { todo: ComputedSecret[]; done: ComputedSecret[] } {
-  const operator = computedSecrets(config).filter((secret) => secret.managedBy === "operator" && secret.required);
+  const emailNames = includeEmail
+    ? emailSecretNames(config)
+        .filter((name) => isMissingOrPlaceholder(config.env.auth?.[name]))
+        .map((name) => config.secretEnv?.auth?.[name] ?? name)
+    : [];
+  const operator = computedSecrets(config).filter(
+    (secret) => secret.managedBy === "operator" && (secret.required || emailNames.includes(secret.name)),
+  );
   const todo = operator.filter((secret) => isInvalidSecret(secret.name, env.get(secret.name)));
   const done = operator.filter((secret) => !isInvalidSecret(secret.name, env.get(secret.name)));
   todo.sort((a, b) => Number(b.required) - Number(a.required) || a.name.localeCompare(b.name));
@@ -224,7 +241,13 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     const config = loadConfigAt(configPath).config;
     const envPath = join(dir, ".env");
     const env = readEnvFile(envPath);
-    const { todo, done } = pendingSecrets(config, env);
+    const emailNames = emailSecretNames(config);
+    const lookup = serviceSecretLookup(config, "auth", env);
+    const includeEmail =
+      emailNames.length > 0 &&
+      (emailNames.some((name) => lookup(name)?.trim()) ||
+        /^y/i.test(await ask("Set up sign-in email now? Admins can use qm admin-login without email. [y/N]: ")));
+    const { todo, done } = pendingSecrets(config, env, includeEmail);
 
     header(`Secrets for org ${config.orgId} (target ${config.target})`);
     if (done.length > 0) ok(`${done.length} already set in .env — skipping: ${done.map((s) => s.name).join(", ")}`);
@@ -243,14 +266,9 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
       note(`  ${secret.description}`);
       for (const line of playbookFor(secret.name, config)) note(`  ${dim(line)}`);
 
-      if (secret.generate === MINT_LOCALLY) {
-        collected.set(secret.name, randomBytes(32).toString("hex"));
-        ok(`  generated locally\n`);
-        continue;
-      }
-
-      if (secret.generate === MINT_JWK) {
-        collected.set(secret.name, mintSigningJwk());
+      const minted = mintLocalSecret(secret);
+      if (minted) {
+        collected.set(secret.name, minted);
         ok(`  generated locally\n`);
         continue;
       }
@@ -292,7 +310,7 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     }
 
     header("Next");
-    const remainingRequired = todo.filter((s) => s.required && !collected.has(s.name)).map((s) => s.name);
+    const remainingRequired = todo.filter((s) => !collected.has(s.name)).map((s) => s.name);
     const stepLine = (n: number, cmd: string, why: string): void =>
       note(`  ${n}. ${cmd.padEnd(24)} ${dim(`# ${why}`)}`);
     let n = 1;
@@ -300,7 +318,7 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     stepLine(n++, "qm check", "validate the config and sandbox layer");
     stepLine(n++, "qm doctor", "verify external prerequisites read-only");
     if (config.target === "aws")
-      stepLine(n++, "see AGENTS.md", "the AWS bootstrap order (Terraform, TLS, portal) before up");
+      stepLine(n++, "see AGENTS.md", "the AWS bootstrap order (Terraform, TLS, sign-in) before up");
     else stepLine(n++, "qm up", "bring the deployment up and print the URLs");
     if (skipped.length > 0 && remainingRequired.length === 0) note(dim(`  (optional skipped: ${skipped.join(", ")})`));
   } finally {

@@ -1,8 +1,14 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createDeferredEnvelopeAck } from "../src/slack/deferred-ack.ts";
 
 const tick = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function captureErrors(t: TestContext): string[] {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
+  return logged;
+}
 
 test("gated envelope: the real ack fires only AFTER the fake core has durably queued the turn", async () => {
   const events: string[] = [];
@@ -84,4 +90,48 @@ test("ungated envelope acks immediately when Bolt asks", async () => {
   await ack();
   await tick(0);
   assert.equal(acks, 1);
+});
+
+test("late durable acceptance after the cap is logged with its elapsed time", async (t) => {
+  const logged = captureErrors(t);
+  const { ack, gate } = createDeferredEnvelopeAck(async () => {}, { gated: true, capMs: 15, label: "late-test" });
+  await ack();
+  await tick(40);
+  gate.persisted();
+  assert.ok(
+    logged.some((l) => l.includes("ack cap hit for late-test")),
+    `expected a cap-hit log, got: ${logged.join(" | ")}`,
+  );
+  assert.ok(
+    logged.some((l) => /durable acceptance for late-test landed \d+ms after receipt/.test(l)),
+    `expected a late-acceptance log, got: ${logged.join(" | ")}`,
+  );
+});
+
+test("late handler failure after the cap is logged, and the cap's ack already went out", async (t) => {
+  const logged = captureErrors(t);
+  let acks = 0;
+  const { ack, gate } = createDeferredEnvelopeAck(
+    async () => {
+      acks += 1;
+    },
+    { gated: true, capMs: 15, label: "late-fail" },
+  );
+  await ack();
+  await tick(40);
+  gate.failed("core unreachable");
+  assert.equal(acks, 1);
+  assert.ok(
+    logged.some((l) => /handler failure \(core unreachable\) for late-fail landed \d+ms after receipt/.test(l)),
+    `expected a late-failure log, got: ${logged.join(" | ")}`,
+  );
+});
+
+test("on-time durable acceptance logs nothing extra", async (t) => {
+  const logged = captureErrors(t);
+  const { ack, gate } = createDeferredEnvelopeAck(async () => {}, { gated: true, capMs: 5_000 });
+  await ack();
+  gate.persisted();
+  await tick(0);
+  assert.deepEqual(logged, []);
 });

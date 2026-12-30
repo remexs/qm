@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { withTenant } from "../src/tenants/context.ts";
+import { TEST_TENANT } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { createPgPool, type PgPool, type Rows } from "../src/persistence/pg-pool.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
@@ -15,26 +17,39 @@ function flakyPgPool(failures: number): PgPool {
       remaining--;
       throw new Error("transient pg failure");
     }
-    return { rows: [{ token: "t", json: { n: 1 } }], rowCount: 1 };
+    return {
+      rows: [{ token: "t", json: { n: 1 } }],
+      rowCount: 1,
+    };
   }
   return {
+    sessionPool: () => Promise.reject(new Error("not backed by a real pool")),
     pool: () => Promise.reject(new Error("not backed by a real pool")),
+    listen: () => Promise.reject(new Error("not backed by a real pool")),
     query,
     q: async (text, params) => (await query(text, params ?? [])).rows,
+    forTenant: () => ({
+      query,
+      q: async (text, params) => (await query(text, params ?? [])).rows,
+      transaction: () => Promise.reject(new Error("not backed by a real pool")),
+    }),
     close: async () => {},
   };
 }
 
-test("pg map: a failed table-create is retried on the next call (rejection not cached)", async () => {
+test("pg map: a failed first read is retried on the next call (rejection not cached)", async () => {
   const m = createPostgresMap<{ n: number }>(flakyPgPool(1), "retry_widgets");
-  await assert.rejects(() => m.all(), /transient pg failure/);
-  assert.deepEqual(await m.all(), [{ n: 1 }], "second call re-runs the table create and proceeds to the query");
+  await assert.rejects(() => withTenant(TEST_TENANT, () => m.all()), /transient pg failure/);
+  assert.deepEqual(await withTenant(TEST_TENANT, () => m.all()), [{ n: 1 }], "second call retries the query");
 });
 
 test("admin grants: a failed seed is retried on the next call (rejection not cached)", async () => {
   let failures = 1;
   const rows: AdminGrant[] = [];
   const persist: AdminGrantPersistence = {
+    async insertIfAbsent() {
+      throw new Error("not exercised");
+    },
     async all() {
       if (failures > 0) {
         failures--;
@@ -42,21 +57,22 @@ test("admin grants: a failed seed is retried on the next call (rejection not cac
       }
       return [...rows];
     },
-    async put(g) {
+    async put(_tenant, g) {
       rows.push(g);
     },
     async remove() {},
   };
   const store = createAdminGrantStore(persist, {
     seed: [{ principalId: "p", scopeId: scopeId("personal", "p"), role: "org_admin" }],
+    seedsTenant: (t) => t.id === TEST_TENANT,
   });
-  await assert.rejects(() => store.list(), /transient pg failure/);
-  const listed = await store.list();
+  await assert.rejects(() => withTenant(TEST_TENANT, (tenant) => store.list(tenant)), /transient pg failure/);
+  const listed = await withTenant(TEST_TENANT, (tenant) => store.list(tenant));
   assert.equal(listed.length, 1, "second call re-runs seeding and lists the seeded grant");
 });
 
 test("pg pool: a failed init is retried with a fresh attempt (rejection not cached)", async () => {
-  const pg = createPgPool("postgres://127.0.0.1:9/nope", ["SELECT 1"]);
+  const pg = createPgPool("postgres://127.0.0.1:9/nope");
   const first = await pg.q("SELECT 1").catch((e: unknown) => e);
   const second = await pg.q("SELECT 1").catch((e: unknown) => e);
   assert.ok(first instanceof Error);
@@ -66,33 +82,27 @@ test("pg pool: a failed init is retried with a fresh attempt (rejection not cach
 });
 
 test("pg pool: an idle-client 'error' is logged, not fatal", { skip }, async () => {
-  const pg = createPgPool(URL!, ["SELECT 1"]);
+  const pg = createPgPool(URL!);
   const pool = await pg.pool();
   assert.doesNotThrow(() => pool.emit("error", new Error("backend died")));
   assert.deepEqual((await pg.query("SELECT 1 AS one")).rows, [{ one: 1 }], "pool keeps serving queries");
   await pg.close();
 });
 
-test("pg pool: concurrent index creation recovers an invalid prior attempt", { skip }, async () => {
-  const pg = createPgPool(URL!, ["DROP TABLE IF EXISTS qm_concurrent_index_retry CASCADE"]);
-  try {
-    await pg.schema!("CREATE TABLE qm_concurrent_index_retry(value INT NOT NULL)");
-    await pg.query("INSERT INTO qm_concurrent_index_retry(value) VALUES (1), (1)");
-    await assert.rejects(
-      pg.schema!("CREATE UNIQUE INDEX CONCURRENTLY qm_concurrent_index_retry_idx ON qm_concurrent_index_retry(value)"),
-      /could not create unique index/,
-    );
-    await pg.schema!(
-      "CREATE INDEX CONCURRENTLY IF NOT EXISTS qm_concurrent_index_retry_idx ON qm_concurrent_index_retry(value)",
-    );
-    assert.deepEqual(
-      await pg.q(
-        "SELECT indisvalid, indisready FROM pg_index WHERE indexrelid = to_regclass('qm_concurrent_index_retry_idx')",
-      ),
-      [{ indisvalid: true, indisready: true }],
-    );
-  } finally {
-    await pg.query("DROP TABLE IF EXISTS qm_concurrent_index_retry CASCADE");
-    await pg.close();
-  }
+test("pg pool: a timeoutMs query gives the connection back usable, not poisoned", { skip }, async () => {
+  const pg = createPgPool(URL!);
+  await assert.rejects(
+    () => pg.q("SELECT pg_sleep(5)", [], { timeoutMs: 150 }),
+    /statement timeout/i,
+    "a query past its budget is cancelled by Postgres instead of hanging",
+  );
+  assert.deepEqual(await pg.q("SELECT 1 AS one"), [{ one: 1 }], "the pool keeps serving after a timeout");
+  assert.deepEqual(
+    await pg.q("SELECT 2 AS two", [], { timeoutMs: 5_000 }),
+    [{ two: 2 }],
+    "a query inside its budget returns normally",
+  );
+  const [row] = await pg.q("SHOW statement_timeout");
+  assert.equal(row!.statement_timeout, "0", "the budget does not leak onto the next borrower of the connection");
+  await pg.close();
 });

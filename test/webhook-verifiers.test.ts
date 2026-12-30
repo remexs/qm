@@ -89,21 +89,28 @@ test("slack dedup key is the signed body's event_id, not the unsigned x-slack-ev
   );
 });
 
-test("stripe verifier validates t=…,v1=… over `t.body` and uses the event id for dedup", () => {
+test("stripe verifier validates t=…,v1=… over `t.body`, enforces replay window, and dedups by id", (ctx) => {
+  const now = 1_800_000_000;
+  ctx.mock.method(Date, "now", () => now * 1000);
   const v = getVerifier("stripe")!;
   const rawBody = JSON.stringify({ id: "evt_123", type: "charge.failed" });
-  const t = "1700000000";
-  const v1 = hmac(`${t}.${rawBody}`);
-  const input = { secret: SECRET, headers: { "stripe-signature": `t=${t},v1=${v1}` }, rawBody };
-  assert.equal(v.verify(input), true);
-  assert.equal(v.deliveryId(input), "evt_123");
-  assert.equal(v.verify({ ...input, headers: { "stripe-signature": `t=${t},v1=deadbeef` } }), false);
+  const signed = (ts: string) => ({
+    secret: SECRET,
+    headers: { "stripe-signature": `t=${ts},v1=${hmac(`${ts}.${rawBody}`)}` },
+    rawBody,
+  });
+  assert.equal(v.verify(signed(String(now))), true);
+  assert.equal(v.deliveryId(signed(String(now))), "evt_123");
+  assert.equal(v.verify({ secret: SECRET, headers: { "stripe-signature": `t=${now},v1=deadbeef` }, rawBody }), false);
+  for (const offset of [-300, 300, -301, 301])
+    assert.equal(v.verify(signed(String(now + offset))), Math.abs(offset) <= 300);
+  assert.equal(v.verify(signed("nonsense")), false);
 });
 
 test("stripe verifier accepts any valid v1 signature during key rotation", () => {
   const v = getVerifier("stripe")!;
   const rawBody = JSON.stringify({ id: "evt_rot" });
-  const t = "1700000000";
+  const t = String(Math.floor(Date.now() / 1000));
   const valid = hmac(`${t}.${rawBody}`);
   const rotated = { secret: SECRET, headers: { "stripe-signature": `t=${t},v1=oldkeysig,v1=${valid}` }, rawBody };
   assert.equal(v.verify(rotated), true);
@@ -124,6 +131,64 @@ test("hmac-sha256 dedup key is the signed body, ignoring the unsigned x-delivery
   assert.equal(
     v.deliveryId({ headers: { "x-delivery-id": "a" }, rawBody }),
     v.deliveryId({ headers: { "x-delivery-id": "b" }, rawBody }),
+  );
+});
+
+test("linear verifier accepts a valid linear-signature and rejects a forged one", () => {
+  const v = getVerifier("linear")!;
+  const rawBody = JSON.stringify({ action: "create", type: "Issue", webhookTimestamp: Date.now() });
+  const good = { secret: SECRET, headers: { "linear-signature": hmac(rawBody) }, rawBody };
+  assert.equal(v.verify(good), true);
+  assert.equal(v.verify({ ...good, rawBody: rawBody + "x" }), false);
+  assert.equal(v.verify({ ...good, headers: { "linear-signature": hmac(rawBody + "x") } }), false);
+  assert.equal(v.verify({ ...good, secret: undefined }), false);
+  assert.equal(v.verify({ ...good, headers: {} }), false);
+});
+
+test("linear verifier rejects signed payloads without a finite numeric timestamp", () => {
+  const v = getVerifier("linear")!;
+  for (const rawBody of [
+    "not json",
+    "null",
+    "[]",
+    "42",
+    '"text"',
+    JSON.stringify({ action: "create" }),
+    JSON.stringify({ webhookTimestamp: String(Date.now()) }),
+    JSON.stringify({ webhookTimestamp: null }),
+    JSON.stringify({ webhookTimestamp: true }),
+    JSON.stringify({ webhookTimestamp: {} }),
+    JSON.stringify({ webhookTimestamp: [] }),
+    '{"webhookTimestamp":1e400}',
+  ]) {
+    assert.equal(v.verify({ secret: SECRET, headers: { "linear-signature": hmac(rawBody) }, rawBody }), false, rawBody);
+  }
+});
+
+test("linear verifier enforces the one-minute window in both directions", (t) => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const v = getVerifier("linear")!;
+  for (const offset of [0, -60_000, 60_000, -60_001, 60_001]) {
+    const rawBody = JSON.stringify({ webhookTimestamp: now + offset });
+    assert.equal(
+      v.verify({ secret: SECRET, headers: { "linear-signature": hmac(rawBody) }, rawBody }),
+      Math.abs(offset) <= 60_000,
+      `offset ${offset}`,
+    );
+  }
+});
+
+test("linear dedup key is the signed body, ignoring the unsigned linear-delivery header", () => {
+  const v = getVerifier("linear")!;
+  const rawBody = JSON.stringify({ action: "create", webhookTimestamp: 1 });
+  assert.equal(
+    v.deliveryId({ headers: { "linear-delivery": "a" }, rawBody }),
+    v.deliveryId({ headers: { "linear-delivery": "b" }, rawBody }),
+  );
+  assert.notEqual(
+    v.deliveryId({ headers: {}, rawBody }),
+    v.deliveryId({ headers: {}, rawBody: JSON.stringify({ action: "update", webhookTimestamp: 1 }) }),
   );
 });
 

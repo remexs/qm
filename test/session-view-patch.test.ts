@@ -7,17 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp, type BuiltApp } from "../src/wiring.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import type { Session } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 
-function start(): { base: string; built: BuiltApp; close: () => Promise<void> } {
+function start(): { base: string; built: Core; close: () => Promise<void> } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-view-patch-")) }));
-  const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    admin: built.admin,
-    auditLog: built.auditLog,
-  });
+  const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -89,6 +86,22 @@ test("POST /v1/sessions/:id rejects malformed colors and non-boolean pins", asyn
 
     const stranger = await patch(srv.base, id, { principalId: "intruder", pinned: true });
     assert.equal(stranger.status, 404, "a non-participant cannot touch the view");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("surface session route marks a conversation unread and read", async () => {
+  const srv = start();
+  try {
+    const id = await newSession(srv.base, "web:U1:unread");
+    const unread = await patch(srv.base, id, { principalId: "U1", unread: true });
+    assert.equal(unread.status, 200);
+    assert.equal(unread.session?.unread, true);
+    const read = await patch(srv.base, id, { principalId: "U1", unread: false });
+    assert.equal(read.status, 200);
+    assert.equal(read.session?.unread ?? false, false);
+    assert.equal((await patch(srv.base, id, { principalId: "U1", unread: "yes" })).status, 400);
   } finally {
     await srv.close();
   }

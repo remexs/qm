@@ -1,5 +1,5 @@
 import type { ScopeId } from "../types.ts";
-import { createTimestampedEventSink } from "./scoped-event-sink.ts";
+import type { Tenant } from "../tenants/context.ts";
 
 export interface CredentialUsageSample {
   ts: number;
@@ -18,15 +18,22 @@ interface CredentialUsageQuery {
   limit?: number;
 }
 
-export interface CredentialUsageSink {
-  record(s: Omit<CredentialUsageSample, "ts">): void;
-  list(opts?: CredentialUsageQuery): Promise<CredentialUsageSample[]>;
+export const CREDENTIAL_USAGE_WINDOW = 5000;
+
+interface CredentialUsageSummary {
+  slug: string;
+  usageCount: number;
+  usageTruncated: boolean;
+  usageSince: number | null;
+  lastUsedAt: number | null;
+  recentUsagePrincipals: string[];
 }
 
-export function createCredentialUsageSink(): CredentialUsageSink {
-  return createTimestampedEventSink<CredentialUsageSample>({
-    max: 10000,
-    defaultLimit: 5000,
-    equalityFields: ["slug"],
-  });
+export interface CredentialUsageSink {
+  record(t: Tenant, s: Omit<CredentialUsageSample, "ts">): void;
+  list(t: Tenant, opts?: CredentialUsageQuery): Promise<CredentialUsageSample[]>;
+  summary(t: Tenant, slugs: readonly string[]): Promise<CredentialUsageSummary[]>;
+  admitDailyCall(t: Tenant, slug: string, cap: number): Promise<boolean>;
 }
+
+export const utcDayStart = (ms: number): number => ms - (ms % 86_400_000);

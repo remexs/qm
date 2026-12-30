@@ -1,36 +1,25 @@
-import { swallow } from "../util/errors.ts";
+import type { EventBus } from "../util/event-bus.ts";
 
-type SessionState = "working" | "awaiting_approval" | "idle";
+import type { ReplyNotice } from "../notifications/reply-notifications.ts";
+
+type SessionState = "working" | "awaiting_approval" | "idle" | "metadata" | "ui" | "notify";
+
+export type UiSignal =
+  | { kind: "canvas" }
+  | { kind: "ui-state"; key: string }
+  | { kind: "observe"; callId: string; selector?: string; css?: boolean; screenshot?: boolean; preview?: boolean }
+  | { kind: "desktop"; callId: string; stop?: boolean; list?: boolean };
 
 export interface SessionStateEvent {
+  tenantId?: string;
   threadRef: string;
   sessionId?: string;
   participants?: string[];
+  participantsShed?: boolean;
   state: SessionState;
+  ui?: UiSignal;
+  notice?: ReplyNotice;
   at: number;
 }
 
-export interface SessionStateBus {
-  emit(event: SessionStateEvent): void;
-  subscribe(cb: (event: SessionStateEvent) => void): () => void;
-  close?(): Promise<void>;
-}
-
-export function createMemorySessionStateBus(): SessionStateBus {
-  const listeners = new Set<(e: SessionStateEvent) => void>();
-  return {
-    emit(event) {
-      for (const cb of listeners) {
-        try {
-          cb(event);
-        } catch (e) {
-          swallow("session-state listener", e);
-        }
-      }
-    },
-    subscribe(cb) {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-  };
-}
+export type SessionStateBus = EventBus<SessionStateEvent>;

@@ -1,6 +1,10 @@
-import type { EgressPolicy, WorkspaceLayer } from "../types.ts";
+import { errMessage, swallow } from "../util/errors.ts";
+import type { EgressPolicy, ScopeId } from "../types.ts";
+import type { LoadSample } from "./load-probe.ts";
 
 export interface SandboxHandle {
+  resourceId?: string;
+  providerSandboxId?: string;
   id: string;
   rootDir: string;
   homeDir?: string;
@@ -9,13 +13,43 @@ export interface SandboxHandle {
   scratch?: boolean;
   backend?: string;
   scopeId?: string;
+  runId?: string;
+}
+
+export class SandboxProvisionCleanupError extends AggregateError {
+  readonly handle: SandboxHandle;
+
+  constructor(handle: SandboxHandle, cleanupError: unknown, provisionError: unknown) {
+    super(
+      [provisionError, cleanupError],
+      `Disposable sandbox cleanup failed after initialization failed (${errMessage(provisionError)})`,
+      {
+        cause: cleanupError,
+      },
+    );
+    this.name = "SandboxProvisionCleanupError";
+    this.handle = { ...handle, scratch: true };
+  }
+}
+
+export async function cleanupFailedProvision(
+  sandbox: Pick<Sandbox, "teardown">,
+  handle: SandboxHandle,
+  provisionError: unknown,
+): Promise<void> {
+  try {
+    await sandbox.teardown(handle, handle.scratch ? { destroy: true } : undefined);
+  } catch (error) {
+    if (handle.scratch) throw new SandboxProvisionCleanupError(handle, error, provisionError);
+    swallow("sandbox: teardown after failed provision", error);
+  }
 }
 
 export function hasParentPathSegment(path: string): boolean {
   return path.split("/").includes("..");
 }
 
-type WritablePersistence = "snapshot_to_workspace" | "resident_disk";
+type WritablePersistence = "snapshot_to_workspace" | "resident_disk" | "provider_managed";
 export type EgressEnforcement = "none" | "ip_port" | "domain";
 
 export interface AgentComputerSpec {
@@ -34,9 +68,24 @@ export interface AgentComputerProfile {
   backend: string;
   writablePersistence: WritablePersistence;
   processSessions: boolean;
+  parksOnTeardown?: boolean;
+  suspendsAfterIdleMs?: number;
+  actsAsCreator?: boolean;
+  internalOnly?: boolean;
+  liveLimit?: LiveComputerLimit;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
+  sizesMemory?: boolean;
 }
+
+export interface LiveComputerLimit {
+  group: string;
+  perScope?: number;
+  total?: number;
+  idleMs?: number;
+}
+
+export type ImageFor = (scopeId: string) => Promise<string | undefined>;
 
 export function effectiveEgressEnforcement(
   profile: AgentComputerProfile,
@@ -61,12 +110,13 @@ export function visibleTools(tools: readonly string[]): string[] {
 }
 
 export interface ProvisionOptions {
+  sandboxId?: string;
   env?: Record<string, string>;
   egress?: EgressPolicy;
   egressToken?: string;
   scratch?: { key: string };
-  routeScopeId?: string;
   onStatus?: (text: string) => void;
+  memoryGb?: number;
 }
 
 export interface ExecResult {
@@ -74,6 +124,7 @@ export interface ExecResult {
   stderr: string;
   code: number;
   timedOut: boolean;
+  load?: LoadSample;
 }
 
 export interface ExecOptions {
@@ -81,17 +132,23 @@ export interface ExecOptions {
   signal?: AbortSignal;
 }
 
-export type AgentComputerBackupArea = "workspace" | "home";
+export const execFailureDetail = (result: ExecResult, timeoutSec: number): string =>
+  result.stderr.trim() ||
+  result.stdout.trim() ||
+  (result.timedOut ? `timed out after ${timeoutSec}s with no output` : `exit ${result.code} with no output`);
 
-export interface AgentComputerBackupEntry {
-  area: AgentComputerBackupArea;
+export type AgentComputerExportArea = "workspace" | "home";
+
+export interface AgentComputerExportEntry {
+  area: AgentComputerExportArea;
   path: string;
   data: Uint8Array;
+  mode?: number;
 }
 
-export interface AgentComputerBackupOptions {
-  include?: AgentComputerBackupArea[];
-  exclude?: (entry: Pick<AgentComputerBackupEntry, "area" | "path">) => boolean;
+export interface AgentComputerExportOptions {
+  include?: AgentComputerExportArea[];
+  exclude?: (entry: Pick<AgentComputerExportEntry, "area" | "path">) => boolean;
   followSymlinks?: boolean;
   includePaths?: readonly string[];
   keepContentCaches?: boolean;
@@ -124,39 +181,72 @@ export interface ProcessSession {
 }
 
 export interface ComputerStatus {
+  lifecycleState?: "running" | "paused";
+  expiresAtMs?: number;
+  recovery?: {
+    strategy: "provider_snapshot" | "provider_pause" | "workspace_snapshot";
+    checkpointId?: string;
+    checkpointAtMs?: number;
+    checkpointExpiresAtMs?: number | null;
+    state?: string;
+    error?: string;
+  };
   machine: string;
+  listed?: string;
+  provisioned?: boolean;
   guestResponsive: boolean;
+  probeError?: string;
+  load?: LoadSample;
+}
+
+export interface StageOptions {
+  timeoutSec?: number;
 }
 
 export interface TeardownOptions {
   keepWarm?: boolean;
   destroy?: boolean;
+  homeUnchanged?: boolean;
 }
 
 export interface Sandbox {
   readonly profile: AgentComputerProfile;
-  profileFor?(scopeId: string): Promise<AgentComputerProfile>;
-  provision(layers: WorkspaceLayer[], opts?: ProvisionOptions): Promise<SandboxHandle>;
+  profileFor?(scopeId: string, sandboxId?: string): Promise<AgentComputerProfile>;
+  provision(ownerScopeId: ScopeId, opts?: ProvisionOptions): Promise<SandboxHandle>;
   run(handle: SandboxHandle, command: string, opts?: ExecOptions): Promise<ExecResult>;
   readFile(handle: SandboxHandle, relPath: string): Promise<string | null>;
   writeFile(handle: SandboxHandle, relPath: string, data: string): Promise<void>;
   writeFileBytes(handle: SandboxHandle, relPath: string, data: Uint8Array): Promise<void>;
   readFileBytes(handle: SandboxHandle, relPath: string): Promise<Uint8Array | null>;
-  stageIn?(handle: SandboxHandle, destRelPath: string, blobId: string): Promise<void>;
-  stageOut?(handle: SandboxHandle, srcRelPath: string): Promise<string>;
-  extractFiles?(handle: SandboxHandle, entries: ReadonlyArray<{ path: string; data: Uint8Array }>): Promise<void>;
+  stageIn?(handle: SandboxHandle, destRelPath: string, blobId: string, opts?: StageOptions): Promise<void>;
+  stageOut?(handle: SandboxHandle, srcRelPath: string, opts?: StageOptions): Promise<string>;
+  importFiles?(handle: SandboxHandle, entries: ReadonlyArray<{ path: string; data: Uint8Array }>): Promise<void>;
   listDir(handle: SandboxHandle, relDir: string): Promise<string[]>;
   removeDir(handle: SandboxHandle, relDir: string): Promise<void>;
-  backupComputer?(handle: SandboxHandle, opts?: AgentComputerBackupOptions): Promise<AgentComputerBackupEntry[]>;
+  exportFiles?(handle: SandboxHandle, opts?: AgentComputerExportOptions): Promise<AgentComputerExportEntry[]>;
+  startRegisteredProcess?(
+    handle: SandboxHandle,
+    command: string,
+    register: (processId: string) => Promise<void>,
+    opts?: StartProcessOptions,
+  ): Promise<{ processId: string }>;
   startProcess?(handle: SandboxHandle, command: string, opts?: StartProcessOptions): Promise<{ processId: string }>;
   readProcess?(handle: SandboxHandle, processId: string, opts?: ReadProcessOptions): Promise<ReadProcessResult>;
   writeStdin?(handle: SandboxHandle, processId: string, data: string): Promise<void>;
   signalProcess?(handle: SandboxHandle, processId: string, signal: string): Promise<void>;
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
-  computerStatus?(scopeId: string): Promise<ComputerStatus>;
-  restartComputer?(scopeId: string): Promise<void>;
+  persistHomeSnapshot?(scopeId: string): Promise<void>;
+  computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
+  restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
+  destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;
+  releaseNotices?: ReleaseNotices;
+}
+
+export interface ReleaseNotices {
+  authorized(authorization: string | undefined): boolean;
+  logPaths: readonly string[];
 }
 
 export class CapabilityUnsupportedError extends Error {
@@ -170,10 +260,10 @@ export class CapabilityUnsupportedError extends Error {
   }
 }
 
-export function supportsAgentComputerBackup(
+export function supportsAgentComputerExport(
   sandbox: Sandbox,
-): sandbox is Sandbox & Required<Pick<Sandbox, "backupComputer">> {
-  return typeof sandbox.backupComputer === "function";
+): sandbox is Sandbox & Required<Pick<Sandbox, "exportFiles">> {
+  return typeof sandbox.exportFiles === "function";
 }
 
 export function supportsScopeProfile(sandbox: Sandbox): sandbox is Sandbox & Required<Pick<Sandbox, "profileFor">> {
@@ -182,11 +272,11 @@ export function supportsScopeProfile(sandbox: Sandbox): sandbox is Sandbox & Req
 
 export function supportsBlobStaging(
   sandbox: Sandbox,
-): sandbox is Sandbox & Required<Pick<Sandbox, "stageIn" | "stageOut" | "extractFiles">> {
+): sandbox is Sandbox & Required<Pick<Sandbox, "stageIn" | "stageOut" | "importFiles">> {
   return (
     typeof sandbox.stageIn === "function" &&
     typeof sandbox.stageOut === "function" &&
-    typeof sandbox.extractFiles === "function"
+    typeof sandbox.importFiles === "function"
   );
 }
 
@@ -202,21 +292,4 @@ export function supportsProcessSessions(sandbox: Sandbox): sandbox is ProcessSan
     typeof sandbox.signalProcess === "function" &&
     typeof sandbox.listProcesses === "function"
   );
-}
-
-const SANDBOX_CAPABILITIES: ReadonlyArray<{ label: string; supported: (s: Sandbox) => boolean }> = [
-  { label: "process sessions (background work, dev servers)", supported: supportsProcessSessions },
-  { label: "home backup (publish, resident-auth capture)", supported: supportsAgentComputerBackup },
-];
-
-const ENFORCEMENT_RANK: Record<EgressEnforcement, number> = { none: 0, ip_port: 1, domain: 2 };
-
-export function capabilitiesLostMovingTo(from: Sandbox, to: Sandbox): string[] {
-  const lost = SANDBOX_CAPABILITIES.filter((c) => c.supported(from) && !c.supported(to)).map((c) => c.label);
-  const fromEgress = from.profile.egressEnforcement ?? "none";
-  const toEgress = to.profile.egressEnforcement ?? "none";
-  if (ENFORCEMENT_RANK[toEgress] < ENFORCEMENT_RANK[fromEgress]) {
-    lost.push(`egress enforcement (${fromEgress} on the source, ${toEgress} on the target)`);
-  }
-  return lost;
 }

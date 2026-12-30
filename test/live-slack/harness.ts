@@ -1,6 +1,10 @@
 import assert from "node:assert";
-import { SlackClient, sleep, type SlackMessage } from "./slack.ts";
+import { SlackClient, slackEventsUrl, slackSignatureHeaders, type SlackMessage } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 import { CoreClient } from "./core.ts";
+import { modelGatewayFromEnv } from "../../src/config.ts";
+import { modelGatewayRoute } from "../../src/model/provider-endpoints.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 export interface Scenario {
   name: string;
@@ -28,6 +32,10 @@ export function liveRunExitCode(failures: number, observational: boolean): 0 | 1
   return failures > 0 && !observational ? 1 : 0;
 }
 
+export function releaseBlockers<T extends Pick<ScenarioResult, "status">>(results: readonly T[]): T[] {
+  return results.filter((result) => result.status !== "pass");
+}
+
 export type TimelineSnapshot = ReturnType<Timeline["toJSON"]>;
 
 export interface Env {
@@ -38,12 +46,33 @@ export interface Env {
   botUserId: string;
   qaUserId: string;
   teamId: string;
-  anthropicApiKey: string;
-  judgeModel: string;
+  judge: JudgeEndpoint;
   targetChannel?: string;
   sandbox: boolean;
   actors: Map<string, Actor>;
   twin?: import("./arga.ts").TwinAdmin;
+}
+
+export interface JudgeEndpoint {
+  url: string;
+  headers: Record<string, string>;
+  model: string;
+}
+
+export function judgeEndpoint(env: NodeJS.ProcessEnv, model: string): JudgeEndpoint {
+  const gateway = modelGatewayFromEnv(env);
+  if (gateway) {
+    const route = modelGatewayRoute(gateway, { id: model, baseUrl: gateway.url, api: "anthropic-messages" });
+    if (!route) throw new Error(`MODEL_GATEWAY_MODELS has no route for judge model ${model}`);
+    return {
+      url: `${route.model.baseUrl}/v1/messages`,
+      headers: { [gateway.apiKeyHeader]: gateway.apiKey },
+      model: route.target,
+    };
+  }
+  const apiKey = env.ANTHROPIC_API_KEY;
+  if (!apiKey) throw new Error("ANTHROPIC_API_KEY or MODEL_GATEWAY_URL is required");
+  return { url: "https://api.anthropic.com/v1/messages", headers: { "x-api-key": apiKey }, model };
 }
 
 export interface Actor {
@@ -60,25 +89,16 @@ export interface ActorPoster {
   threadReply(rootTs: string, text: string): Promise<string>;
 }
 
-export const TICKER_FRAME_RE = /^(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s/u;
-export const INLINE_LIVE_STATUS_RE =
-  /\n\n(?:(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s|(?:💭|:thought_balloon:) )/u;
-export function isLiveStatusText(text: string): boolean {
-  if (TICKER_FRAME_RE.test(text)) return true;
-  if (/^(?:💭|:thought_balloon:) /u.test(text)) return true;
-  if (INLINE_LIVE_STATUS_RE.test(text)) return true;
-  if (text.trimEnd().endsWith("▌")) return true;
-  return false;
-}
-
 const POLL_MS = 2500;
 const STABLE_MS = 5000;
 
 export interface WaitOpts {
   timeoutMs?: number;
   match?: RegExp;
+  accept?: (message: SlackMessage) => boolean;
   afterTs?: string;
   onFrame?: (text: string) => void;
+  onMessages?: (messages: SlackMessage[]) => void;
   record?: (msgTs: string, text: string) => void;
 }
 
@@ -94,6 +114,7 @@ async function waitForFinalBotMessage(
   let lastSeen = "";
   while (Date.now() < deadline) {
     const messages = await fetchMessages();
+    opts.onMessages?.(messages);
     const fromBot = messages.filter((m) => m.user === botUserId && Number(m.ts) > Number(afterTs));
     for (const m of fromBot) {
       const text = m.text ?? "";
@@ -109,8 +130,8 @@ async function waitForFinalBotMessage(
     }
     for (const m of fromBot) {
       const text = m.text ?? "";
-      if (isLiveStatusText(text)) continue;
       if (opts.match && !opts.match.test(text)) continue;
+      if (opts.accept && !opts.accept(m)) continue;
       const entry = seen.get(m.ts);
       if (entry && entry.text === text && Date.now() - entry.firstSeen >= STABLE_MS) return m;
     }
@@ -247,9 +268,16 @@ export class ChannelHandle {
     return ts;
   }
 
-  async waitForBotReply(rootTs: string, opts: WaitOpts = {}): Promise<SlackMessage> {
+  async waitForBotReply(rootTs: string, opts: WaitOpts & { includeChannel?: boolean } = {}): Promise<SlackMessage> {
     const msg = await waitForFinalBotMessage(
-      () => this.env.qa.replies(this.id, rootTs),
+      async () => {
+        const replies = await this.env.qa.replies(this.id, rootTs);
+        if (!opts.includeChannel) return replies;
+        const channel = await this.env.qa.history(this.id, rootTs);
+        return [...replies, ...channel.filter((m) => !m.thread_ts || m.thread_ts === m.ts)].sort(
+          (a, b) => Number(a.ts) - Number(b.ts),
+        );
+      },
       this.env.botUserId,
       opts.afterTs ?? rootTs,
       {
@@ -349,35 +377,38 @@ export class Ctx {
   }
 
   async judge(question: string, content: string): Promise<void> {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetch(this.env.judge.url, {
       method: "POST",
       headers: {
-        "x-api-key": this.env.anthropicApiKey,
+        ...this.env.judge.headers,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: this.env.judgeModel,
+        model: this.env.judge.model,
         max_tokens: 300,
+        thinking: { type: "disabled" },
         system: `You are a strict test judge for an AI assistant's Slack replies. Today's date is ${new Date().toISOString().slice(0, 10)}. Answer with exactly PASS or FAIL on the first line, then a one-sentence reason. Judge only what is asked; tone and verbosity are irrelevant unless the question asks about them.`,
         messages: [{ role: "user", content: `Question: ${question}\n\nContent to judge:\n${content}` }],
       }),
     });
-    const data = (await res.json()) as { content?: Array<{ text?: string }> };
+    const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
     if (!res.ok) throw new Error(`judge call failed: ${res.status} ${JSON.stringify(data).slice(0, 300)}`);
-    const verdict = (data.content?.[0]?.text ?? "").trim();
+    const verdict = (data.content?.find((block) => block.type === "text")?.text ?? "").trim();
     assert.ok(/^PASS\b/i.test(verdict), `judge failed: ${question}\n${verdict}`);
   }
 
   async cleanup(): Promise<void> {
     for (const ch of this.createdChannels) await this.env.qa.archive(ch.id);
-    try {
-      const { crons } = await this.env.core.listCrons();
-      for (const c of crons) {
-        if ((c.message ?? c.action)?.includes(this.marker())) await this.env.core.deleteCron(c).catch(() => {});
-      }
-    } catch {
-      void 0;
+    const { crons } = await this.env.core.listCrons().catch((err: unknown) => {
+      console.error(`  ⚠️  test cron cleanup could not list crons: ${errMessage(err)}`);
+      return { crons: [] };
+    });
+    for (const c of crons) {
+      if ((c.message ?? c.action)?.includes(this.marker()))
+        await this.env.core
+          .deleteCron(c)
+          .catch((err: unknown) => console.error(`  ⚠️  leaked test cron ${c.id}: ${errMessage(err)}`));
     }
   }
 }
@@ -387,6 +418,68 @@ export function slug(name: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const v = await fn();
+      if (v !== undefined) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(3000);
+  }
+  throw new Error(`timed out waiting for ${label}${last ? ` (last error: ${String(last)})` : ""}`);
+}
+
+export async function principalOf(env: Env, actor: Actor): Promise<string> {
+  const r = await env.core.resolveDirectory(actor.handle).catch((err: unknown) => {
+    console.error(`  ⚠️  directory lookup for @${actor.handle} failed, using the Slack id: ${errMessage(err)}`);
+    return { members: [] as Array<{ principalId: string }> };
+  });
+  return r.members[0]?.principalId ?? actor.userId;
+}
+
+export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
+  const block = (m.blocks ?? []).find((b) => b.type === "actions") as
+    { block_id?: string; elements?: Array<{ action_id: string; value: string }> } | undefined;
+  return (block?.elements ?? []).map((e) => ({ ...e, block_id: block?.block_id }));
+};
+
+export async function click(
+  env: Env,
+  clicker: Actor,
+  channel: string,
+  card: SlackMessage,
+  actionId: string,
+): Promise<void> {
+  const action = buttons(card).find((a) => a.action_id === actionId);
+  assert.ok(action, `card has no ${actionId} button: ${JSON.stringify(card.blocks).slice(0, 300)}`);
+  const body = `payload=${encodeURIComponent(
+    JSON.stringify({
+      type: "block_actions",
+      team: { id: env.teamId, domain: "e2e" },
+      user: { id: clicker.userId, username: clicker.handle, team_id: env.teamId },
+      api_app_id: "AE2E",
+      container: { type: "message", message_ts: card.ts, channel_id: channel, is_ephemeral: false },
+      channel: { id: channel, name: "directmessage" },
+      message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
+      actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
+    }),
+  )}`;
+  const res = await fetch(slackEventsUrl(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      ...slackSignatureHeaders(process.env.SLACK_SIGNING_SECRET ?? "", body),
+    },
+    body,
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(res.status, 200);
 }
 
 export { assert };

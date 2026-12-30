@@ -1,18 +1,34 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { orgId as configOrgId } from "../config.ts";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
-import type { Deployment, DeploymentVersion } from "./deploy-store.ts";
-import type { DeployEndpoint, DeployProvider, DeployReconcileInput } from "./deploy-provider.ts";
+import type { PublishedApp, AppVersion } from "./deploy-store.ts";
+import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
 import { bytes, normalizeRelPath, posixJoin, readTree } from "./deploy-fs.ts";
+import { deployCommitRef } from "./deploy-git-store.ts";
 import { AwsApiError, createMicrovmApi, createMicrovmClient, type AwsMicrovmApi } from "../sandbox/aws-microvm-api.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
-import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
+import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
 import { shq } from "../util/shell.ts";
-import { swallow } from "../util/errors.ts";
+import { bootTenant } from "../tenants/boot.ts";
+import { boundTenant } from "../tenants/context.ts";
+import { execFailure, swallow, swallowAs } from "../util/errors.ts";
+import {
+  appEnv,
+  appGone,
+  appLaunch,
+  appLogs,
+  appReporter,
+  exportEnv,
+  listeningOn,
+  STOP_APP,
+  waitAppReady,
+  type AppErrorSink,
+} from "./shared-deploy-provider.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 
-const AGENT_PORT_DEFAULT = 8080;
-const APP_PORT_DEFAULT = 8081;
+export const AGENT_PORT_DEFAULT = 8080;
+export const APP_PORT_DEFAULT = 8081;
 const APP_DIR = "/app";
 const HOME_DIR = "/root";
 const DATA_DIR = "/data";
@@ -27,22 +43,17 @@ const DATA_CREDS_REFRESH_MS = 45 * 60_000;
 const DATA_CREDS_RETRY_MS = 60_000;
 const failureBackoffStamp = (): number => Date.now() - DATA_CREDS_REFRESH_MS + DATA_CREDS_RETRY_MS;
 const MAX_DATA_TAR_BYTES = 180 * 1024 * 1024;
+const MAX_APP_BYTES = 100 * 1024 * 1024;
 const READY_PATH = `${APP_DIR}/.qm-ready`;
-const PID_PATH = "/tmp/qm-app.pid";
-const LOG_PATH = "/tmp/qm-app.log";
 const APP_READY_WINDOW_SEC = 60;
-const APP_READY_EXEC_TIMEOUT_SEC = 90;
 const APP_PORT_RELEASE_TICKS = 40;
 const APP_START_EXEC_TIMEOUT_SEC = 60;
 const EXIT_APP_PORT_HELD = 97;
-const EXIT_APP_EXITED = 98;
-
-const LISTENING_ON_APP_PORT = (port: number): string =>
-  `listening() { curl -s -o /dev/null --max-time 1 http://127.0.0.1:${port}/; [ "$?" != "7" ]; }`;
 
 const LIVE_REPLICATOR_PIDS = `ls_pids() { for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < "$p/cmdline" 2>/dev/null); case "\${c%% *}" in litestream|*/litestream) case "$c" in *${LITESTREAM_CONFIG}*) echo "\${p#/proc/}";; esac;; esac; done; }`;
 const ENDPOINT_PORT = 443;
 const RESOLVE_CACHE_MS = 15_000;
+const ROTATE_AHEAD_MS = 30 * 60_000;
 
 const DEFAULT_INGRESS = (region: string): string =>
   `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:ALL_INGRESS`;
@@ -57,6 +68,7 @@ export interface StoredDeployBody {
   lastSnapshotMs?: number;
   dataCredsAtMs?: number;
   rotateNotBeforeMs?: number;
+  replacementMicrovmId?: string;
   orgId?: string;
 }
 
@@ -80,12 +92,13 @@ export interface AwsDeployProviderOptions {
   dataPrefix?: string;
   snapshotIntervalMs?: number;
   dataRoleArn?: string;
-  store?: DurableMap<StoredDeployBody>;
-  advisoryLock?: AdvisoryLock;
+  store: DurableMap<StoredDeployBody>;
+  advisoryLock: AdvisoryLock;
   api?: AwsMicrovmApi;
   fetchImpl?: typeof fetch;
   s3?: Pick<S3Client, "send">;
   sts?: Pick<STSClient, "send">;
+  onError?: AppErrorSink;
 }
 
 export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployProvider {
@@ -97,24 +110,20 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       ...(opts.profile ? { profile: opts.profile } : {}),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
-  const store = opts.store ?? createMemoryMap<StoredDeployBody>();
+  const store = opts.store;
   const launchQueue = createKeyedQueue<string>();
-  const advisoryLock = opts.advisoryLock ?? createNoopAdvisoryLock();
-  const resolveCache = new Map<string, { endpoint: DeployEndpoint; untilMs: number }>();
+  const advisoryLock = opts.advisoryLock;
+  const resolveCache = new Map<string, { endpoint: DeployEndpoint; checkedMs: number; usedMs: number }>();
   const inflightResolves = new Map<string, Promise<DeployEndpoint | null>>();
   const resolveGens = new Map<string, number>();
+  const keyOf = (id: string): string => `${boundTenant() ?? ""}:${id}`;
   const bumpResolveGen = (id: string): void => {
     resolveGens.set(id, (resolveGens.get(id) ?? 0) + 1);
     resolveCache.delete(id);
     inflightResolves.delete(id);
   };
-  const detached = async (d: Deployment, fn: () => Promise<void>): Promise<void> => {
-    const run = (): Promise<void> => launchQueue(d.id, fn);
-    if (advisoryLock.tryWithLock) {
-      await advisoryLock.tryWithLock(`deploy:${d.id}`, run);
-      return;
-    }
-    await advisoryLock.withLock(`deploy:${d.id}`, run);
+  const detached = async (d: PublishedApp, fn: () => Promise<void>): Promise<void> => {
+    await advisoryLock.tryWithLock(`deploy:${d.id}`, () => launchQueue(keyOf(d.id), fn));
   };
 
   const ingress = opts.ingressConnectorArns?.length ? opts.ingressConnectorArns : [DEFAULT_INGRESS(region)];
@@ -123,12 +132,17 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
   const appPort = opts.appPort ?? APP_PORT_DEFAULT;
   const maximumDurationInSeconds = opts.maximumDurationInSeconds ?? 28_800;
   const rotateAfterMs = (opts.rotateAfterSeconds ?? 27_000) * 1000;
+  const rotateDueMs = Math.max(0, rotateAfterMs - ROTATE_AHEAD_MS);
+  const rotationDue = (stored: StoredDeployBody): boolean =>
+    Date.now() - stored.createdAtMs > rotateDueMs &&
+    !(stored.rotateNotBeforeMs && Date.now() < stored.rotateNotBeforeMs);
   const maxIdleDurationSeconds = opts.maxIdleDurationSeconds ?? 900;
-  const suspendedDurationSeconds = opts.suspendedDurationSeconds ?? 3600;
+  const awakeForMs = Math.max(0, maxIdleDurationSeconds * 1000 - 60_000);
+  const suspendedDurationSeconds = opts.suspendedDurationSeconds ?? maximumDurationInSeconds;
   const appsDomain = opts.appsDomain;
   const tokenTtlMinutes = opts.tokenTtlMinutes ?? 30;
   const dataBucket = opts.dataBucket;
-  const dataPrefix = (opts.dataPrefix ?? "deploy-data").replace(/\/+$/, "");
+  const dataPrefix = trimTrailingSlashes(opts.dataPrefix ?? "deploy-data");
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 5 * 60_000;
   const s3: Pick<S3Client, "send"> | undefined = dataBucket
     ? (opts.s3 ?? new S3Client({ region, ...(opts.profile ? { profile: opts.profile } : {}) }))
@@ -138,8 +152,14 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
   const sts: Pick<STSClient, "send"> | undefined = litestream
     ? (opts.sts ?? new STSClient({ region, ...(opts.profile ? { profile: opts.profile } : {}) }))
     : undefined;
-  const dataKeyFor = (deploymentId: string): string => `${dataPrefix}/${deploymentId}.tar`;
-  const litestreamKeyPrefix = (deploymentId: string): string => `${dataPrefix}/${deploymentId}/litestream`;
+  const dataRoot = (): string => {
+    const tenant = boundTenant();
+    const boot = bootTenant();
+    if (tenant === undefined && boot === undefined) throw new Error("app data needs a bound tenant");
+    return tenant === undefined || tenant === boot ? dataPrefix : `${dataPrefix}/${tenant}`;
+  };
+  const dataKeyFor = (appId: string): string => `${dataRoot()}/${appId}.tar`;
+  const litestreamKeyPrefix = (appId: string): string => `${dataRoot()}/${appId}/litestream`;
 
   function ensureConfigured(): void {
     if (!region) throw new Error("AWS_DEPLOY_REGION/AWS_REGION not set (DEPLOY_PROVIDER=aws)");
@@ -151,7 +171,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     }
   }
 
-  const { tokenFor, daemon, execRaw, writeAbs, waitDaemon, ensureRunning, evict } = createMicrovmClient(api, {
+  const { tokenFor, execRaw, writeAbs, readAbs, waitDaemon, ensureRunning, evict } = createMicrovmClient(api, {
     agentPort,
     tokenTtlMinutes,
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
@@ -168,16 +188,8 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     return (resolvedImageArn = img.imageArn);
   }
 
-  async function readAbsBytes(id: string, endpoint: string, absPath: string): Promise<Uint8Array | null> {
-    const res = await daemon(id, endpoint, "/read", { path: absPath });
-    if (res.status === 404) return null;
-    if (res.status !== 200)
-      throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
-    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
-  }
-
   async function mintDataCreds(
-    deploymentId: string,
+    appId: string,
   ): Promise<{ accessKeyId: string; secretAccessKey: string; sessionToken: string }> {
     const policy = JSON.stringify({
       Version: "2012-10-17",
@@ -185,20 +197,20 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         {
           Effect: "Allow",
           Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
-          Resource: `arn:aws:s3:::${dataBucket}/${litestreamKeyPrefix(deploymentId)}/*`,
+          Resource: `arn:aws:s3:::${dataBucket}/${litestreamKeyPrefix(appId)}/*`,
         },
         {
           Effect: "Allow",
           Action: "s3:ListBucket",
           Resource: `arn:aws:s3:::${dataBucket}`,
-          Condition: { StringLike: { "s3:prefix": `${litestreamKeyPrefix(deploymentId)}/*` } },
+          Condition: { StringLike: { "s3:prefix": `${litestreamKeyPrefix(appId)}/*` } },
         },
       ],
     });
     const r = await sts!.send(
       new AssumeRoleCommand({
         RoleArn: dataRoleArn!,
-        RoleSessionName: `deploy-${deploymentId.slice(0, 8)}`,
+        RoleSessionName: `deploy-${appId.slice(0, 8)}`,
         Policy: policy,
         DurationSeconds: DATA_CREDS_TTL_SEC,
       }),
@@ -209,8 +221,8 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     return { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken };
   }
 
-  async function stageLitestream(deploymentId: string, id: string, endpoint: string): Promise<void> {
-    const creds = await mintDataCreds(deploymentId);
+  async function stageLitestream(appId: string, id: string, endpoint: string): Promise<void> {
+    const creds = await mintDataCreds(appId);
     const env = `AWS_ACCESS_KEY_ID=${creds.accessKeyId}\nAWS_SECRET_ACCESS_KEY=${creds.secretAccessKey}\nAWS_SESSION_TOKEN=${creds.sessionToken}\nAWS_REGION=${region}\n`;
     const config = [
       "dbs:",
@@ -218,7 +230,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       "    replicas:",
       "      - type: s3",
       `        bucket: ${dataBucket}`,
-      `        path: ${litestreamKeyPrefix(deploymentId)}`,
+      `        path: ${litestreamKeyPrefix(appId)}`,
       `        region: ${region}`,
       "",
     ].join("\n");
@@ -226,12 +238,12 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     await writeAbs(id, endpoint, LITESTREAM_CONFIG, Buffer.from(config));
   }
 
-  const litestreamStartScript = (deploymentId: string): string => {
+  const litestreamStartScript = (appId: string): string => {
     const fail = (code: number): string => `{ tail -c 400 ${shq(LITESTREAM_LOG)} >&2 2>/dev/null; exit ${code}; }`;
     return [
       `command -v litestream >/dev/null 2>&1 && command -v aws >/dev/null 2>&1 || exit 24`,
       `chmod 600 ${shq(LITESTREAM_ENV)} 2>/dev/null || true`,
-      `( set -a; . ${shq(LITESTREAM_ENV)}; set +a; litestream snapshots -config ${shq(LITESTREAM_CONFIG)} ${shq(DATA_DB)} && printf ok | aws s3 cp - s3://${dataBucket}/${litestreamKeyPrefix(deploymentId)}/.write-probe && aws s3 rm s3://${dataBucket}/${litestreamKeyPrefix(deploymentId)}/.write-probe ) >> ${shq(LITESTREAM_LOG)} 2>&1 || ${fail(23)}`,
+      `( set -a; . ${shq(LITESTREAM_ENV)}; set +a; litestream snapshots -config ${shq(LITESTREAM_CONFIG)} ${shq(DATA_DB)} && printf ok | aws s3 cp - s3://${dataBucket}/${litestreamKeyPrefix(appId)}/.write-probe && aws s3 rm s3://${dataBucket}/${litestreamKeyPrefix(appId)}/.write-probe ) >> ${shq(LITESTREAM_LOG)} 2>&1 || ${fail(23)}`,
       LIVE_REPLICATOR_PIDS,
       `for q in $(ls_pids); do kill -TERM "$q" 2>/dev/null || true; done`,
       `for i in $(seq 1 40); do [ -z "$(ls_pids)" ] && break; sleep 0.25; done`,
@@ -247,13 +259,13 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     ].join("\n");
   };
 
-  async function refreshLitestream(deploymentId: string, id: string, endpoint: string): Promise<void> {
-    await stageLitestream(deploymentId, id, endpoint);
-    const r = await execRaw(id, endpoint, litestreamStartScript(deploymentId), 120);
+  async function refreshLitestream(appId: string, id: string, endpoint: string): Promise<void> {
+    await stageLitestream(appId, id, endpoint);
+    const r = await execRaw(id, endpoint, litestreamStartScript(appId), 120);
     if (r.code !== 0) throw new Error(`litestream refresh failed (code ${r.code}): ${r.stderr.slice(0, 400)}`);
   }
 
-  async function snapshotData(deploymentId: string, id: string, endpoint: string): Promise<boolean> {
+  async function snapshotData(appId: string, id: string, endpoint: string): Promise<boolean> {
     if (!s3 || !dataBucket) return false;
     const tarPath = dataTarPath();
     const excl = `--exclude='./app.db' --exclude='./app.db-*' --exclude='./.app.db-litestream'`;
@@ -269,22 +281,24 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     const made = await execRaw(id, endpoint, script, 180);
     if (made.code === 3) return false;
     if (made.code === 4) {
-      swallow("aws-deploy: data snapshot skipped, /data over size cap", new Error(deploymentId));
+      swallow("aws-deploy: data snapshot skipped, /data over size cap", new Error(appId));
       return false;
     }
     if (made.code !== 0) throw new Error(`data snapshot tar failed (code ${made.code}): ${made.stderr.slice(0, 200)}`);
-    const tar = await readAbsBytes(id, endpoint, tarPath);
-    await execRaw(id, endpoint, `rm -f ${shq(tarPath)}`, 30).catch(() => {});
+    const tar = await readAbs(id, endpoint, tarPath);
+    await execRaw(id, endpoint, `rm -f ${shq(tarPath)}`, 30).catch(
+      swallowAs("aws-deploy: remove data snapshot tar", undefined),
+    );
     if (!tar?.length) throw new Error("data snapshot read-back empty");
-    await s3.send(new PutObjectCommand({ Bucket: dataBucket, Key: dataKeyFor(deploymentId), Body: tar }));
+    await s3.send(new PutObjectCommand({ Bucket: dataBucket, Key: dataKeyFor(appId), Body: tar }));
     return true;
   }
 
-  async function hydrateData(deploymentId: string, id: string, endpoint: string): Promise<void> {
+  async function hydrateData(appId: string, id: string, endpoint: string): Promise<void> {
     if (!s3 || !dataBucket) return;
     let tar: Uint8Array | null;
     try {
-      const got = await s3.send(new GetObjectCommand({ Bucket: dataBucket, Key: dataKeyFor(deploymentId) }));
+      const got = await s3.send(new GetObjectCommand({ Bucket: dataBucket, Key: dataKeyFor(appId) }));
       tar = (await got.Body?.transformToByteArray()) ?? null;
     } catch (e) {
       const code = (e as { name?: string })?.name ?? "";
@@ -311,7 +325,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     if (r.code !== 0) throw new Error(`data hydrate extract failed: ${r.stderr.slice(0, 200)}`);
   }
 
-  async function launchBody(deploymentId: string): Promise<{ id: string; endpoint: string }> {
+  async function launchBody(appId: string, alwaysOn?: boolean): Promise<{ id: string; endpoint: string }> {
     const image = await imageArn();
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -322,9 +336,13 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
           ingressNetworkConnectors: ingress,
           egressNetworkConnectors: egress,
           ...(opts.executionRoleArn ? { executionRoleArn: opts.executionRoleArn } : {}),
-          idlePolicy: { autoResumeEnabled: true, maxIdleDurationSeconds, suspendedDurationSeconds },
+          idlePolicy: {
+            autoResumeEnabled: true,
+            maxIdleDurationSeconds: alwaysOn ? maximumDurationInSeconds : maxIdleDurationSeconds,
+            suspendedDurationSeconds,
+          },
           maximumDurationInSeconds,
-          clientToken: `deploy-${deploymentId}-${Date.now()}-${attempt}`,
+          clientToken: `deploy-${appId}-${Date.now()}-${attempt}`,
         });
         const ready = await api.waitForState(run.microvmId, "RUNNING");
         const endpoint = run.endpoint ?? ready.endpoint;
@@ -339,25 +357,39 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     throw lastErr;
   }
 
-  async function ensureBody(d: Deployment): Promise<{ id: string; endpoint: string; fresh: boolean }> {
-    return launchQueue(d.id, async () => {
-      const stored = await store.get(d.id);
+  async function ensureBody(d: PublishedApp): Promise<{ id: string; endpoint: string; fresh: boolean }> {
+    return launchQueue(keyOf(d.id), async () => {
+      let stored = await store.get(d.id);
+      if (stored?.replacementMicrovmId) {
+        await api
+          .terminate(stored.replacementMicrovmId)
+          .catch((e) => swallow("aws-deploy: terminate orphaned replacement", e));
+        const { replacementMicrovmId: _, ...rest } = stored;
+        stored = rest;
+        await store.put(d.id, stored);
+      }
+      let next: { id: string; endpoint: string } | undefined;
       if (stored) {
         const desc = await api.tryGetMicrovm(stored.microvmId);
         const alive = desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING";
-        const stale = Date.now() - stored.createdAtMs > rotateAfterMs;
-        if (alive && !stale) {
-          await ensureRunning(stored.microvmId, stored.endpoint);
+        if (alive && !rotationDue(stored)) {
+          await ensureRunning(stored.microvmId, stored.endpoint, desc);
           return { id: stored.microvmId, endpoint: stored.endpoint, fresh: false };
         }
-        if (alive && stale) {
-          await ensureRunning(stored.microvmId, stored.endpoint).catch(() => {});
+        if (alive) {
+          next = await launchBody(d.id, d.alwaysOn);
+          const replacement = next;
+          await store.put(d.id, { ...stored, replacementMicrovmId: replacement.id });
+          await ensureRunning(stored.microvmId, stored.endpoint, desc).catch(
+            swallowAs("aws-deploy: keep old body running during replacement", undefined),
+          );
           const defer = async (
             label: string,
             e: unknown,
             extra: Partial<StoredDeployBody> = {},
           ): Promise<{ id: string; endpoint: string; fresh: boolean }> => {
             swallow(label, e);
+            await api.terminate(replacement.id).catch((e2) => swallow("aws-deploy: abandon replacement", e2));
             await store.put(d.id, { ...stored, rotateNotBeforeMs: Date.now() + 5 * 60_000, ...extra });
             return { id: stored.microvmId, endpoint: stored.endpoint, fresh: false };
           };
@@ -378,7 +410,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
           }
         }
       }
-      const body = await launchBody(d.id);
+      const body = next ?? (await launchBody(d.id, d.alwaysOn));
       try {
         await hydrateData(d.id, body.id, body.endpoint);
       } catch (e) {
@@ -399,7 +431,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
 
   async function checkoutBundle(id: string, endpoint: string, bundle: Uint8Array, commit: string): Promise<void> {
     const bundlePath = `/tmp/qm-deploy-${commit.slice(0, 12)}.bundle`;
-    const ref = `refs/deploy-commits/${commit}`;
+    const ref = deployCommitRef(commit);
     await writeAbs(id, endpoint, bundlePath, bundle);
     const script = [
       `trap ${shq(`rm -f ${bundlePath}`)} EXIT`,
@@ -412,7 +444,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       "git clean -ffd -e .qm-ready",
     ].join(" && ");
     const r = await execRaw(id, endpoint, script, 180);
-    if (r.code !== 0) throw new Error(`aws deploy git checkout failed: ${r.stderr.slice(0, 300)}`);
+    if (r.code !== 0) throw execFailure("aws deploy git checkout", r);
   }
 
   async function writeFiles(
@@ -424,17 +456,12 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     for (const f of files) await writeAbs(id, endpoint, posixJoin(root, normalizeRelPath(f.path)), bytes(f.data));
   }
 
-  async function startApp(id: string, endpoint: string, version: DeploymentVersion): Promise<void> {
-    const envExports = Object.entries(version.env ?? {})
-      .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-      .map(([k, v]) => `export ${k}=${shq(v)}`)
-      .join("; ");
+  async function startApp(d: PublishedApp, id: string, endpoint: string, version: AppVersion): Promise<void> {
+    const envExports = exportEnv(appEnv(version.env));
     const inner = `cd ${shq(APP_DIR)}; ${version.entrypoint}`;
     const script = [
-      LISTENING_ON_APP_PORT(appPort),
-      `old=$(cat ${shq(PID_PATH)} 2>/dev/null || true)`,
-      `if [ -n "$old" ]; then kill -TERM "-$old" 2>/dev/null || true; sleep 0.5; kill -KILL "-$old" 2>/dev/null || true; fi`,
-      `rm -f ${shq(PID_PATH)}`,
+      listeningOn(appPort),
+      STOP_APP,
       `for i in $(seq 1 ${APP_PORT_RELEASE_TICKS}); do listening || break; sleep 0.25; done`,
       `listening && exit ${EXIT_APP_PORT_HELD}`,
       ...(s3 ? [`mkdir -p ${shq(DATA_DIR)}`] : []),
@@ -442,7 +469,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       `export PORT=${appPort}`,
       ...(s3 ? [`export DATA_DIR=${shq(DATA_DIR)}`] : []),
       ...(envExports ? [envExports] : []),
-      `setsid sh -c ${shq(inner)} > ${shq(LOG_PATH)} 2>&1 & echo $! > ${shq(PID_PATH)}`,
+      appLaunch(inner, appPort),
     ].join("; ");
     const r = await execRaw(id, endpoint, script, APP_START_EXEC_TIMEOUT_SEC);
     if (r.code === EXIT_APP_PORT_HELD) {
@@ -450,40 +477,24 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         `port ${appPort} is still held by a process this body cannot account for, so the new version was not started`,
       );
     }
-    if (r.code !== 0) throw new Error(`aws deploy app start failed: ${r.stderr.slice(0, 300)}`);
-    await waitAppReady(id, endpoint);
-  }
-
-  async function waitAppReady(id: string, endpoint: string): Promise<void> {
-    const probe =
-      `pid=$(cat ${shq(PID_PATH)} 2>/dev/null || true); died=0; ` +
-      `end=$(( $(date +%s) + ${APP_READY_WINDOW_SEC} )); ` +
-      `while [ "$(date +%s)" -lt "$end" ]; do ` +
-      `curl -s --max-time 2 -o /dev/null http://127.0.0.1:${appPort}/ && exit 0; ` +
-      `kill -0 -"$pid" 2>/dev/null || died=1; ` +
-      `sleep 0.5; done; [ "$died" = 1 ] && exit ${EXIT_APP_EXITED}; exit 1`;
-    const r = await execRaw(id, endpoint, probe, APP_READY_EXEC_TIMEOUT_SEC);
-    if (r.code === 0) return;
-    const log = await execRaw(id, endpoint, `tail -c 2000 ${shq(LOG_PATH)} 2>/dev/null || true`, 30)
-      .then((out) => `${out.stdout}${out.stderr}`.trim())
-      .catch(() => "");
-    const why =
-      r.code === EXIT_APP_EXITED
-        ? `the version's entrypoint exited without binding port ${appPort}`
-        : `app never listened on port ${appPort} within ${APP_READY_WINDOW_SEC}s`;
-    throw new Error(why + (log ? `; last output from the entrypoint:\n${log}` : "; the entrypoint produced no output"));
+    if (r.code !== 0) throw execFailure("aws deploy app start", r);
+    await waitAppReady((script, timeoutSec) => execRaw(id, endpoint, script, timeoutSec), {
+      appPort,
+      windowSec: APP_READY_WINDOW_SEC,
+      report: appReporter(opts.onError, d, version.env),
+    });
   }
 
   async function materialize(
-    d: Deployment,
+    d: PublishedApp,
     id: string,
     endpoint: string,
     fresh: boolean,
-    version: DeploymentVersion,
-    input?: DeployReconcileInput,
+    version: AppVersion,
+    gitBundle?: Uint8Array,
   ): Promise<void> {
-    if (input?.gitBundle && version.commit) {
-      await checkoutBundle(id, endpoint, input.gitBundle, version.commit);
+    if (gitBundle && version.commit) {
+      await checkoutBundle(id, endpoint, gitBundle, version.commit);
     } else {
       await writeFiles(id, endpoint, APP_DIR, await readTree(version.snapshotDir, { tolerateMissing: true }));
     }
@@ -491,7 +502,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       await writeFiles(id, endpoint, HOME_DIR, await readTree(version.homeDir, { tolerateMissing: true }));
     await writeAbs(id, endpoint, READY_PATH, Buffer.from(`${version.commit ?? version.version}\n`));
     if (litestream) {
-      await launchQueue(d.id, async () => {
+      await launchQueue(keyOf(d.id), async () => {
         await stageLitestream(d.id, id, endpoint);
         const r = await execRaw(id, endpoint, `mkdir -p ${shq(DATA_DIR)}; ${litestreamStartScript(d.id)}`, 180);
         if (r.code !== 0) {
@@ -499,10 +510,12 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
           if (r.code === 24) {
             if (fresh) binariesMissingUntilMs = Date.now() + 10 * 60_000;
             msg =
-              "litestream/aws binaries missing from the MicroVM image — roll AWS_DEPLOY_IMAGE (aws/microvm-agent) before setting AWS_DEPLOY_DATA_ROLE_ARN";
+              "litestream/aws binaries missing from the MicroVM image — roll AWS_DEPLOY_IMAGE (cli/templates/aws/microvm-agent) before setting AWS_DEPLOY_DATA_ROLE_ARN";
           }
           if (fresh) {
-            await store.delete(d.id).catch((e) => swallow("aws-deploy: litestream-fail clear pointer", e));
+            await store
+              .deleteIf(d.id, (cur) => cur.microvmId === id)
+              .catch((e) => swallow("aws-deploy: litestream-fail clear pointer", e));
             await api.terminate(id).catch((e) => swallow("aws-deploy: litestream-fail terminate", e));
           } else {
             const cur = await store.get(d.id);
@@ -524,10 +537,10 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         if (cur) await store.put(d.id, { ...cur, dataCredsAtMs: Date.now() });
       });
     }
-    await startApp(id, endpoint, version);
+    await startApp(d, id, endpoint, version);
   }
 
-  async function endpointFor(d: Deployment, microvmId: string, endpoint: string): Promise<DeployEndpoint> {
+  async function endpointFor(d: PublishedApp, microvmId: string, endpoint: string): Promise<DeployEndpoint> {
     const token = await tokenFor(microvmId);
     const result: DeployEndpoint = {
       host: endpoint,
@@ -542,15 +555,21 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     return result;
   }
 
-  const resolveLive = async (d: Deployment, genCurrent: () => boolean): Promise<DeployEndpoint | null> => {
+  const resolveLive = async (
+    d: PublishedApp,
+    version: AppVersion,
+    genCurrent: () => boolean,
+  ): Promise<DeployEndpoint | null> => {
     const stored = await store.get(d.id);
     if (!stored) return null;
     try {
       const desc = await api.tryGetMicrovm(stored.microvmId);
       if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
         if (genCurrent()) {
-          resolveCache.delete(d.id);
-          await store.delete(d.id).catch((e) => swallow("aws-deploy: drop dead body pointer", e));
+          resolveCache.delete(keyOf(d.id));
+          await store
+            .deleteIf(d.id, (cur) => cur.microvmId === stored.microvmId)
+            .catch((e) => swallow("aws-deploy: drop dead body pointer", e));
         }
         return null;
       }
@@ -559,14 +578,18 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         !(stored.rotateNotBeforeMs && Date.now() < stored.rotateNotBeforeMs)
       )
         return null;
-      await ensureRunning(stored.microvmId, stored.endpoint);
+      await ensureRunning(stored.microvmId, stored.endpoint, desc);
+      const exec = (script: string, timeoutSec: number) =>
+        execRaw(stored.microvmId, stored.endpoint, script, timeoutSec);
+      const report = appReporter(opts.onError, d, version.env);
+      if (await appGone(exec, { appPort, report })) return null;
     } catch (e) {
       if (!(e instanceof AwsApiError && (e.status >= 500 || e.status === 429))) throw e;
     }
     if (s3 && Date.now() - (stored.lastSnapshotMs ?? 0) > snapshotIntervalMs) {
       void (async () => {
         const claim = (): Promise<StoredDeployBody | null> =>
-          launchQueue(d.id, async () => {
+          launchQueue(keyOf(d.id), async () => {
             const cur = await store.get(d.id);
             if (
               !cur ||
@@ -577,9 +600,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
             await store.put(d.id, { ...cur, lastSnapshotMs: Date.now() });
             return cur;
           });
-        const cur = advisoryLock.tryWithLock
-          ? await advisoryLock.tryWithLock(`deploy:${d.id}`, claim)
-          : await advisoryLock.withLock(`deploy:${d.id}`, claim);
+        const cur = await advisoryLock.tryWithLock(`deploy:${d.id}`, claim);
         if (cur) await snapshotData(d.id, cur.microvmId, cur.endpoint);
       })().catch((e) => swallow("aws-deploy: periodic data snapshot", e));
     }
@@ -596,7 +617,9 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
           await refreshLitestream(d.id, cur.microvmId, cur.endpoint);
           await store.put(d.id, { ...cur, dataCredsAtMs: Date.now() });
         } catch (e) {
-          await store.put(d.id, { ...cur, dataCredsAtMs: failureBackoffStamp() }).catch(() => {});
+          await store
+            .put(d.id, { ...cur, dataCredsAtMs: failureBackoffStamp() })
+            .catch(swallowAs("aws-deploy: stamp litestream creds backoff", undefined));
           throw e;
         }
       }).catch((e) => swallow("aws-deploy: litestream creds refresh", e));
@@ -604,51 +627,102 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     return endpointFor(d, stored.microvmId, stored.endpoint);
   };
 
-  const place = async (
-    d: Deployment,
-    version: DeploymentVersion,
-    input?: DeployReconcileInput,
-  ): Promise<DeployEndpoint> => {
+  const place = async (d: PublishedApp, version: AppVersion, gitBundle?: Uint8Array): Promise<DeployEndpoint> => {
     ensureConfigured();
     if (litestream && Date.now() < binariesMissingUntilMs)
       throw new Error(
         "litestream/aws binaries missing from the MicroVM image (rechecking every 10 min) — roll AWS_DEPLOY_IMAGE",
       );
     const body = await ensureBody(d);
-    await materialize(d, body.id, body.endpoint, body.fresh, version, input);
-    bumpResolveGen(d.id);
+    await materialize(d, body.id, body.endpoint, body.fresh, version, gitBundle);
+    bumpResolveGen(keyOf(d.id));
     return endpointFor(d, body.id, body.endpoint);
   };
 
   return {
-    profile: { managedScaleToZero: true, inPlaceReconcile: true, ...(s3 ? { dataDir: DATA_DIR } : {}) },
+    profile: {
+      managedScaleToZero: true,
+      maxAppBytes: MAX_APP_BYTES,
+      ...(s3 ? { dataDir: DATA_DIR } : {}),
+    },
 
     apply: (d, version) => place(d, version),
 
-    reconcile: (d, version, input) => place(d, version, input),
+    async rotationDue(d): Promise<boolean> {
+      const stored = await store.get(d.id);
+      return !!stored && rotationDue(stored);
+    },
 
-    async resolveEndpoint(d, _version): Promise<DeployEndpoint | null> {
-      const cached = resolveCache.get(d.id);
-      if (cached && Date.now() < cached.untilMs) return cached.endpoint;
-      const inflight = inflightResolves.get(d.id);
-      if (inflight) return inflight;
-      const gen = resolveGens.get(d.id) ?? 0;
-      const genCurrent = (): boolean => (resolveGens.get(d.id) ?? 0) === gen;
-      const resolve = resolveLive(d, genCurrent)
-        .then((endpoint) => {
-          if (endpoint && genCurrent()) {
-            if (resolveCache.size > 500) {
-              for (const [k, v] of resolveCache) if (Date.now() >= v.untilMs) resolveCache.delete(k);
+    applyBundle: (d, version, gitBundle) => place(d, version, gitBundle),
+
+    async liveEdit(d, version, edit): Promise<boolean> {
+      ensureConfigured();
+      const stored = await store.get(d.id);
+      const desc = stored ? await api.tryGetMicrovm(stored.microvmId) : null;
+      if (!stored || !desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") return false;
+      await ensureRunning(stored.microvmId, stored.endpoint, desc);
+      await Promise.all(
+        edit.files.map((f) =>
+          writeAbs(stored.microvmId, stored.endpoint, posixJoin(APP_DIR, normalizeRelPath(f.path)), f.data),
+        ),
+      );
+      const executables = edit.files.filter((f) => f.mode === "100755").map((f) => f.path);
+      if (executables.length) {
+        const paths = executables.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
+        const r = await execRaw(stored.microvmId, stored.endpoint, `chmod +x ${paths}`, 30);
+        if (r.code !== 0) throw execFailure("aws live edit chmod", r);
+      }
+      if (edit.deletedPaths.length) {
+        const paths = edit.deletedPaths.map((p) => shq(posixJoin(APP_DIR, normalizeRelPath(p)))).join(" ");
+        const r = await execRaw(stored.microvmId, stored.endpoint, `rm -f ${paths}`, 30);
+        if (r.code !== 0) throw execFailure("aws live edit delete", r);
+      }
+      if (edit.restart) await startApp(d, stored.microvmId, stored.endpoint, version);
+      return true;
+    },
+
+    async resolveEndpoint(d, version): Promise<DeployEndpoint | null> {
+      const gen = resolveGens.get(keyOf(d.id)) ?? 0;
+      const genCurrent = (): boolean => (resolveGens.get(keyOf(d.id)) ?? 0) === gen;
+      const revalidate = (): Promise<DeployEndpoint | null> => {
+        const inflight = inflightResolves.get(keyOf(d.id));
+        if (inflight) return inflight;
+        const resolve = resolveLive(d, version, genCurrent)
+          .then((endpoint) => {
+            if (!genCurrent()) return endpoint;
+            if (!endpoint) {
+              resolveCache.delete(keyOf(d.id));
+              return endpoint;
             }
-            resolveCache.set(d.id, { endpoint, untilMs: Date.now() + RESOLVE_CACHE_MS });
-          }
-          return endpoint;
-        })
-        .finally(() => {
-          if (inflightResolves.get(d.id) === resolve) inflightResolves.delete(d.id);
-        });
-      inflightResolves.set(d.id, resolve);
-      return resolve;
+            if (resolveCache.size > 500) {
+              for (const [k, v] of resolveCache) if (Date.now() - v.usedMs >= awakeForMs) resolveCache.delete(k);
+            }
+            resolveCache.set(keyOf(d.id), { endpoint, checkedMs: Date.now(), usedMs: Date.now() });
+            return endpoint;
+          })
+          .finally(() => {
+            if (inflightResolves.get(keyOf(d.id)) === resolve) inflightResolves.delete(keyOf(d.id));
+          });
+        inflightResolves.set(keyOf(d.id), resolve);
+        return resolve;
+      };
+      const cached = resolveCache.get(keyOf(d.id));
+      const samePlacement = !d.endpoint || d.endpoint.host === cached?.endpoint.host;
+      if (cached && samePlacement && Date.now() - cached.usedMs < awakeForMs) {
+        cached.usedMs = Date.now();
+        if (Date.now() - cached.checkedMs >= RESOLVE_CACHE_MS)
+          void revalidate().catch((e) => swallow("aws-deploy: background revalidate", e));
+        return cached.endpoint;
+      }
+      return revalidate();
+    },
+
+    async park(d): Promise<void> {
+      if (d.alwaysOn) return;
+      const stored = await store.get(d.id);
+      if (!stored) return;
+      resolveCache.delete(keyOf(d.id));
+      await api.suspend(stored.microvmId);
     },
 
     async logs(d, opts): Promise<string | null> {
@@ -656,18 +730,14 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
       const stored = await store.get(d.id);
       if (!stored) return null;
       await ensureRunning(stored.microvmId, stored.endpoint);
-      const lines = Math.max(1, Math.min(2000, Math.floor(opts.tailLines)));
-      const r = await execRaw(
-        stored.microvmId,
-        stored.endpoint,
-        `tail -n ${lines} ${shq(LOG_PATH)} 2>/dev/null || true`,
-        30,
+      return appLogs(
+        (script, timeoutSec) => execRaw(stored.microvmId, stored.endpoint, script, timeoutSec),
+        opts.tailLines,
       );
-      return r.stdout;
     },
 
     async destroy(d): Promise<void> {
-      bumpResolveGen(d.id);
+      bumpResolveGen(keyOf(d.id));
       const stored = await store.get(d.id);
       if (stored) {
         await api.terminate(stored.microvmId).catch((e) => swallow("aws-deploy: destroy terminate", e));

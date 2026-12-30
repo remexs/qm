@@ -1,7 +1,12 @@
-import { t } from "../util/i18n.ts";
-import { errMessage } from "../util/errors.ts";
-import { sleep } from "./util.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
+import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
+import { canonicalScopeId, type ConversationKind, type WornPersona } from "../types.ts";
+import { emojiNameOf } from "./emoji-map.ts";
+import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
+import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
+import { slackRetryAfterMs } from "./payloads.ts";
 
 export interface SlackReplyArgs {
   channel: string;
@@ -17,6 +22,7 @@ export interface SlackReplyArgs {
 export interface BotIdentityOverride {
   username?: string;
   icon_emoji?: string;
+  icon_url?: string;
 }
 
 export function botIdentityFromEnv(env: Record<string, string | undefined>): BotIdentityOverride {
@@ -28,24 +34,81 @@ export function botIdentityFromEnv(env: Record<string, string | undefined>): Bot
   };
 }
 
-let defaultIdentity: BotIdentityOverride = {};
+const defaultIdentity: { identity: BotIdentityOverride } = { identity: {} };
 export function setDefaultBotIdentity(identity: BotIdentityOverride | undefined): void {
-  defaultIdentity = identity ?? {};
+  defaultIdentity.identity = identity ?? {};
 }
 
-export function botIdentityArgs(): BotIdentityOverride {
-  const id = defaultIdentity;
+function slackEmojiName(icon: WornPersona["icon"]): string | undefined {
+  if (icon?.kind === "custom") return icon.name;
+  if (icon?.kind === "emoji") return emojiNameOf(icon.value);
+  return undefined;
+}
+
+export function botIdentityArgs(
+  persona: WornPersona | undefined,
+  appPersonaId: string | undefined,
+): BotIdentityOverride {
+  if (appPersonaId) return {};
+  const id = defaultIdentity.identity;
+  const username = persona?.name.trim() || id.username;
+  if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };
+  const personaEmoji = slackEmojiName(persona?.icon);
+  const icon_emoji = personaEmoji ? `:${personaEmoji}:` : id.icon_emoji;
   return {
-    ...(id.username ? { username: id.username } : {}),
-    ...(id.icon_emoji ? { icon_emoji: id.icon_emoji } : {}),
+    ...(username ? { username } : {}),
+    ...(icon_emoji ? { icon_emoji } : {}),
   };
+}
+
+export function originContext(opts: {
+  persona?: WornPersona;
+  appPersonaId: string | undefined;
+  chatWebUrl?: string;
+  source?: { page: "crons" | "webhooks"; id: string; title?: string };
+}): Record<string, unknown> | undefined {
+  const base = trimTrailingSlashes(opts.chatWebUrl?.trim() ?? "");
+  const linked = (name: string, path: string): string => {
+    const label = escapeSlackText(name);
+    return base ? `<${base}/${path}|${label}>` : label;
+  };
+  const origin =
+    opts.persona && opts.persona.id !== opts.appPersonaId
+      ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
+      : [];
+  const answered = origin.length && opts.source?.page !== "crons";
+  const parts = answered ? [`Answered as ${origin.join(" in ")}`] : [];
+  if (base && opts.source) {
+    const title = escapeSlackText(opts.source.title?.trim() || (opts.source.page === "crons" ? "Cron" : "Webhook"));
+    parts.push(`${title} · <${base}/${opts.source.page}/${encodeURIComponent(opts.source.id)}|Settings>`);
+  }
+  return parts.length ? { type: "mrkdwn", text: parts.join(" · "), verbatim: true } : undefined;
+}
+
+export type SurfaceMessageReader = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[]>;
+
+export async function personaContinues(
+  read: SurfaceMessageReader | undefined,
+  at: { channel: string; threadTs?: string; before?: string },
+  persona: WornPersona | undefined,
+): Promise<boolean> {
+  if (!read || !persona) return false;
+  const own = { self: true, limit: 1, ...(at.before ? { before: at.before } : {}) };
+  const previous = async (): Promise<CachedMessage | undefined> => {
+    const [reply] = await read(at.channel, { ...own, sub: at.threadTs ?? null });
+    if (reply || !at.threadTs) return reply;
+    return (await read(at.channel, { ...own, at: at.threadTs }))[0];
+  };
+  const last = await previous().catch(swallowAs("slack: previous persona lookup", undefined));
+  const name = botIdentityArgs(persona, undefined).username;
+  return name !== undefined && last?.authorName === name;
 }
 
 export function slackReplyArgs(
   channel: string,
   text: string,
   threadTs: string | undefined,
-  opts: { threadOnly?: boolean; unfurlLinks?: boolean } = {},
+  opts: { threadOnly?: boolean; unfurlLinks?: boolean; persona?: WornPersona; appPersonaId: string | undefined },
 ): SlackReplyArgs {
   return {
     channel,
@@ -53,39 +116,56 @@ export function slackReplyArgs(
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && opts.threadOnly ? { reply_broadcast: false as const } : {}),
     ...(opts.unfurlLinks !== undefined ? { unfurl_links: opts.unfurlLinks, unfurl_media: opts.unfurlLinks } : {}),
-    ...botIdentityArgs(),
+    ...botIdentityArgs(opts.persona, opts.appPersonaId),
   };
 }
 
-export function scopeSurfaceUrl(webUiPublicUrl: string | undefined, scopeId: string): string | undefined {
-  const base = (webUiPublicUrl ?? "").trim().replace(/\/+$/, "");
+export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
+  const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
-  const personal = /^personal:([^@]+)@/.exec(scopeId);
-  if (personal?.[1] && /^[a-z0-9._-]+$/i.test(personal[1])) return `${base}/projects/${personal[1].toLowerCase()}`;
-  const shared = /^(channel|group):(.+)$/.exec(scopeId);
-  if (shared?.[1] && shared[2]) return `${base}/projects/${shared[1]}/${encodeURIComponent(shared[2])}`;
-  return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
+  return `${base}/contexts?scope=${encodeURIComponent(canonicalScopeId(scopeId))}`;
 }
 
-export function channelSurfaceUrl(webUiPublicUrl: string | undefined, channelId: string): string | undefined {
-  return scopeSurfaceUrl(webUiPublicUrl, `channel:${channelId}`);
+export function slackPersonaReplyArgs(
+  channel: string,
+  text: string,
+  replyThreadTs: string | undefined,
+  opts: {
+    threadOnly?: boolean;
+    unfurlLinks?: boolean;
+    persona?: WornPersona;
+    appPersonaId: string | undefined;
+    chatWebUrl?: string;
+    footer?: Array<Record<string, unknown>>;
+    hideOrigin?: boolean;
+  },
+): PostMessageArgs {
+  const origin =
+    opts.persona && !opts.hideOrigin
+      ? originContext({ persona: opts.persona, appPersonaId: opts.appPersonaId, chatWebUrl: opts.chatWebUrl })
+      : undefined;
+  const footer = [...(opts.footer ?? []), ...(origin ? [origin] : [])];
+  return {
+    ...slackReplyArgs(channel, text, replyThreadTs, opts),
+    ...(footer.length ? { blocks: blocksWithContext(text, footer) } : {}),
+  };
+}
+
+export function channelSurfaceUrl(chatWebUrl: string | undefined, channelId: string): string | undefined {
+  return scopeSurfaceUrl(chatWebUrl, `channel:${channelId}`);
 }
 
 export function channelWelcomeMessage(surfaceUrl: string | undefined): string {
   if (!surfaceUrl) {
-    return "Hi! I'm the agent for this channel. Mention me and I'll help out — scheduled jobs, skills, files, and apps I run here are shared with everyone in the channel.";
+    return "QM here, ready to assist.";
   }
-  return `Hi! I'm the agent for this channel. Everyone here can see and manage what I'm doing — scheduled jobs, skills, files, and apps — on this channel's shared page: ${surfaceUrl}`;
+  return `QM here, ready to assist. Access my data and channel settings <${surfaceUrl}|here>.`;
 }
 
-export function surfaceHeaderText(
-  facts: { agentLabel?: string; modelName?: string },
-  projectUrl: string | undefined,
-): string | undefined {
-  const agent = (facts.agentLabel ?? "").trim();
+export function surfaceHeaderText(facts: { modelName?: string }, projectUrl: string | undefined): string | undefined {
   const model = (facts.modelName ?? "").trim();
   const url = (projectUrl ?? "").trim();
-  const modelText = model ? `${agent ? `${agent} ${t("is using")}` : t("Using")} ${model} here.` : "";
+  const modelText = model ? `Using ${model} here.` : "";
   const link = url ? `<${url}|More settings>` : "";
   return [modelText, link].filter(Boolean).join(" ") || undefined;
 }
@@ -148,9 +228,10 @@ export function findHeaderPin(
 const HEADER_PIN_OFF = "<surface-header-off>";
 
 export function createSurfaceHeaderEnsurer(opts: {
+  appPersonaId?: string;
   headerFacts(scope: string): Promise<{ agentLabel?: string; modelName: string }>;
   channelPinEnabled?(scope: string): Promise<boolean>;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   ids: { botUserId: string };
   maxTracked?: number;
 }): (
@@ -173,10 +254,7 @@ export function createSurfaceHeaderEnsurer(opts: {
     inFlight.add(channel);
     void (async () => {
       try {
-        const desired = surfaceHeaderText(
-          await opts.headerFacts(scopeId),
-          scopeSurfaceUrl(opts.webUiPublicUrl, scopeId),
-        );
+        const desired = surfaceHeaderText(await opts.headerFacts(scopeId), scopeSurfaceUrl(opts.chatWebUrl, scopeId));
         if (!desired) return;
         const enabled = kind === "dm" || ((await opts.channelPinEnabled?.(scopeId)) ?? false);
         const goal = enabled ? desired : HEADER_PIN_OFF;
@@ -198,7 +276,7 @@ export function createSurfaceHeaderEnsurer(opts: {
               await client.chat.update({ channel, ts: pinned.ts, text: desired });
           } else if (ensureOpts?.pinNew) {
             const posted = await client.chat.postMessage(
-              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false }),
+              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false, appPersonaId: opts.appPersonaId }),
             );
             if (posted.ts) await client.pins.add({ channel, timestamp: posted.ts });
           }
@@ -229,36 +307,35 @@ export async function onBotJoinedChannel(opts: {
   channel: string | undefined;
   joinerUserId: string | undefined;
   botUserId: string;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   syncDirectory: () => Promise<void>;
   ensureHeader?: (channel: string) => void;
 }): Promise<void> {
-  const { client, channel, joinerUserId, botUserId, webUiPublicUrl, syncDirectory, ensureHeader } = opts;
+  const { client, channel, joinerUserId, botUserId, chatWebUrl, syncDirectory, ensureHeader } = opts;
   if (!channel || !joinerUserId || joinerUserId !== botUserId) return;
-  const surfaceUrl = channelSurfaceUrl(webUiPublicUrl, channel);
+  const surfaceUrl = channelSurfaceUrl(chatWebUrl, channel);
   try {
     const info = (await client.conversations.info({ channel })).channel;
     if (!isExternallyShared(info)) {
       await client.chat.postMessage(
-        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, { unfurlLinks: false }),
+        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, {
+          unfurlLinks: false,
+          appPersonaId: undefined,
+        }),
       );
       ensureHeader?.(channel);
     }
-  } catch {
-    void 0;
+  } catch (err) {
+    reportFailure("slack: channel welcome", err, channel);
   }
-  try {
-    await syncDirectory();
-  } catch {
-    void 0;
-  }
+  await syncDirectory().catch(reportFailureAs("slack: directory sync after channel join", undefined, channel));
 }
 
 export function encodeDeliveryTarget(channel: string, threadTs?: string): string {
   return threadTs ? `${channel}:${threadTs}` : channel;
 }
 
-async function slackUserIdFor(client: any, principalId: string): Promise<string> {
+export async function slackUserIdFor(client: any, principalId: string): Promise<string> {
   if (!principalId.includes("@")) return principalId;
   const res = (await client.users.lookupByEmail({ email: principalId })) as { user?: { id?: string } };
   const id = res?.user?.id;
@@ -282,7 +359,7 @@ export function parseDeliveryTarget(target: string): { channel: string; threadTs
 }
 
 export function deliveryCandidatesFor(
-  kind: "dm" | "channel" | "group",
+  kind: ConversationKind,
   channel: string,
   replyThreadTs: string | undefined,
   channelName: string | undefined,
@@ -299,6 +376,7 @@ export function deliveryCandidatesFor(
 
 const DELIVERY_MAX_ATTEMPTS = 5;
 const DELIVERY_MAX_TRACKED = 1000;
+const DELIVERY_GIVEUP_RETRY_MS = 5 * 60_000;
 
 export interface DeliveryTracker {
   givenUp(id: string): boolean;
@@ -316,15 +394,24 @@ function capMap<K, V>(map: Map<K, V>, max: number): void {
   }
 }
 
-export function createDeliveryTracker(opts: { maxAttempts?: number; maxTracked?: number } = {}): DeliveryTracker {
+export function createDeliveryTracker(
+  opts: { maxAttempts?: number; maxTracked?: number; giveUpRetryMs?: number } = {},
+): DeliveryTracker {
   const maxAttempts = opts.maxAttempts ?? DELIVERY_MAX_ATTEMPTS;
   const maxTracked = opts.maxTracked ?? DELIVERY_MAX_TRACKED;
+  const giveUpRetryMs = opts.giveUpRetryMs ?? DELIVERY_GIVEUP_RETRY_MS;
   const failures = new Map<string, number>();
   const posted = new Map<string, { ackBody?: unknown }>();
-  const dead = new Map<string, true>();
+
+  const dead = new Map<string, number>();
   return {
     givenUp(id) {
-      return dead.has(id);
+      const until = dead.get(id);
+      if (until === undefined) return false;
+      if (Date.now() < until) return true;
+      dead.delete(id);
+      console.error(`[slack-plugin] delivery ${id} give-up window expired — retrying delivery`);
+      return false;
     },
     posted(id) {
       return posted.get(id);
@@ -336,7 +423,7 @@ export function createDeliveryTracker(opts: { maxAttempts?: number; maxTracked?:
         if (oldest === undefined) break;
         posted.delete(oldest);
         failures.delete(oldest);
-        dead.set(oldest, true);
+        dead.set(oldest, Date.now() + giveUpRetryMs);
         capMap(dead, maxTracked);
       }
     },
@@ -344,8 +431,7 @@ export function createDeliveryTracker(opts: { maxAttempts?: number; maxTracked?:
       const count = (failures.get(id) ?? 0) + 1;
       if (count >= maxAttempts) {
         failures.delete(id);
-        posted.delete(id);
-        dead.set(id, true);
+        dead.set(id, Date.now() + giveUpRetryMs);
         capMap(dead, maxTracked);
         return true;
       }
@@ -356,6 +442,7 @@ export function createDeliveryTracker(opts: { maxAttempts?: number; maxTracked?:
     clear(id) {
       failures.delete(id);
       posted.delete(id);
+      dead.delete(id);
     },
   };
 }
@@ -376,6 +463,7 @@ export async function deliverWithRetry(opts: {
       tracker.markPosted(id, ackBody ?? undefined);
       postedState = tracker.posted(id);
     } catch (err) {
+      if (slackRetryAfterMs(err) !== undefined) throw err;
       opts.onError("post", err, tracker.recordFailure(id));
       return;
     }
@@ -392,8 +480,17 @@ export interface PostMessageArgs {
   channel: string;
   text?: string;
   thread_ts?: string;
-  metadata?: { event_type: string; event_payload: Record<string, unknown> };
+  metadata?: DeliveryMetadata;
   [key: string]: unknown;
+}
+
+export interface DeliveryMetadata {
+  event_type: string;
+  event_payload: Record<string, unknown>;
+}
+
+export function deliveryMetadata(idempotencyKey: string): DeliveryMetadata {
+  return { event_type: "qm_delivery", event_payload: { idempotency_key: idempotencyKey } };
 }
 export interface PostVerifyClient {
   chat: { postMessage(args: PostMessageArgs): Promise<unknown> };
@@ -418,75 +515,158 @@ export interface PostVerifyClient {
   };
 }
 
-async function findPostedByKey(
+export async function findInConversation<T>(
+  readPage: (cursor: string | undefined) => Promise<unknown>,
+  pick: (page: unknown) => T | undefined,
+): Promise<T | undefined> {
+  let cursor: string | undefined;
+  do {
+    const page = await readPage(cursor);
+    const hit = pick(page);
+    if (hit !== undefined) return hit;
+    cursor =
+      (page as { response_metadata?: { next_cursor?: string } }).response_metadata?.next_cursor?.trim() || undefined;
+  } while (cursor);
+  return undefined;
+}
+
+export async function findPostedByKey(
   client: PostVerifyClient,
   args: PostMessageArgs,
   idempotencyKey: string,
   oldest: string,
 ): Promise<{ ts: string; channel: string } | undefined> {
   const channel = args.channel;
-  let cursor: string | undefined;
-  do {
-    const paging = {
-      channel,
-      limit: 100,
-      include_all_metadata: true,
-      oldest,
-      inclusive: true,
-      ...(cursor ? { cursor } : {}),
-    };
-    const scan = args.thread_ts
-      ? await client.conversations.replies({ ...paging, ts: args.thread_ts })
-      : await client.conversations.history(paging);
-    const page = scan as {
-      messages?: Array<{
-        ts?: string;
-        metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } };
-      }>;
-      response_metadata?: { next_cursor?: string };
-    };
-    const hit = (page.messages ?? []).find(
-      (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
-    );
-    if (hit?.ts) return { ts: String(hit.ts), channel };
-    cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-  } while (cursor);
-  return undefined;
+  type Posted = { ts?: string; metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } } };
+  const ts = await findInConversation(
+    (cursor) => {
+      const paging = {
+        channel,
+        limit: 100,
+        include_all_metadata: true,
+        oldest,
+        inclusive: true,
+        ...(cursor ? { cursor } : {}),
+      };
+      return args.thread_ts
+        ? client.conversations.replies({ ...paging, ts: args.thread_ts })
+        : client.conversations.history(paging);
+    },
+    (page) =>
+      ((page as { messages?: Posted[] }).messages ?? []).find(
+        (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
+      )?.ts,
+  );
+  return ts ? { ts: String(ts), channel } : undefined;
+}
+
+export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {
+  const bounds: number[] = [];
+  if (typeof createdAt === "number") bounds.push(createdAt / 1000 - 60);
+  const editRefSec = Number(editRef);
+  if (editRef && Number.isFinite(editRefSec)) bounds.push(editRefSec - 5);
+  return bounds.length ? String(Math.min(...bounds)) : undefined;
+}
+
+export const SLACK_TEXT_LIMIT = 40000;
+
+export const SLACK_POST_SPLIT_LIMIT = 3_800;
+
+export interface PostedPart {
+  ts: string | undefined;
+  channel: string;
+  reused?: boolean;
+  text: string;
+}
+
+function splitPostKey(idempotencyKey: string, partIndex: number): string {
+  return partIndex === 0 ? idempotencyKey : `${idempotencyKey}#p${partIndex + 1}`;
+}
+
+const SLACK_MESSAGE_BLOCKS_MAX = 50;
+
+export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
+  const fullText = typeof args.text === "string" ? args.text : "";
+  if (Array.isArray(args.blocks) && args.blocks.length > SLACK_MESSAGE_BLOCKS_MAX) {
+    const batches: PostMessageArgs[] = [];
+    for (let offset = 0; offset < args.blocks.length; offset += SLACK_MESSAGE_BLOCKS_MAX) {
+      const blocks = args.blocks.slice(offset, offset + SLACK_MESSAGE_BLOCKS_MAX);
+      const text = blocks
+        .filter((block) => block.type === "section" && typeof block.text?.text === "string")
+        .map((block) => block.text.text)
+        .join("\n");
+      batches.push({
+        ...args,
+        blocks,
+        text: text.length > SLACK_TEXT_LIMIT - 1_000 ? safeClip(text, SLACK_TEXT_LIMIT - 1_000) : text,
+      });
+    }
+    return batches;
+  }
+  if (!args.blocks && fullText.length > SLACK_POST_SPLIT_LIMIT) {
+    return safeChunks(fullText, SLACK_POST_SPLIT_LIMIT).map((text) => ({ ...args, text }));
+  }
+  if (args.blocks && fullText.length > SLACK_TEXT_LIMIT - 1_000) {
+    return [{ ...args, text: safeClip(fullText, SLACK_TEXT_LIMIT - 1_000) }];
+  }
+  return [args];
 }
 
 export async function postWithVerify(
   client: PostVerifyClient,
   args: PostMessageArgs,
   idempotencyKey: string,
-  opts?: { attempts?: number; verifyFirst?: boolean; verifyOldest?: string },
-): Promise<{ ts: string; channel: string }> {
+  opts?: { attempts?: number; verifyFirst?: boolean; verifyOldest?: string; verifyBestEffort?: boolean },
+): Promise<{ ts: string | undefined; channel: string; reused?: boolean; parts?: PostedPart[] }> {
+  const batched = batchPostMessageArgs(args);
+  if (batched.length > 1) {
+    const batches = batched;
+    const parts: PostedPart[] = [];
+    for (const [i, batch] of batches.entries()) {
+      const text = batch.text ?? "";
+      const res = await postWithVerify(client, batch, splitPostKey(idempotencyKey, i), {
+        ...opts,
+        verifyFirst: true,
+        verifyBestEffort: !opts?.verifyFirst,
+      });
+      parts.push({
+        ts: res.ts,
+        channel: res.channel,
+        ...(res.reused !== undefined ? { reused: res.reused } : {}),
+        text,
+      });
+    }
+    const first = parts[0]!;
+    return {
+      ts: first.ts,
+      channel: first.channel,
+      ...(parts.every((p) => p.reused) ? { reused: true } : {}),
+      parts,
+    };
+  }
+  args = batched[0]!;
   const maxAttempts = opts?.attempts ?? 3;
   const verifyOldest = opts?.verifyOldest ?? String((Date.now() - 5_000) / 1000);
-  args.metadata = { event_type: "qm_delivery", event_payload: { idempotency_key: idempotencyKey } };
+  args.metadata = deliveryMetadata(idempotencyKey);
   if (opts?.verifyFirst) {
-    const found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);
-    if (found) return found;
+    const found = opts.verifyBestEffort
+      ? await findPostedByKey(client, args, idempotencyKey, verifyOldest).catch(swallowAs("slack: part verify", null))
+      : await findPostedByKey(client, args, idempotencyKey, verifyOldest);
+    if (found) return { ...found, reused: true };
   }
   let lastErr: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const res = (await client.chat.postMessage(args)) as { ts?: string; channel?: string };
-      return { ts: String(res.ts), channel: String(res.channel ?? args.channel) };
+      return { ts: res.ts === undefined ? undefined : String(res.ts), channel: String(res.channel ?? args.channel) };
     } catch (err) {
       lastErr = err;
       const code = (err as { code?: string }).code;
-      if (code === "slack_webapi_platform_error") throw err;
-      if (code === "slack_webapi_rate_limited_error") {
-        const retryAfter = (err as { retryAfter?: number }).retryAfter ?? 1;
-        await sleep(retryAfter * 1000);
-        continue;
-      }
-      let found: { ts: string; channel: string } | undefined;
-      try {
-        found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);
-      } catch {
+      if (code === "slack_webapi_platform_error" || slackRetryAfterMs(err) !== undefined) throw err;
+      const found = await findPostedByKey(client, args, idempotencyKey, verifyOldest).catch((verifyErr: unknown) => {
+        reportFailure("slack: verify after failed post", verifyErr);
         throw err;
-      }
+      });
       if (found) return found;
     }
   }

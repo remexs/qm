@@ -1,179 +1,44 @@
-import type { ModelProvider, ModelProviderAvailability } from "../model/pi-models.ts";
-import type { ModelCredentialStore } from "../model/model-credential-store.ts";
-import type { UserModelCredentialStore } from "../model/user-model-credential-store.ts";
-import type { CustomProviderStore } from "../model/custom-provider-store.ts";
-import type { McpServerStore } from "../mcp/mcp-server-store.ts";
-import type { McpToolService } from "../mcp/mcp-tool-service.ts";
-import type { ReplayDedupe } from "../auth/replay-dedupe.ts";
-import type { FetchLike, OAuthClientResolver } from "../connectors/oauth.ts";
-import type { ConsentLinkStore } from "../connectors/consent-link.ts";
-import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
-import type { AclStore } from "../acl/acl-store.ts";
-import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
-import type { EgressAuditSink } from "../admin/egress-audit-sink.ts";
+import type { INetworkModule } from "@azure/msal-node";
+import type { Core } from "../wiring.ts";
+import type { ApnsPush } from "../notifications/apns.ts";
+import type { WebEvents } from "./routes/web-events.ts";
+import type { WebShell } from "../web/shell.ts";
+import type { WebMeConfig } from "./routes/web-me.ts";
+import type { SlackWebClientFactory } from "../slack/web-client.ts";
+import type { ManagedSlack } from "../surfaces/slack-managed.ts";
+import type { FetchLike } from "../connectors/oauth.ts";
 import type { BrokerFetch } from "./credential-broker.ts";
 import type { GitHttpFetch } from "./git-http-broker.ts";
-import type { AdminService } from "../admin/admin-service.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
-import type { DurableMap } from "../persistence/durable-map.ts";
-import type { AuditLog } from "../audit/audit-log.ts";
-import type { ErrorLog } from "../admin/error-log.ts";
-import type { MetricsSink } from "../admin/metrics-sink.ts";
-import type { RunStore } from "../runs/run-store.ts";
-import type { WorkspaceStore } from "../workspace/workspace-store.ts";
-import type { FileArtifactStore } from "../files/file-artifact-store.ts";
-import type { MemoryService } from "../memory/memory-service.ts";
-import type { SandboxMigrationRunner } from "../sandbox/sandbox-migration-runner.ts";
-import type { EgressEnforcement, Sandbox } from "../sandbox/sandbox.ts";
-import type { EnvironmentStore } from "../environments/environment-store.ts";
-import type { Scheduler } from "../cron/scheduler.ts";
-import type { WebhookReceiver } from "../webhooks/webhook-receiver.ts";
-import type { IdentityService } from "../identity/identity-service.ts";
-import type { DeviceFlowCutoverStore } from "../credentials/device-flow-cutover.ts";
-import type {
-  ConnectorTokenStore,
-  Keychain,
-  KeychainAsk,
-  KeychainGrant,
-  ServiceCredentialStore,
-} from "../credentials/keychain.ts";
-import type { SecretDropStore } from "../credentials/secret-drop.ts";
-import type { DropResolution } from "../triggers/keychain-ask.ts";
-import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
+import type { AddressFetch } from "../util/network.ts";
 import type { ControlService } from "./control-service.ts";
-import type { CronStore } from "../cron/cron-store.ts";
-import type { ProcessRegistry } from "../processes/process-registry.ts";
-import type { BrowserSessionStore } from "../connectors/browser-session-store.ts";
-import type { DirectoryStore } from "../directory/directory-store.ts";
-import type { DeploymentLayerStore } from "../deployment/deployment-layer-store.ts";
-import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
-import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import type { ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
-import type { UiStateStore } from "../surfaces/ui-state.ts";
-import type { RateLimiter } from "../ratelimit/rate-limiter.ts";
-import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { SlackInstallationStore, SlackSocketAppIdReader } from "../surfaces/slack-installation.ts";
+import type { OpenAICredential } from "../voice/openai-credential.ts";
+import type { SlackSocketAppIdReader } from "../surfaces/slack-installation.ts";
 
-export interface ServerDeps {
-  production?: boolean;
-  allowUnauthenticatedCore?: boolean;
-  signingSecret?: string;
-  capabilitySecret?: string;
-  portalIdentitySecret?: string;
-  requireSignedPortalIdentity?: boolean;
+export interface ServerDeps extends Core {
+  requestBodyDeadlineMs?: number;
+  draining?: AbortSignal;
+  composioFetch?: typeof fetch;
+  openaiApiKey?: string;
+  openaiFederatedCredential?: OpenAICredential;
+  portalSession?: {
+    secret: string;
+    maxAgeSeconds: number;
+    apiOrigins?: ReadonlySet<string>;
+  };
+  web?: { events: WebEvents; me: WebMeConfig; shell: WebShell };
+  apns?: ApnsPush;
   control: ControlService;
-  replayDedupe?: ReplayDedupe;
-  connectorTokens?: ConnectorTokenStore;
-  slackInstallation?: SlackInstallationStore;
+  managedSlack?: ManagedSlack;
   slackInstallationFetch?: typeof fetch;
+  teamsNetworkClient?: INetworkModule;
+  slackWebClient?: SlackWebClientFactory;
   slackInstallationSocketAppId?: SlackSocketAppIdReader;
   slackEnvironmentState?: "absent" | "configured" | "partial";
   slackEnvBotToken?: string;
-  oauthStateSecret?: string;
+  slackEnvTenant?: string;
   oauthFetch?: FetchLike;
-  oauthEnv?: NodeJS.ProcessEnv;
-  resolveClient?: OAuthClientResolver;
-  consentLinks?: ConsentLinkStore;
-  apiBaseUrl?: string;
-  publicUrl?: string;
-  portalUrl?: string;
-  config?: ScopedConfigStore;
-  acl?: AclStore;
-  credentialUsage?: CredentialUsageSink;
-  deviceFlowCutover?: DeviceFlowCutoverStore;
-  egressAudit?: EgressAuditSink;
   brokerFetch?: BrokerFetch;
   gitHttpFetch?: GitHttpFetch;
-  baseModelDefault?: string;
-  modelProviders?: ModelProviderAvailability;
-  providerKeys?: ModelProviderAvailability;
-  modelCredentials?: ModelCredentialStore;
-  userModelCredentials?: UserModelCredentialStore;
-  mcpServers?: McpServerStore;
-  mcpToolService?: McpToolService;
+  itemImageFetch?: AddressFetch;
   modelCredentialFetch?: typeof fetch;
-  customProviders?: CustomProviderStore;
-  refreshCustomProviders?: () => Promise<void>;
-  brandingDefault?: OrgBranding;
-  harnessId?: string;
-  harnessCarriedModelAuth?: ModelProvider;
-  admin?: AdminService;
-  rateLimiter?: RateLimiter;
-  sessions?: SessionStore;
-  llmApiKeys?: DurableMap<LlmApiKeyRecord>;
-  externalApps?: DurableMap<ExternalAppRecord>;
-  externalAppKeys?: DurableMap<ExternalAppKeyRecord>;
-  llmBudgets?: DurableMap<LlmBudgetRecord>;
-  auditLog?: AuditLog;
-  errors?: ErrorLog;
-  metrics?: MetricsSink;
-  crons?: CronStore;
-  runs?: RunStore;
-  workspace?: WorkspaceStore;
-  files?: FileArtifactStore;
-  memory?: MemoryService;
-  sandboxBackend?: string;
-  egressDeclaredEnforcement?: EgressEnforcement;
-  egressEnforcement?: EgressEnforcement;
-  egressControlPlaneConfigured?: boolean;
-  sandboxMigration?: SandboxMigrationRunner;
-  sandbox?: Sandbox;
-  advisoryLock?: AdvisoryLock;
-  processes?: ProcessRegistry;
-  browserSessionStore?: BrowserSessionStore;
-  directory?: DirectoryStore;
-  ambientJudgments?: AmbientJudgmentStore;
-  ackEmojiPicks?: AckEmojiPickStore;
-  channelPolicy?: ChannelPolicyStore;
-  uiState?: UiStateStore;
-  environments?: EnvironmentStore;
-  deploymentLayer?: DeploymentLayerStore;
-  brokeredServices?: () => readonly string[];
-  deployDialTimeoutMs?: number;
-  deployAppsDomain?: string;
-  deployGateSecret?: string;
-  deployAppsSessionSecret?: string;
-  deployAppsLoginUrl?: string;
-  scheduler?: Scheduler;
-  webhookReceiver?: WebhookReceiver;
-  identity?: IdentityService;
-  keychain?: Keychain;
-  serviceCreds?: ServiceCredentialStore;
-  deliveries?: DeliveryStore;
-  fireAskResolution?: (ask: KeychainAsk, grant?: KeychainGrant) => Promise<unknown>;
-  secretDrops?: SecretDropStore;
-  fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
-  blobTransfer?: BlobTransferStore;
-}
-
-export interface LlmApiKeyRecord {
-  scope: string;
-  label: string;
-  createdBy: string;
-  createdAt: number;
-  revoked: boolean;
-}
-
-export interface LlmBudgetRecord {
-  usdPerWindow: number;
-  windowMs: number;
-}
-
-export interface ExternalAppRecord {
-  name: string;
-  url: string;
-  description?: string;
-  scope?: string;
-  createdBy: string;
-  createdAt: number;
-}
-
-export interface ExternalAppKeyRecord {
-  appId: string;
-  scope?: string;
-  actorId?: string;
-  createdBy: string;
-  createdAt: number;
-  revoked: boolean;
 }

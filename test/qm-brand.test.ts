@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import test from "node:test";
+import { gunzipSync } from "node:zlib";
 
 const shortName = ["w", "c"].join("");
 const accessibilityName = [shortName, "ag"].join("");
@@ -51,7 +52,9 @@ function findLegacyNames(
   }
 
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const searchableLine = line.replace(/(["']integrity["']\s*:\s*["'])[^"'\r\n]*(["'])/gi, "$1$2");
+    const searchableLine = line
+      .replace(/(["']integrity["']\s*:\s*["'])[^"'\r\n]*(["'])/gi, "$1$2")
+      .replace(/GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}/gi, "");
 
     camelShortPattern.lastIndex = 0;
     if (shortPrefixPattern.test(searchableLine) || camelShortPattern.test(searchableLine)) {
@@ -123,21 +126,28 @@ function isCompressedMedia(content: Buffer): boolean {
     content.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ||
     content.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ||
     content.subarray(0, 4).toString("ascii") === "GIF8" ||
+    content.subarray(0, 4).toString("ascii") === "icns" ||
     (content.subarray(0, 4).toString("ascii") === "RIFF" && content.subarray(8, 12).toString("ascii") === "WEBP")
   );
+}
+
+function isGzip(content: Buffer): boolean {
+  return content.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b]));
 }
 
 function readTrackedContent(path: string): Buffer | null {
   try {
     const stat = lstatSync(path);
-    return stat.isSymbolicLink() ? Buffer.from(readlinkSync(path)) : readFileSync(path);
+    if (stat.isSymbolicLink()) return Buffer.from(readlinkSync(path));
+    const content = readFileSync(path);
+    return isGzip(content) ? gunzipSync(content) : content;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
 
-const provisionedInfrastructure = ["deploy/sandbox/fly.toml"];
+const provisionedInfrastructure = ["test/deploy-notice.test.ts"];
 
 test("tracked files use only QM branding", () => {
   const paths = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
@@ -149,6 +159,11 @@ test("tracked files use only QM branding", () => {
   const legacyContent = paths.flatMap((path) => {
     const content = readTrackedContent(path);
     if (!content || isCompressedMedia(content)) return [];
+    const encodedDocumentFixture =
+      path.startsWith("test/fixtures/documents/") &&
+      (content.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) ||
+        content.subarray(0, 5).toString("ascii") === "%PDF-");
+    if (encodedDocumentFixture) return [];
     return findLegacyNames(content.toString("latin1"), {
       binary: isBinary(content),
       compressed: isCompressedMedia(content),

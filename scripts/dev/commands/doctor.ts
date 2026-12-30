@@ -1,13 +1,13 @@
-import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { listSlots, readSlotFlag, slotFlagged, slotPorts } from "../lib/pool.ts";
-import { heartbeatFresh, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
+import { heartbeatFresh, leaseOrgId, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
 import { callerEnvSnapshot, gitHead, repoRoot } from "../lib/envctx.ts";
 import { portHolders } from "../lib/proc.ts";
 import { resolveSocketPath, supervisorReachable, supervisorRequest } from "../lib/client.ts";
 import { EXIT, CHILD_ORDER } from "../lib/types.ts";
-import type { StatusReport } from "../lib/types.ts";
+import { errMessage } from "../lib/util.ts";
+import type { CanaryReply, StatusReport } from "../lib/types.ts";
 
 interface Check {
   id: string;
@@ -16,6 +16,23 @@ interface Check {
   detail: string;
   remedy?: string;
   autoFixable?: boolean;
+}
+
+export function eventDeliveryCheck(canary: CanaryReply): Check {
+  const unconfigured = !canary.ok && canary.code === "unconfigured";
+  let remedy: string | undefined;
+  if (!canary.ok) {
+    remedy = unconfigured
+      ? "set CANARY_CHANNEL in the slot env (a channel the bot is in), then dev down && dev up"
+      : "events are not arriving: dev up --rotate (stolen/stale app), or check the slack log";
+  }
+  return {
+    id: "event-delivery",
+    ok: canary.ok,
+    severity: unconfigured ? "warn" : "critical",
+    detail: canary.ok ? `canary round trip ${canary.rttMs}ms` : `canary failed: ${canary.reason}`,
+    remedy,
+  };
 }
 
 export async function runDoctor(opts: { json: boolean; fix: boolean; store: string; slack: boolean }): Promise<number> {
@@ -29,9 +46,22 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
   })();
 
   const mine = worktree ? myLease(worktree, opts.store) : null;
-  // A browser-only instance (--no-slack, or a live lease booted that way) needs no pool app.
   const needsPool = opts.slack && mine?.meta.slack !== "0";
   const slots = listSlots(opts.store);
+  const validSlots = new Map<string, ReturnType<typeof slotPorts>>();
+  for (const slot of slots) {
+    try {
+      validSlots.set(slot, slotPorts(slot));
+    } catch (error) {
+      checks.push({
+        id: `slot-config:${slot}`,
+        ok: false,
+        severity: "warn",
+        detail: errMessage(error),
+        remedy: `rename or remove ${slot}.env so its slot number fits the configured port range`,
+      });
+    }
+  }
   let poolDetail = "Slack off -- no pool slot needed";
   if (needsPool) {
     poolDetail = slots.length ? `${slots.length} pool slot(s) configured` : "no poolN.env files in the pool store";
@@ -75,7 +105,7 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
     });
     if (reachable) {
       const status = (await supervisorRequest(sock, "GET", "/status", undefined, 8000)).body as StatusReport;
-      for (const name of CHILD_ORDER) {
+      for (const name of status.webEnabled === false ? ["core"] : CHILD_ORDER) {
         const child = status.children[name];
         checks.push({
           id: `child:${name}`,
@@ -99,29 +129,14 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
           detail:
             conns === null
               ? "num_connections unknown (introspection tap degraded)"
-              : `num_connections=${conns}${slack?.helloHost ? ` (hello host ${slack.helloHost})` : ""}`,
+              : `num_connections=${conns} at last hello${slack?.helloHost ? ` (Slack server ${slack.helloHost})` : ""}`,
           remedy:
-            conns !== null && conns > 1 ? "another live connection is stealing events: dev up --rotate" : undefined,
+            conns !== null && conns > 1
+              ? "check for other instances; reconnect and verify with dev up --rotate"
+              : undefined,
         });
-        const canary = (await supervisorRequest(sock, "POST", "/canary", {}, 40_000)).body as {
-          ok: boolean;
-          rttMs?: number;
-          reason?: string;
-        };
-        const unconfigured = !canary.ok && /no canary channel configured/.test(canary.reason ?? "");
-        let eventDeliveryRemedy: string | undefined;
-        if (!canary.ok) {
-          eventDeliveryRemedy = unconfigured
-            ? "set CANARY_CHANNEL in the slot env (a channel the bot is in), then dev down && dev up"
-            : "events are not arriving: dev up --rotate (stolen/stale app), or check the slack log";
-        }
-        checks.push({
-          id: "event-delivery",
-          ok: canary.ok,
-          severity: unconfigured ? "warn" : "critical",
-          detail: canary.ok ? `canary round trip ${canary.rttMs}ms` : `canary failed: ${canary.reason}`,
-          remedy: eventDeliveryRemedy,
-        });
+        const canary = (await supervisorRequest(sock, "POST", "/canary", {}, 40_000)).body as CanaryReply;
+        checks.push(eventDeliveryCheck(canary));
       }
       const gitNow = gitHead(worktree);
       checks.push({
@@ -138,23 +153,30 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
         sock,
         "POST",
         "/reload",
-        { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
+        {
+          callerEnv: callerEnvSnapshot(process.env.DEV_INSTANCE_ORG_ID ?? leaseOrgId(mine)),
+          force: false,
+          dryRun: true,
+        },
         60_000,
-      ).catch(() => null);
+      ).catch((err) => ({ status: 0, body: { reason: errMessage(err) } }));
+      const checked = reload.body?.ok === true && typeof reload.body.envSha === "string";
+      const matches = checked && reload.body.envSha === status.envSha;
+      const comparison = matches
+        ? `env matches boot (${status.envSha})`
+        : "environment changed since boot -- children run stale env";
       checks.push({
         id: "env-drift",
-        ok: reload?.body?.noop !== false,
+        ok: matches,
         severity: "warn",
-        detail:
-          reload?.body?.noop === false
-            ? "environment changed since boot -- children run stale env"
-            : `env matches boot (${status.envSha})`,
-        remedy: reload?.body?.noop === false ? "dev up  (rolling reload with fresh env)" : undefined,
+        detail: checked ? comparison : `could not check environment: ${reload.body?.reason ?? `HTTP ${reload.status}`}`,
+        remedy: checked && !matches ? "dev up  (rolling reload with fresh env)" : undefined,
       });
     }
   }
 
-  for (const lease of listLeases(opts.store)) {
+  const leases = listLeases(opts.store);
+  for (const lease of leases) {
     if (leaseStale(lease)) {
       checks.push({
         id: `stale-lease:${lease.slot}`,
@@ -176,10 +198,10 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
   }
 
   if (worktree) {
-    for (const slot of slots) {
-      const lease = listLeases(opts.store).find((l) => l.slot === slot);
-      if (lease) continue;
-      for (const [name, port] of Object.entries(slotPorts(slot))) {
+    const leased = new Set(leases.map((l) => l.slot));
+    for (const [slot, ports] of validSlots) {
+      if (leased.has(slot)) continue;
+      for (const [name, port] of Object.entries(ports)) {
         if (name === "supervisor" || name === "prodProxy" || name === "slackHealth") continue;
         const holders = portHolders(port);
         if (holders.length) {
@@ -188,7 +210,7 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
             ok: false,
             severity: "warn",
             detail: `free slot ${slot}'s ${name} port ${port} is held by pid(s) ${holders.join(",")}`,
-            remedy: `kill ${holders.join(" ")}`,
+            remedy: "leave unrelated listeners running; dev up skips occupied port blocks",
           });
         }
       }
@@ -203,16 +225,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
     detail: docker ? "docker daemon reachable" : "docker daemon unreachable (local Postgres + local sandbox need it)",
     remedy: docker ? undefined : "start Docker Desktop / colima",
   });
-  if (worktree) {
-    checks.push({
-      id: "local-sandbox-code",
-      ok: true,
-      severity: "info",
-      detail: existsSync(join(worktree, "src/sandbox/local-sandbox.ts"))
-        ? "worktree supports the local sandbox backend"
-        : "worktree predates the local sandbox backend (dev up will refuse; use --sandbox sprites)",
-    });
-  }
 
   const fixed: string[] = [];
   if (opts.fix) {

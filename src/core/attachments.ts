@@ -1,26 +1,22 @@
-import { basename } from "node:path";
+import type { Readable } from "node:stream";
+import { basename, parse } from "node:path";
 import { randomUUID } from "node:crypto";
-import type {
-  AttachmentMeta,
-  GrantedHandle,
-  IncomingAttachment,
-  OutgoingAttachment,
-  ScopeId,
-  SessionEntry,
-} from "../types.ts";
+import type { AttachmentMeta, IncomingAttachment, OutgoingAttachment, ScopeId } from "../types.ts";
+import { isUserItem, type Item } from "../sessions/items.ts";
 import { hasParentPathSegment, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
-import { MAX_BLOB_BYTES, collectBlob, type BlobTransferStore } from "../persistence/blob-transfer.ts";
+import {
+  MAX_BLOB_BYTES,
+  BlobTooLargeError,
+  collectBlob,
+  type BlobTransferStore,
+} from "../persistence/blob-transfer.ts";
 import { fileArtifactId, type FileArtifactStore, type FileDirection } from "../files/file-artifact-store.ts";
-import { parseRef } from "../acl/resource-ref.ts";
 import { swallowAs } from "../util/errors.ts";
+import { clampUtf8 } from "../util/text.ts";
+import { MIME_BY_EXT, fileContentRequest } from "./documents.ts";
 import { hashId } from "../util/crypto.ts";
 import type { SecurityScreenVerdict } from "../security/security-posture.ts";
 import { downscaleVisionImage } from "./image-downscale.ts";
-
-export const INBOX_DIR = "inbox";
-export const OUTBOX_DIR = "outbox";
-export const SHARED_DIR = "shared";
-export const TURN_FILES_DIR = ".agent-turn";
 
 export function turnFileId(runId?: string, attempt = 1, now = Date.now()): string {
   return `${now.toString(36)}-${hashId([runId ?? randomUUID(), String(attempt)], 24)}`;
@@ -34,8 +30,6 @@ export const MAX_VISION_IMAGE_BYTES = 5_000_000;
 
 export const MAX_LLM_REQUEST_BYTES = 18_000_000;
 
-export const MAX_HISTORY_IMAGE_BYTES = 10_000_000;
-
 export interface InboundImage {
   name: string;
   mimeType: string;
@@ -47,7 +41,7 @@ function baseMime(m: string): string {
   return (m.split(";")[0] ?? "").trim().toLowerCase();
 }
 
-function isTextMime(mimetype: string): boolean {
+export function isTextMime(mimetype: string): boolean {
   return (
     mimetype.startsWith("text/") ||
     mimetype === "application/json" ||
@@ -75,30 +69,28 @@ export function isVisionAttachment(attachment: Pick<IncomingAttachment, "name" |
   return VISION_MIME_TYPES.has(baseMime(attachment.mimetype || mimeFromName(attachment.name)));
 }
 
+const FILE_NAME_MAX_BYTES = 255;
+
+function fitName(stem: string, suffix: string, maxBytes: number): string {
+  const room = maxBytes - Buffer.byteLength(suffix);
+  return room > 0 ? clampUtf8(stem, room) + suffix : clampUtf8(stem + suffix, maxBytes);
+}
+
 export function safeAttachmentName(name: string): string {
   const base = basename(String(name ?? "").replace(/\\/g, "/")).trim();
   if (!base || /^\.+$/.test(base)) return "file";
   return base;
 }
 
-const MIME_BY_EXT: Record<string, string> = {
-  txt: "text/plain",
-  md: "text/markdown",
-  csv: "text/csv",
-  json: "application/json",
-  html: "text/html",
-  xml: "application/xml",
-  yaml: "application/yaml",
-  yml: "application/yaml",
-  pdf: "application/pdf",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  svg: "image/svg+xml",
-  zip: "application/zip",
-};
+export const attachmentMetadata = (
+  attachment: Pick<IncomingAttachment, "name" | "mimetype" | "author">,
+  sharer?: string,
+): string =>
+  JSON.stringify({
+    name: safeAttachmentName(attachment.name),
+    mimetype: attachment.mimetype,
+    author: attachment.author ?? sharer,
+  });
 
 export function mimeFromName(name: string): string {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
@@ -108,8 +100,6 @@ export function mimeFromName(name: string): string {
 export const MAX_OUTBOUND_FILES = 20;
 
 export const MAX_INBOUND_FILES = 10;
-
-export const MAX_SHARED_FILES_LISTED = 25;
 
 export interface ArtifactRegistration {
   store: FileArtifactStore;
@@ -150,318 +140,310 @@ async function registerArtifact(
     await reg.onRegistered?.(registered);
     return registered;
   } catch (e) {
-    reg.onError?.(e);
+    (reg.onError ?? swallowAs("attachments: register artifact", undefined))(e);
     return undefined;
   }
 }
 
-function uniqueName(name: string, used: Set<string>): string {
-  if (!used.has(name)) return name;
-  const dot = name.lastIndexOf(".");
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : "";
-  let n = 2;
-  while (used.has(`${stem}-${n}${ext}`)) n++;
-  return `${stem}-${n}${ext}`;
-}
-
-export function inboundManifest(metas: AttachmentMeta[], inboxDir = INBOX_DIR): string {
-  if (!metas.length) return "";
-  const list = metas
-    .map(
-      (m) =>
-        `- ${inboxDir}/${m.name} (${m.mimetype}, ${m.sizeBytes} bytes)${m.author ? ` — shared by ${m.author}` : ""}`,
-    )
-    .join("\n");
-  const noun = metas.length === 1 ? "file" : "files";
-  const lead = metas.some((m) => m.author)
-    ? `${metas.length} ${noun} shared in this conversation, available in ./${inboxDir}/:`
-    : `The user shared ${metas.length} ${noun}, available in ./${inboxDir}/:`;
-  return `${lead}\n${list}`;
-}
-
-const FILE_EVENT_KIND = "file_event";
-
-export interface FileEventPayload {
-  kind: typeof FILE_EVENT_KIND;
-  direction: FileDirection;
-  issues: string[];
-  text: string;
-}
-
-export function fileEventPayload(direction: FileDirection, issues: string[]): FileEventPayload {
-  const lead =
-    direction === "in"
-      ? `Files received this turn that did not reach ./${INBOX_DIR}/`
-      : "Files the agent tried to send that did not go out";
-  return { kind: FILE_EVENT_KIND, direction, issues, text: `${lead}: ${issues.join("; ")}` };
-}
-
-export function inboundIssueList(opts: {
-  tooMany?: readonly string[];
-  unavailable?: readonly string[];
-  blocked?: readonly string[];
-  surfaceNotes?: readonly string[];
-}): string[] {
-  const issues: string[] = [];
-  if (opts.tooMany?.length) {
-    issues.push(
-      `${opts.tooMany.join(", ")} — too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
-    );
+function uniqueName(name: string, used: Set<string>, maxBytes = Number.POSITIVE_INFINITY) {
+  const original = parse(name);
+  const fitted = fitName(original.name, original.ext, maxBytes);
+  const { name: stem, ext } = parse(fitted);
+  let candidate = fitted;
+  let suffix = ext;
+  for (let n = 2; used.has(candidate); n++) {
+    suffix = `-${n}${ext}`;
+    candidate = fitName(stem, suffix, maxBytes);
   }
-  if (opts.unavailable?.length) {
-    issues.push(`${opts.unavailable.join(", ")} — no longer available (the upload may have expired)`);
-  }
-  if (opts.blocked?.length) {
-    issues.push(`${opts.blocked.join(", ")} — withheld by the external-data security screen`);
-  }
-  for (const n of opts.surfaceNotes ?? []) if (n.trim()) issues.push(n.trim());
-  return issues;
+  return { name: candidate, cut: fitted !== name || Buffer.byteLength(stem + suffix) > maxBytes };
 }
 
-function isFileHandle(h: GrantedHandle): boolean {
-  return parseRef(h.ownerPath).kind === "file";
-}
-
-export function sharedManifest(handles: readonly GrantedHandle[]): string {
+export function withoutAlreadyIngested(
+  attachments: IncomingAttachment[],
+  contextItems: readonly Item[],
+): IncomingAttachment[] {
   const seen = new Set<string>();
-  const lines: string[] = [];
-  for (const h of handles) {
-    if (!isFileHandle(h)) continue;
-    if (seen.has(h.handlePath)) continue;
-    seen.add(h.handlePath);
-    lines.push(`- ${h.handlePath}${h.permission === "write" ? " (writable)" : ""}`);
+  for (const item of contextItems) {
+    if (!isUserItem(item)) continue;
+    const metas = item.body.attachments;
+    if (!Array.isArray(metas)) continue;
+    for (const meta of metas as AttachmentMeta[]) {
+      if (meta.direction === "in" && typeof meta.sourceId === "string" && shownToModel(meta)) seen.add(meta.sourceId);
+    }
   }
-  if (!lines.length) return "";
-  const total = lines.length;
-  const shown = lines.slice(0, MAX_SHARED_FILES_LISTED);
-  const omitted = total - shown.length;
-  if (omitted > 0) {
-    shown.push(`…and ${omitted} more (read shared/<name> to fetch)`);
-  }
-  const noun = total === 1 ? "file" : "files";
-  return (
-    `${total} ${noun} shared with you — read a path below to fetch that file on demand, ` +
-    `then attach it to a message to pass it on (name its path in the surface \`post\` action's \`files\`):\n${shown.join("\n")}`
-  );
+  if (!seen.size) return attachments;
+  return attachments.filter((a) => !a.sourceId || !seen.has(a.sourceId));
 }
 
-export function sharedFilesSystemSection(handles: readonly GrantedHandle[]): string {
-  const body = sharedManifest(handles);
-  if (!body) return "";
-  return `## Files shared with you\n${body}`;
+function shownToModel(meta: Pick<AttachmentMeta, "name" | "mimetype" | "sizeBytes">): boolean {
+  return isVisionAttachment(meta) && meta.sizeBytes > 0 && meta.sizeBytes <= MAX_VISION_IMAGE_BYTES;
 }
 
-export function environmentNote(text: string): string {
-  if (!text.trim()) return "";
-  return `<environment>\n${text.trim()}\n</environment>`;
+export function inboundManifest(
+  metas: AttachmentMeta[],
+  sharer?: string,
+  shortened?: ReadonlyMap<string, number>,
+): string {
+  if (!metas.length) return "";
+  const lines = metas.map((m) => {
+    const cut = shortened?.get(m.name);
+    const note = cut
+      ? `, saved under a shortened name to fit the ${FILE_NAME_MAX_BYTES}-byte file name limit (the shared name was ${cut} bytes)`
+      : "";
+    return `${m.author ?? sharer ?? "The user"} shared ${m.name} (Files ID ${m.artifactId})${note}.`;
+  });
+  const recipe = `Send a shared file with {file_id: "<Files ID>"}, or download it onto a computer with ${fileContentRequest("<Files ID>")}.`;
+  return [...lines, recipe].join("\n");
 }
 
-export function senderNote(name: string | undefined): string {
-  const n = name?.trim();
-  return n ? `This message is from @${n}.` : "";
+export function inboundIssuesNote(issues: readonly string[]): string {
+  return issues.length ? `Files shared this turn that you did not receive: ${issues.join("; ")}` : "";
 }
+
+export const withheldName = (name: string, verdict: SecurityScreenVerdict): string =>
+  verdict.unscreened && verdict.reason ? `${name} (${verdict.reason})` : name;
+
+const INBOUND_ISSUES = {
+  tooMany: `too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
+  unavailable: "no longer available (the upload may have expired)",
+  unsaved: "could not be saved to Files",
+  blocked: "withheld by the external-data security screen",
+};
 
 export async function materializeInbound(
-  sandbox: Sandbox,
-  handle: SandboxHandle,
   attachments: IncomingAttachment[],
   transfer: BlobTransferStore,
-  register?: ArtifactRegistration,
-  inboxDir = INBOX_DIR,
+  register: ArtifactRegistration,
   screenText?: (input: {
     content: string;
     name: string;
     mimetype: string;
+    bytes: Buffer;
   }) => Promise<SecurityScreenVerdict | undefined>,
 ): Promise<{
   metas: AttachmentMeta[];
   images: InboundImage[];
-  tooMany: string[];
-  unavailable: string[];
-  blocked: string[];
+  issues: string[];
   unscreened: string[];
+  shortened?: Map<string, number>;
 }> {
+  const shortened = new Map<string, number>();
   const metas: AttachmentMeta[] = [];
   const images: InboundImage[] = [];
-  const tooMany: string[] = [];
-  const unavailable: string[] = [];
-  const blocked: string[] = [];
+  const skipped = new Map<string, string[]>(Object.values(INBOUND_ISSUES).map((reason) => [reason, []]));
   const unscreened: string[] = [];
   const usedNames = new Set<string>();
   for (const a of attachments) {
     if (metas.length >= MAX_INBOUND_FILES) {
-      tooMany.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.tooMany)?.push(safeAttachmentName(a.name));
       continue;
     }
     const blob = await transfer.open(a.blobId);
     if (!blob) {
-      unavailable.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.unavailable)?.push(safeAttachmentName(a.name));
       continue;
     }
     const bytes = await collectBlob(blob.stream);
-    const name = uniqueName(safeAttachmentName(a.name), usedNames);
+    const fullName = safeAttachmentName(a.name);
+    const { name, cut } = uniqueName(fullName, usedNames, FILE_NAME_MAX_BYTES);
     usedNames.add(name);
+    if (cut) shortened.set(name, Buffer.byteLength(fullName));
     const mimetype = baseMime(a.mimetype || mimeFromName(name));
     const textContent = screenText ? decodeText(bytes, name, mimetype) : null;
     if (screenText && textContent !== null) {
-      const verdict = await screenText({ content: textContent, name, mimetype });
+      const verdict = await screenText({ content: textContent, name, mimetype, bytes });
       if (verdict?.decision === "strict") {
-        blocked.push(name);
+        skipped.get(INBOUND_ISSUES.blocked)?.push(withheldName(name, verdict));
         continue;
       }
       if (!verdict || verdict.unscreened) unscreened.push(name);
     }
-    await sandbox.writeFileBytes(handle, `${inboxDir}/${name}`, bytes);
-    const registered = register
-      ? await registerArtifact(register, "in", metas.length, name, mimetype, bytes)
-      : undefined;
-    metas.push({
+    const registered = await registerArtifact(register, "in", metas.length, name, mimetype, bytes);
+    if (!registered) {
+      skipped.get(INBOUND_ISSUES.unsaved)?.push(name);
+      continue;
+    }
+    const meta: AttachmentMeta = {
       name,
       mimetype,
       sizeBytes: bytes.length,
       direction: "in",
       ...(a.author ? { author: a.author } : {}),
-      ...(registered ? { artifactId: registered.id } : {}),
-    });
-    if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
+      ...(a.sourceId ? { sourceId: a.sourceId } : {}),
+      artifactId: registered.id,
+    };
+    metas.push(meta);
+    if (shownToModel(meta)) {
       const imageBytes = await downscaleVisionImage(bytes, mimetype);
       images.push({
         name,
         mimeType: mimetype,
         dataBase64: Buffer.from(imageBytes).toString("base64"),
-        ...(registered ? { artifactId: registered.id } : {}),
+        artifactId: registered.id,
       });
     }
   }
-  return { metas, images, tooMany, unavailable, blocked, unscreened };
+  return {
+    metas,
+    images,
+    issues: [...skipped]
+      .filter(([, names]) => names.length)
+      .map(([reason, names]) => `${names.join(", ")} — ${reason}`),
+    unscreened,
+    ...(shortened.size ? { shortened } : {}),
+  };
 }
 
-export function deliveryManifest(attachments: readonly OutgoingAttachment[]): string {
-  return attachments.map((a) => `${a.name} (${a.mimetype}, ${a.sizeBytes} bytes)`).join("; ");
+const DELIVERY_NOTE_PREFIX = "[files delivered to the conversation: ";
+
+export function deliveryNote(manifest: string): string {
+  return `${DELIVERY_NOTE_PREFIX}${manifest.replace(/\s+/g, " ").trim()}]`;
 }
 
-export function recentDeliveryNote(history: readonly SessionEntry[]): string {
-  const recent: string[] = [];
-  for (let i = history.length - 1; i >= 0; i--) {
-    const e = history[i]!;
-    if (e.type !== "delivery") break;
-    const text = (e.payload as { text?: string } | null)?.text;
-    if (text) recent.unshift(text);
-  }
-  if (!recent.length) return "";
-  return `For your reference — file(s) you delivered to this conversation in your previous turn: ${recent.join("; ")}`;
-}
+export type OutboundFile = string | { file_id: string };
 
-export async function collectOutbound(
-  sandbox: Sandbox,
-  handle: SandboxHandle,
-  transfer: BlobTransferStore,
-  register?: ArtifactRegistration,
-  outboxDir = OUTBOX_DIR,
-): Promise<{ attachments: OutgoingAttachment[]; oversized: string[]; empty: string[]; dropped: number }> {
-  const paths = (await sandbox.listDir(handle, outboxDir)).sort();
-  const attachments: OutgoingAttachment[] = [];
-  const oversized: string[] = [];
-  const empty: string[] = [];
-  const usedNames = new Set<string>();
-  let dropped = 0;
-  for (const rel of paths) {
-    if (attachments.length + oversized.length + empty.length >= MAX_OUTBOUND_FILES) {
-      dropped++;
-      continue;
-    }
-    const bytes = await sandbox.readFileBytes(handle, rel);
-    if (!bytes) continue;
-    const name = uniqueName(safeAttachmentName(rel.split(/[\\/]/).pop() ?? rel), usedNames);
-    usedNames.add(name);
-    if (bytes.length === 0) {
-      empty.push(name);
-      continue;
-    }
-    if (bytes.length > MAX_ATTACHMENT_BYTES) {
-      oversized.push(name);
-      continue;
-    }
-    const mimetype = mimeFromName(name);
-    const { blobId } = await transfer.put(bytes);
-    const artifact = register
-      ? await registerArtifact(register, "out", attachments.length, name, mimetype, bytes)
-      : undefined;
-    attachments.push({
-      name,
-      mimetype,
-      sizeBytes: bytes.length,
-      blobId,
-      ...(artifact ? { artifactId: artifact.id, artifactViewerId: register!.createdBy } : {}),
-    });
-  }
-  return { attachments, oversized, empty, dropped };
+export type OpenStoredFile = (id: string) => Promise<{
+  name: string;
+  mimetype: string;
+  sizeBytes: number;
+  stream: Readable;
+} | null>;
+
+export function parseOutboundFiles(
+  value: unknown,
+): { ok: true; files: OutboundFile[] } | { ok: false; message: string } {
+  if (value === undefined) return { ok: true, files: [] };
+  if (
+    !Array.isArray(value) ||
+    value.some((file) =>
+      typeof file === "string"
+        ? !file.trim()
+        : !file ||
+          typeof file !== "object" ||
+          Array.isArray(file) ||
+          Object.keys(file).length !== 1 ||
+          typeof file.file_id !== "string" ||
+          !file.file_id.trim(),
+    )
+  )
+    return { ok: false, message: 'files must be workspace path strings or {file_id: "stored Files ID"} objects' };
+  if (value.length > MAX_OUTBOUND_FILES) return { ok: false, message: `too many files (max ${MAX_OUTBOUND_FILES})` };
+  if (value.some((file) => typeof file === "string" && hasParentPathSegment(file)))
+    return { ok: false, message: "files must stay inside the workspace — no .. path segments" };
+  return {
+    ok: true,
+    files: value.map((file) => (typeof file === "string" ? file.trim() : { file_id: file.file_id.trim() })),
+  };
 }
 
 export async function collectNamedOutbound(
-  sandbox: Sandbox,
-  handle: SandboxHandle,
-  paths: readonly string[],
+  sandbox: Sandbox | undefined,
+  handle: SandboxHandle | (() => Promise<SandboxHandle>),
+  paths: readonly OutboundFile[],
   transfer: BlobTransferStore,
   register?: ArtifactRegistration,
-): Promise<{ attachments: OutgoingAttachment[]; missing: string[]; empty: string[]; oversized: string[] }> {
-  const invalid = paths.filter(hasParentPathSegment);
-  if (invalid.length) return { attachments: [], missing: invalid, empty: [], oversized: [] };
+  reservedNames: readonly string[] = [],
+  openStored?: OpenStoredFile,
+): Promise<{
+  attachments: OutgoingAttachment[];
+  missing: string[];
+  empty: string[];
+  oversized: string[];
+  createdArtifactIds: Set<string>;
+}> {
+  const parsed = parseOutboundFiles(paths);
+  if (!parsed.ok) throw new Error(parsed.message);
   const attachments: OutgoingAttachment[] = [];
   const missing: string[] = [];
   const empty: string[] = [];
   const oversized: string[] = [];
-  const usedNames = new Set<string>();
+  const usedNames = new Set<string>(reservedNames);
   const doomed = () => missing.length > 0 || empty.length > 0 || oversized.length > 0;
   const createdArtifactIds = new Set<string>();
-  let i = 0;
-  for (const p of paths) {
-    const bytes = await sandbox.readFileBytes(handle, p);
-    if (bytes === null) {
-      missing.push(p);
-      continue;
-    }
-    const name = uniqueName(safeAttachmentName(basename(p)), usedNames);
-    usedNames.add(name);
-    if (bytes.length === 0) {
-      empty.push(p);
-      continue;
-    }
-    if (bytes.length > MAX_ATTACHMENT_BYTES) {
-      oversized.push(p);
-      continue;
-    }
-    if (doomed()) continue;
-    const mimetype = mimeFromName(name);
-    const { blobId } = await transfer.put(bytes);
-    const artifact = register ? await registerArtifact(register, "out", i, name, mimetype, bytes) : undefined;
-    if (artifact?.created) createdArtifactIds.add(artifact.id);
-    i += 1;
-    attachments.push({
-      name,
-      mimetype,
-      sizeBytes: bytes.length,
-      blobId,
-      ...(artifact ? { artifactId: artifact.id, artifactViewerId: register!.createdBy } : {}),
-    });
-  }
-  if (doomed() && attachments.length) {
-    await Promise.all(
-      attachments.map(async (a) => {
-        await transfer.delete(a.blobId).catch(swallowAs("attachments: rollback blob delete", undefined));
-        if (register && a.artifactId && createdArtifactIds.has(a.artifactId)) {
-          await register.store.delete(a.artifactId).catch((e) => {
-            try {
-              register.onError?.(e);
-            } catch (err) {
-              swallowAs("attachments: rollback onError", undefined)(err);
-            }
-          });
-        }
-      }),
-    );
+  const rollback = async () => {
+    await Promise.all(attachments.map((a) => discardOutbound(a, transfer, register, createdArtifactIds)));
     attachments.length = 0;
+    createdArtifactIds.clear();
+  };
+  let target: SandboxHandle | undefined;
+  try {
+    for (const [i, file] of parsed.files.entries()) {
+      const storedId = typeof file === "string" ? undefined : file.file_id;
+      const label = typeof file === "string" ? file : file.file_id;
+      let bytes: Uint8Array | undefined;
+      let stored: Awaited<ReturnType<OpenStoredFile>> = null;
+      if (typeof file === "string") {
+        if (!sandbox) throw new Error("sandbox file access is not available");
+        target ??= typeof handle === "function" ? await handle() : handle;
+        bytes = (await sandbox.readFileBytes(target, file)) ?? undefined;
+      } else {
+        stored = (await openStored?.(file.file_id)) ?? null;
+      }
+      if (!bytes && !stored) {
+        missing.push(label);
+        continue;
+      }
+      const sizeBytes = stored?.sizeBytes ?? bytes!.length;
+      if (sizeBytes === 0) empty.push(label);
+      if (sizeBytes > MAX_ATTACHMENT_BYTES) oversized.push(label);
+      if (doomed()) {
+        stored?.stream.destroy();
+        continue;
+      }
+      const { name } = uniqueName(safeAttachmentName(stored?.name ?? label), usedNames);
+      usedNames.add(name);
+      const mimetype = stored?.mimetype || mimeFromName(name);
+      let blob;
+      try {
+        blob = await transfer.put(stored?.stream ?? bytes!, { maxBytes: MAX_ATTACHMENT_BYTES });
+      } catch (error) {
+        if (!(error instanceof BlobTooLargeError)) throw error;
+        oversized.push(label);
+        continue;
+      } finally {
+        stored?.stream.destroy();
+      }
+      const attachment: OutgoingAttachment = { name, mimetype, sizeBytes: blob.sizeBytes, blobId: blob.blobId };
+      attachments.push(attachment);
+      if (blob.sizeBytes === 0) {
+        empty.push(label);
+        continue;
+      }
+      let artifact;
+      if (storedId) artifact = { id: storedId, created: false };
+      else if (register) {
+        artifact = await registerArtifact(
+          { ...register, seed: `${register.seed}:${blob.sha256}` },
+          "out",
+          i,
+          name,
+          mimetype,
+          bytes!,
+        );
+      }
+      if (artifact?.created) createdArtifactIds.add(artifact.id);
+      if (artifact) {
+        attachment.artifactId = artifact.id;
+        if (register) attachment.artifactViewerId = register.createdBy;
+      }
+    }
+    if (doomed()) await rollback();
+    return { attachments, missing, empty, oversized, createdArtifactIds };
+  } catch (error) {
+    await rollback();
+    throw error;
   }
-  return { attachments, missing, empty, oversized };
+}
+
+export async function discardOutbound(
+  attachment: OutgoingAttachment,
+  transfer: BlobTransferStore,
+  register?: ArtifactRegistration,
+  created?: ReadonlySet<string>,
+): Promise<void> {
+  await transfer.delete(attachment.blobId).catch(swallowAs("attachments: discard blob delete", undefined));
+  if (!register || !attachment.artifactId || !created?.has(attachment.artifactId)) return;
+  await register.store
+    .delete(attachment.artifactId)
+    .catch(register.onError ?? swallowAs("attachments: discard artifact delete", undefined));
 }

@@ -1,6 +1,6 @@
-import { createHmac } from "node:crypto";
-import { createKeyedQueue } from "../../src/util/async.ts";
-import { sleep } from "./slack.ts";
+import { createKeyedQueue, sleep } from "../../src/util/async.ts";
+import { errMessage } from "../../src/util/errors.ts";
+import { slackSignatureHeaders } from "./slack.ts";
 import slackManifest from "../../src/slack/manifest.json" with { type: "json" };
 import qaManifest from "./qa-driver.manifest.json" with { type: "json" };
 
@@ -38,43 +38,86 @@ async function argaFetch(apiKey: string, path: string, init: RequestInit = {}): 
   return body;
 }
 
-export async function provisionSlackTwin(apiKey: string, ttlMinutes: number): Promise<TwinSession> {
-  const { run_id } = await argaFetch(apiKey, "/validate/twins/provision", {
-    method: "POST",
-    body: JSON.stringify({ twins: ["slack"], ttl_minutes: ttlMinutes }),
-  });
-  const deadline = Date.now() + 6 * 60_000;
-  for (;;) {
-    const status = await argaFetch(apiKey, `/validate/twins/provision/${run_id}/status`);
-    if (status.status === "ready") {
-      const slack = status.twins?.slack;
-      if (!slack?.base_url || !slack?.admin_url)
-        throw new Error(`twin ready but no slack urls: ${JSON.stringify(status).slice(0, 400)}`);
-      const session: TwinSession = {
-        runId: run_id,
-        baseUrl: slack.base_url,
-        adminUrl: slack.admin_url,
-        proxyToken: status.proxy_token ?? "",
-        botToken: slack.env_vars?.SLACK_BOT_TOKEN ?? "",
-        signingSecret: slack.env_vars?.SLACK_SIGNING_SECRET ?? "",
-      };
-      const admin = new TwinAdmin(session.adminUrl, session.proxyToken);
-      const config = await admin.getConfig();
-      session.signingSecret = config?.event_delivery?.signing_secret ?? session.signingSecret;
-      if (!session.botToken) session.botToken = (config?.tokens ?? []).find((t: any) => t.is_bot)?.token ?? "";
-      if (!session.botToken || !session.signingSecret)
-        throw new Error("twin config missing bot token or signing secret");
-      return session;
+const TWIN_READY_TIMEOUT_MS = 5 * 60_000;
+const TWIN_STATUS_POLL_MS = 5000;
+
+export async function provisionSlackTwin(
+  apiKey: string,
+  ttlMinutes: number,
+  { pollMs = TWIN_STATUS_POLL_MS }: { pollMs?: number } = {},
+): Promise<TwinSession> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { run_id } = await argaFetch(apiKey, "/validate/twins/provision", {
+      method: "POST",
+      body: JSON.stringify({ twins: ["slack"], ttl_minutes: ttlMinutes }),
+    });
+    console.log(`twin provisioning started: ${run_id}`);
+    try {
+      const startedAt = Date.now();
+      const deadline = startedAt + TWIN_READY_TIMEOUT_MS;
+      for (;;) {
+        const status = await argaFetch(apiKey, `/validate/twins/provision/${run_id}/status`);
+        if (status.status === "ready") {
+          console.log(`twin ${run_id} ready after ${Math.round((Date.now() - startedAt) / 1000)}s`);
+          const slack = status.twins?.slack;
+          if (!slack?.base_url || !slack?.admin_url)
+            throw new Error(`twin ready but no slack urls: ${JSON.stringify(status).slice(0, 400)}`);
+          const session: TwinSession = {
+            runId: run_id,
+            baseUrl: slack.base_url,
+            adminUrl: slack.admin_url,
+            proxyToken: status.proxy_token ?? "",
+            botToken: slack.env_vars?.SLACK_BOT_TOKEN ?? "",
+            signingSecret: slack.env_vars?.SLACK_SIGNING_SECRET ?? "",
+          };
+          const admin = new TwinAdmin(session.adminUrl, session.proxyToken);
+          const config = await admin.getConfig();
+          session.signingSecret = config?.event_delivery?.signing_secret ?? session.signingSecret;
+          if (!session.botToken) session.botToken = (config?.tokens ?? []).find((t: any) => t.is_bot)?.token ?? "";
+          if (!session.botToken || !session.signingSecret)
+            throw new Error("twin config missing bot token or signing secret");
+          return session;
+        }
+        if (["failed", "expired", "cancelled"].includes(status.status))
+          throw new Error(`twin provisioning ${status.status}: ${JSON.stringify(status.error).slice(0, 400)}`);
+        if (Date.now() > deadline)
+          throw new Error(
+            `twin provisioning timed out after ${Math.round((Date.now() - startedAt) / 1000)}s (last status: ${status.status})`,
+          );
+        await sleep(pollMs);
+      }
+    } catch (err) {
+      try {
+        await teardownTwin(apiKey, run_id);
+      } catch (teardownErr) {
+        throw new Error(`twin ${run_id} cleanup could not be confirmed after ${String(err)}`, {
+          cause: teardownErr,
+        });
+      }
+      if (attempt === 2) throw err;
+      console.error(`twin ${run_id} failed; retrying once: ${String(err)}`);
     }
-    if (status.status === "failed")
-      throw new Error(`twin provisioning failed: ${JSON.stringify(status.error).slice(0, 400)}`);
-    if (Date.now() > deadline) throw new Error(`twin provisioning timed out (last status: ${status.status})`);
-    await sleep(5000);
   }
+  throw new Error("twin provisioning exhausted retries");
 }
 
 export async function teardownTwin(apiKey: string, runId: string): Promise<void> {
-  await argaFetch(apiKey, `/validate/twins/provision/${runId}/teardown`, { method: "POST" });
+  const path = `/validate/twins/provision/${runId}`;
+  const isGone = (status: string) => status === "torn_down" || status === "expired";
+  if (isGone((await argaFetch(apiKey, `${path}/status`)).status)) return;
+  try {
+    await argaFetch(apiKey, `${path}/teardown`, { method: "POST" });
+  } catch (err) {
+    if (isGone((await argaFetch(apiKey, `${path}/status`)).status)) return;
+    throw err;
+  }
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const status = await argaFetch(apiKey, `/validate/twins/provision/${runId}/status`);
+    if (isGone(status.status)) return;
+    if (Date.now() > deadline) throw new Error(`twin teardown timed out (last status: ${status.status})`);
+    await sleep(2000);
+  }
 }
 
 export class TwinAdmin {
@@ -144,6 +187,17 @@ export async function seedTwinUsers(
     seeded.set(name, { token });
   }
   await admin.patchConfig({ users, tokens });
+  const applied = await admin.getConfig();
+  const appliedTokens = (applied.tokens ?? []) as Array<{ token: string; scopes?: string[] }>;
+  for (const [name, token, required] of [
+    ["bot", session.botToken, BOT_SCOPES],
+    ...[...seeded.entries()].map(([name, user]) => [name, user.token, USER_SCOPES] as const),
+  ] as const) {
+    const granted = new Set(appliedTokens.find((entry) => entry.token === token)?.scopes ?? []);
+    const missing = required.filter((scope) => !granted.has(scope));
+    if (missing.length)
+      throw new Error(`twin ${name} token is missing scopes after provisioning: ${missing.join(", ")}`);
+  }
   return seeded;
 }
 
@@ -174,28 +228,29 @@ function shouldSynthesizeMention(event: Record<string, any>, botUserId: string):
 
 async function deliver(opts: PumpOptions, envelope: Record<string, any>): Promise<void> {
   const body = JSON.stringify(envelope);
+  let last = "";
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const ts = String(Math.floor(Date.now() / 1000));
-      const signature = `v0=${createHmac("sha256", opts.signingSecret).update(`v0:${ts}:${body}`).digest("hex")}`;
       const res = await fetch(opts.targetUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Slack-Request-Timestamp": ts,
-          "X-Slack-Signature": signature,
+          ...slackSignatureHeaders(opts.signingSecret, body),
           ...(attempt > 1 ? { "X-Slack-Retry-Num": String(attempt - 1), "X-Slack-Retry-Reason": "http_error" } : {}),
         },
         body,
         signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) return;
-    } catch {
-      void 0;
+      last = `HTTP ${res.status} ${await res.text().catch(errMessage)}`;
+    } catch (err) {
+      last = errMessage(err);
     }
     await sleep(attempt * 500);
   }
-  console.error(`  ⚠️  event pump: dropped ${envelope.event_id} (${envelope.event?.type}) after 4 delivery attempts`);
+  console.error(
+    `  ⚠️  event pump: dropped ${envelope.event_id} (${envelope.event?.type}) after 4 delivery attempts: ${last}`,
+  );
 }
 
 function mentionEnvelopeFor(envelope: Record<string, any>): Record<string, any> | null {

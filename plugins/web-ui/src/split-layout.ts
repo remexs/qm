@@ -1,10 +1,18 @@
+export const splitTheme = { name: "qm", className: "dockview-theme-qm", gap: 6 };
+
 export type DropEdge = "left" | "right" | "top" | "bottom" | "center";
 
 export type SplitEdge = Exclude<DropEdge, "center">;
 
-export const MAX_TILES = 4;
+export function edgeToDirection(edge: SplitEdge): "left" | "right" | "above" | "below" {
+  if (edge === "top") return "above";
+  if (edge === "bottom") return "below";
+  return edge;
+}
 
-export const MAX_PANES = 12;
+export const MAX_TILES = 16;
+
+export const MAX_PANES = 16;
 
 const WALK_BUDGET = 10_000;
 
@@ -49,11 +57,6 @@ export function serializedTileCount(layout: unknown): number {
   return tiles;
 }
 
-export function dropAddsTile(drop: { edge: boolean; wholeTile: boolean; sourceTilePanes: number }): boolean {
-  if (!drop.edge || drop.wholeTile) return false;
-  return drop.sourceTilePanes !== 1;
-}
-
 export function layoutNeedsSessionList(layout: unknown): boolean {
   const panels = (layout as { panels?: unknown } | null)?.panels;
   if (!panels || typeof panels !== "object") return true;
@@ -72,4 +75,9 @@ export function paneNeedsSessionList(p: PaneSeedLike): boolean {
   const hasSession = typeof p.sessionId === "string" && p.sessionId !== "";
   const hasThread = typeof p.threadRef === "string" && p.threadRef !== "";
   return !hasSession && hasThread;
+}
+
+export function dropAddsTile(drop: { edge: boolean; wholeTile: boolean; sourceTilePanes: number }): boolean {
+  if (!drop.edge || drop.wholeTile) return false;
+  return drop.sourceTilePanes !== 1;
 }

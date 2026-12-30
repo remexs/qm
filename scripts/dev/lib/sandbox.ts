@@ -1,21 +1,18 @@
-import { existsSync, openSync, readFileSync } from "node:fs";
+import { openSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { writePidFile } from "./lease.ts";
 import { run } from "./proc.ts";
 import { ensureDockerDaemon } from "./postgres.ts";
-import { bestEffortValue, sleep } from "./util.ts";
+import { sleep } from "./util.ts";
+import type { DevSandboxBackend, DevSandboxChoice } from "./types.ts";
 
 export interface SandboxResolution {
-  backend: "local" | "sprites" | "smolmachines";
+  backend: DevSandboxBackend;
   env: Record<string, string>;
   detail: string;
   publicApiUrl: string | null;
   warnings: string[];
-}
-
-function worktreeSupportsLocalSandbox(worktree: string): boolean {
-  return existsSync(join(worktree, "src/sandbox/local-sandbox.ts"));
 }
 
 async function localImagePresent(image: string): Promise<boolean> {
@@ -24,20 +21,14 @@ async function localImagePresent(image: string): Promise<boolean> {
 
 export async function resolveSandbox(opts: {
   worktree: string;
-  requested: "local" | "sprites" | "smolmachines" | "auto";
+  requested: DevSandboxChoice;
   corePort: number;
-  lock: string;
+  tunnel: () => Promise<string | null>;
   baseEnv: Record<string, string>;
   log: (msg: string) => void;
 }): Promise<SandboxResolution> {
   const warnings: string[] = [];
-  let backend = opts.requested;
-  if (backend === "auto") backend = "local";
-  if (backend === "local" && !worktreeSupportsLocalSandbox(opts.worktree)) {
-    throw new Error(
-      "this worktree's code has no local sandbox backend (src/sandbox/local-sandbox.ts missing) -- use --sandbox sprites",
-    );
-  }
+  const backend = opts.requested === "auto" ? "local" : opts.requested;
 
   if (backend === "local") {
     if (!(await ensureDockerDaemon(opts.log))) {
@@ -63,91 +54,183 @@ export async function resolveSandbox(opts: {
     };
   }
 
+  const copied = (keys: string[]): Record<string, string> =>
+    Object.fromEntries(keys.flatMap((key) => (opts.baseEnv[key] ? [[key, opts.baseEnv[key]]] : [])));
+  const remote = async (env: Record<string, string>, detail: string): Promise<SandboxResolution> => {
+    const publicApiUrl = opts.baseEnv.PUBLIC_API_URL || (await opts.tunnel()) || null;
+    if (!publicApiUrl)
+      warnings.unshift(
+        "cloudflared tunnel didn't come up -- agent self-API (crons/sends) won't be reachable from the sandbox",
+      );
+    return {
+      backend,
+      env: { SANDBOX_BACKEND: backend, ...env, ...(publicApiUrl ? { PUBLIC_API_URL: publicApiUrl } : {}) },
+      detail,
+      publicApiUrl,
+      warnings,
+    };
+  };
+
+  if (backend === "e2b") {
+    const e2bKey = opts.baseEnv.E2B_API_KEY;
+    if (!e2bKey) throw new Error("--sandbox e2b requires E2B_API_KEY in the environment");
+    return remote(
+      {
+        E2B_API_KEY: e2bKey,
+        E2B_NAME_PREFIX: opts.baseEnv.E2B_NAME_PREFIX || "qmdev",
+        ...copied(["E2B_TEMPLATE_ID"]),
+      },
+      "e2b (api.e2b.dev)",
+    );
+  }
+
   if (backend === "smolmachines") {
     const smolToken = opts.baseEnv.SMOLMACHINES_TOKEN;
     if (!smolToken)
       throw new Error(
         "--sandbox smolmachines requires SMOLMACHINES_TOKEN in the environment (create an API key in the smolmachines console)",
       );
-    let smolApiUrl = opts.baseEnv.PUBLIC_API_URL || null;
-    if (!smolApiUrl) {
-      smolApiUrl = await startQuickTunnel(opts.corePort, opts.lock, opts.log);
-      if (!smolApiUrl)
-        warnings.push(
-          "cloudflared tunnel didn't come up -- agent self-API (crons/sends) won't be reachable from the sandbox",
-        );
-    }
-    const smolEnv: Record<string, string> = {
-      SANDBOX_BACKEND: "smolmachines",
-      SMOLMACHINES_TOKEN: smolToken,
-      SMOLMACHINES_NAME_PREFIX: opts.baseEnv.SMOLMACHINES_NAME_PREFIX || "qmdev",
-    };
-    if (opts.baseEnv.SMOLMACHINES_IMAGE) smolEnv.SMOLMACHINES_IMAGE = opts.baseEnv.SMOLMACHINES_IMAGE;
-    if (opts.baseEnv.SMOLMACHINES_EGRESS_PROXY_URL)
-      smolEnv.SMOLMACHINES_EGRESS_PROXY_URL = opts.baseEnv.SMOLMACHINES_EGRESS_PROXY_URL;
-    else
-      warnings.push(
-        "SMOLMACHINES_EGRESS_PROXY_URL unset -- smolmachines sandbox runs with NO egress enforcement; set it to QA the forced-proxy path",
+    return remote(
+      {
+        SMOLMACHINES_TOKEN: smolToken,
+        SMOLMACHINES_NAME_PREFIX: opts.baseEnv.SMOLMACHINES_NAME_PREFIX || "qmdev",
+        ...copied(["SMOLMACHINES_IMAGE"]),
+      },
+      "smolmachines (api.smolmachines.com)",
+    );
+  }
+
+  if (backend === "agent37") {
+    const apiKey = opts.baseEnv.AGENT37_API_KEY;
+    if (!apiKey)
+      throw new Error(
+        "--sandbox agent37 requires AGENT37_API_KEY in the environment (mint one at https://agent37.com/dashboard/cloud/api-keys)",
       );
-    if (smolApiUrl) smolEnv.PUBLIC_API_URL = smolApiUrl;
-    return {
-      backend: "smolmachines",
-      env: smolEnv,
-      detail: "smolmachines (api.smolmachines.com)",
-      publicApiUrl: smolApiUrl,
-      warnings,
-    };
+    return remote(
+      {
+        AGENT37_API_KEY: apiKey,
+        AGENT37_NAME_PREFIX: opts.baseEnv.AGENT37_NAME_PREFIX || "qmdev",
+        ...copied(["AGENT37_API_BASE_URL", "AGENT37_TEMPLATE"]),
+      },
+      "Agent37 (api.agent37.com)",
+    );
+  }
+
+  if (backend === "superserve") {
+    const apiKey = opts.baseEnv.SUPERSERVE_API_KEY?.trim();
+    const template = opts.baseEnv.SUPERSERVE_TEMPLATE?.trim();
+    if (!apiKey)
+      throw new Error(
+        "--sandbox superserve requires SUPERSERVE_API_KEY in the environment (create an API key in the Superserve console)",
+      );
+    if (!template)
+      throw new Error(
+        "--sandbox superserve requires SUPERSERVE_TEMPLATE in the environment (the ready qm-agent-<release> template that carries the agent toolchain)",
+      );
+    if (!opts.baseEnv.SUPERSERVE_EGRESS_ALLOW && !opts.baseEnv.SUPERSERVE_EGRESS_DENY)
+      warnings.push(
+        "SUPERSERVE_EGRESS_ALLOW/SUPERSERVE_EGRESS_DENY unset -- superserve sandbox runs with open egress; set one to QA the enforced path",
+      );
+    return remote(
+      {
+        SUPERSERVE_API_KEY: apiKey,
+        SUPERSERVE_TEMPLATE: template,
+        SUPERSERVE_NAME_PREFIX:
+          opts.baseEnv.SUPERSERVE_NAME_PREFIX ||
+          `qmdev-${createHash("sha1").update(opts.worktree).digest("hex").slice(0, 12)}`,
+        ...copied(["SUPERSERVE_BASE_URL", "SUPERSERVE_EGRESS_ALLOW", "SUPERSERVE_EGRESS_DENY"]),
+      },
+      `Superserve (template ${template})`,
+    );
+  }
+
+  if (backend === "render") {
+    const apiKey = opts.baseEnv.RENDER_API_KEY?.trim();
+    const workspaceId = opts.baseEnv.RENDER_WORKSPACE_ID?.trim();
+    const image = opts.baseEnv.RENDER_SANDBOX_IMAGE?.trim();
+    if (!apiKey || !workspaceId || !image)
+      throw new Error(
+        "--sandbox render requires RENDER_API_KEY, RENDER_WORKSPACE_ID, and RENDER_SANDBOX_IMAGE (<repository>:<tag>@sha256:<digest>) in the environment",
+      );
+    return remote(
+      { RENDER_API_KEY: apiKey, RENDER_WORKSPACE_ID: workspaceId, RENDER_SANDBOX_IMAGE: image },
+      `Render (image ${image})`,
+    );
+  }
+
+  if (backend === "do-managed-agents") {
+    const managedAgentsToken = opts.baseEnv.DO_AGENTS_API_TOKEN?.trim();
+    if (!managedAgentsToken)
+      throw new Error(
+        "--sandbox do-managed-agents requires DO_AGENTS_API_TOKEN in the environment (a DigitalOcean API token for a team with Managed Agents access)",
+      );
+    return remote(
+      {
+        DO_AGENTS_API_TOKEN: managedAgentsToken,
+        DO_AGENTS_NAME_PREFIX: opts.baseEnv.DO_AGENTS_NAME_PREFIX || "qmdev",
+        ...copied(["DO_AGENTS_API_BASE_URL", "DO_AGENTS_TEMPLATE", "DO_AGENTS_SIZE_SLUG"]),
+      },
+      `Managed Agents (${opts.baseEnv.DO_AGENTS_API_BASE_URL || "api.digitalocean.com"})`,
+    );
+  }
+
+  if (backend === "porter") {
+    const porterToken = opts.baseEnv.PORTER_DEPLOY_API_TOKEN;
+    const projectId = opts.baseEnv.PORTER_DEPLOY_PROJECT_ID;
+    const clusterId = opts.baseEnv.PORTER_DEPLOY_CLUSTER_ID;
+    if (!porterToken || !projectId || !clusterId)
+      throw new Error(
+        "--sandbox porter requires PORTER_DEPLOY_API_TOKEN, PORTER_DEPLOY_PROJECT_ID, and PORTER_DEPLOY_CLUSTER_ID in the environment (create an API token in the Porter dashboard)",
+      );
+    return remote(
+      {
+        PORTER_DEPLOY_API_TOKEN: porterToken,
+        PORTER_DEPLOY_PROJECT_ID: projectId,
+        PORTER_DEPLOY_CLUSTER_ID: clusterId,
+        PORTER_SANDBOX_NAME_PREFIX: opts.baseEnv.PORTER_SANDBOX_NAME_PREFIX || "qmdev",
+        PORTER_DEPLOY_VISIBILITY: opts.baseEnv.PORTER_DEPLOY_VISIBILITY || "private",
+        ...copied(["PORTER_DEPLOY_URL", "PORTER_SANDBOX_IMAGE"]),
+      },
+      `Porter (project ${projectId}, cluster ${clusterId})`,
+    );
   }
 
   const token = opts.baseEnv.SPRITES_TOKEN;
   if (!token)
     throw new Error("--sandbox sprites requires SPRITES_TOKEN in the environment (mint one with `sprite login`)");
-  let publicApiUrl = opts.baseEnv.PUBLIC_API_URL || null;
-  if (!publicApiUrl) {
-    publicApiUrl = await startQuickTunnel(opts.corePort, opts.lock, opts.log);
-    if (!publicApiUrl)
-      warnings.push(
-        "cloudflared tunnel didn't come up -- agent self-API (crons/sends) won't be reachable from the sandbox",
-      );
-  }
-  const env: Record<string, string> = {
-    SANDBOX_BACKEND: "sprites",
-    SPRITES_TOKEN: token,
-    SPRITES_NAME_PREFIX: opts.baseEnv.SPRITES_NAME_PREFIX || "qmdev",
-  };
-  // Force-through egress is opt-in in dev: set it only if the caller supplied a proxy URL.
-  // Without it the sandbox has open egress — warn so a "proxy ON" QA run isn't silently toothless.
-  if (opts.baseEnv.SPRITES_EGRESS_PROXY_URL) env.SPRITES_EGRESS_PROXY_URL = opts.baseEnv.SPRITES_EGRESS_PROXY_URL;
-  else
-    warnings.push(
-      "SPRITES_EGRESS_PROXY_URL unset -- sprites sandbox runs with NO egress enforcement; set it to QA the forced-proxy path",
-    );
-  if (publicApiUrl) env.PUBLIC_API_URL = publicApiUrl;
-  return { backend: "sprites", env, detail: "Fly Sprites (api.sprites.dev)", publicApiUrl, warnings };
+  return remote(
+    { SPRITES_TOKEN: token, SPRITES_NAME_PREFIX: opts.baseEnv.SPRITES_NAME_PREFIX || "qmdev" },
+    "Fly Sprites (api.sprites.dev)",
+  );
 }
 
-async function startQuickTunnel(corePort: number, lock: string, log: (msg: string) => void): Promise<string | null> {
+export async function startQuickTunnel(
+  corePort: number,
+  lock: string,
+  log: (msg: string) => void,
+): Promise<{ pid: number; url: string | null } | null> {
   if ((await run("cloudflared", ["--version"], { timeoutMs: 15_000 })).code !== 0) return null;
   const logPath = join(lock, "tunnel.log");
   const fd = openSync(logPath, "a");
+  const logStart = statSync(logPath).size;
   const child = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${corePort}`, "--no-autoupdate"], {
     detached: true,
     stdio: ["ignore", fd, fd],
   });
   child.unref();
   if (!child.pid) return null;
-  writePidFile(lock, "tunnel.pid", child.pid);
   for (let i = 0; i < 20; i++) {
-    const url = bestEffortValue(
-      () => readFileSync(logPath, "utf8").match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0] ?? "",
-    );
+    const url = readFileSync(logPath)
+      .subarray(logStart)
+      .toString("utf8")
+      .match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)?.[0];
     if (url) {
       log(`agent self-API tunnel: ${url} -> :${corePort} (lets the sandbox reach this core for crons/sends)`);
-      return url;
+      return { pid: child.pid, url };
     }
     await sleep(1000);
   }
-  return null;
+  return { pid: child.pid, url: null };
 }
 
 export async function destroyLocalDevSandboxes(log: (msg: string) => void): Promise<void> {

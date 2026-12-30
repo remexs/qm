@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isDigestPinned } from "./config.ts";
 import type { ServiceName } from "./services.ts";
 
 interface ImageManifest {
@@ -13,24 +14,9 @@ const readSibling = <T>(rel: string): T => {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 };
 
-let cached: ImageManifest | undefined;
+const loadManifest = (): ImageManifest => readSibling<ImageManifest>("../manifest.json");
 
-function loadManifest(): ImageManifest {
-  if (cached) return cached;
-  const raw = readSibling<ImageManifest & { "//"?: string }>("../manifest.json");
-  delete raw["//"];
-  cached = raw;
-  return raw;
-}
-
-let cachedPackage: { name: string; version: string } | undefined;
-
-function cliPackage(): { name: string; version: string } {
-  if (cachedPackage) return cachedPackage;
-  const raw = readSibling<{ name: string; version: string }>("../package.json");
-  cachedPackage = { name: raw.name, version: raw.version };
-  return cachedPackage;
-}
+const cliPackage = (): { name: string; version: string } => readSibling("../package.json");
 
 export function cliPackageName(): string {
   return cliPackage().name;
@@ -47,11 +33,15 @@ export function manifestRef(service: ServiceName): string {
   return immutableRef(ref, service);
 }
 
+export function isPlaceholderRef(ref: string): boolean {
+  return ref.split("/")[0]!.endsWith(".invalid");
+}
+
 export function sandboxBaseRef(): string {
   return immutableRef(loadManifest().sandboxBase, "sandbox base");
 }
 
 function immutableRef(ref: string, name: string): string {
-  if (!/@sha256:[a-f0-9]{64}$/.test(ref)) throw new Error(`image manifest entry for ${name} is not digest-pinned`);
+  if (!isDigestPinned(ref)) throw new Error(`image manifest entry for ${name} is not digest-pinned`);
   return ref;
 }

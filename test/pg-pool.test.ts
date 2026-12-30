@@ -1,16 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { createPgPool, assertOneStatement, concurrentIndexName } from "../src/persistence/pg-pool.ts";
+import { createPgPool, concurrentIndexName, pgMigrationChecksum } from "../src/persistence/pg-pool.ts";
 
 test("createPgPool is lazy: building it neither connects nor throws (no DB needed)", async () => {
-  const pg = createPgPool("postgres://does-not-exist:0/none", ["SELECT 1"]);
+  const pg = createPgPool("postgres://does-not-exist:0/none");
   await assert.doesNotReject(pg.close());
 });
 
 test("importing pg-pool does NOT pull `pg` into the runtime import graph (zero-dep seam)", () => {
-  const poolUrl = pathToUrl(fileURLToPath(new URL("../src/persistence/pg-pool.ts", import.meta.url)));
+  const poolUrl = new URL("../src/persistence/pg-pool.ts", import.meta.url).href;
   const loader =
     "data:text/javascript," +
     encodeURIComponent(
@@ -25,7 +24,7 @@ test("importing pg-pool does NOT pull `pg` into the runtime import graph (zero-d
     import { register } from "node:module";
     register(${JSON.stringify(loader)});
     const { createPgPool } = await import(${JSON.stringify(poolUrl)});
-    const p = createPgPool("postgres://x/y", ["SELECT 1"]);
+    const p = createPgPool("postgres://x/y", [{ id: "test/invalid/0001", statements: ["SELECT 1"] }]);
     await p.close();
     console.log("OK");
   `;
@@ -35,36 +34,9 @@ test("importing pg-pool does NOT pull `pg` into the runtime import graph (zero-d
   assert.match(out, /OK/);
 });
 
-test("assertOneStatement: a lone statement (with or without a trailing ;) is accepted", () => {
-  assert.doesNotThrow(() => assertOneStatement("CREATE TABLE IF NOT EXISTS t(id TEXT)"));
-  assert.doesNotThrow(() => assertOneStatement("SELECT 1;"));
-});
-
-test("assertOneStatement: two statements jammed into one element are rejected", () => {
-  assert.throws(
-    () =>
-      assertOneStatement("ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT; ALTER TABLE t ADD COLUMN IF NOT EXISTS b INT"),
-    /single statement/,
-  );
-});
-
-test("assertOneStatement: a dollar-quoted DO block with inner semicolons is one statement", () => {
-  assert.doesNotThrow(() =>
-    assertOneStatement(`DO $$
-    BEGIN
-      ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT;
-      ALTER TABLE t ADD COLUMN IF NOT EXISTS b INT;
-    END $$`),
-  );
-});
-
-test("assertOneStatement: a single-quoted literal or line comment containing ';' is not a split", () => {
-  assert.doesNotThrow(() => assertOneStatement("INSERT INTO t(x) VALUES ('a;b')"));
-  assert.doesNotThrow(() => assertOneStatement("CREATE INDEX i ON t(x) -- one; statement\n"));
-});
-
-test("assertOneStatement: an apostrophe in a line comment can't hide a following statement's ';'", () => {
-  assert.throws(() => assertOneStatement("SELECT 1 -- don't\n; SELECT 'x'"), /single statement/);
+test("migration checksums are stable and sensitive to statement changes", () => {
+  assert.equal(pgMigrationChecksum([" SELECT 1 ", "SELECT 2;"]), pgMigrationChecksum(["SELECT 1", "SELECT 2;"]));
+  assert.notEqual(pgMigrationChecksum(["SELECT 1"]), pgMigrationChecksum(["SELECT 2"]));
 });
 
 test("concurrentIndexName recognizes retryable concurrent index creation", () => {
@@ -74,7 +46,3 @@ test("concurrentIndexName recognizes retryable concurrent index creation", () =>
   );
   assert.equal(concurrentIndexName("CREATE INDEX IF NOT EXISTS session_search ON sessions(id)"), undefined);
 });
-
-function pathToUrl(p: string): string {
-  return new URL(`file://${p}`).href;
-}

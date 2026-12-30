@@ -1,61 +1,357 @@
-import type { Principal, Resolution, ScopeId, Session } from "../../types.ts";
-import type { GapPhase } from "../../sessions/session-store.ts";
-import { type SandboxHandle, supportsProcessSessions } from "../../sandbox/sandbox.ts";
+import type { Tenant } from "../../tenants/context.ts";
+import type { ChildIsolation, Principal, Resolution, ScopeId, Session } from "../../types.ts";
+import {
+  type ProvisionOptions,
+  type SandboxHandle,
+  supportsProcessSessions,
+  SandboxProvisionCleanupError,
+} from "../../sandbox/sandbox.ts";
+import {
+  assertBotMayUseComputer,
+  botMayUseComputers,
+  createTurnSandboxAccess,
+  defaultComputer,
+  preferredBackend,
+  type SandboxAccessPlan,
+  type SandboxResource,
+} from "../../sandbox/sandbox-resources.ts";
+import { ensureChildSandbox, prepareChildWorkdir } from "../../sessions/child-isolation.ts";
 import { reconcileProcesses } from "../../processes/reconcile.ts";
-import {
-  deviceFlowCredOwner,
-  materializeDeviceFlowLogins,
-  removeDeviceFlowLogins,
-} from "../../credentials/device-flow-persist.ts";
-import type { DeviceFlowCutoverMode } from "../../credentials/device-flow-cutover.ts";
-import {
-  probeResidentAuth,
-  residentAuthProbeIsStale,
-  type ResidentAuthConnector,
-} from "../../credentials/resident-auth.ts";
-import { shq } from "../../util/shell.ts";
-import { createSkillMaterializer, safeSkillDirName } from "../../skills/materialize.ts";
+import { leaseLapsed } from "../../runs/run-store.ts";
+import { finishProcessCredentials } from "../../credentials/execute-files.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
-import { TURN_FILES_DIR } from "../attachments.ts";
+import { createTurnSkills } from "../../skills/turn-skills.ts";
+import { installReviewGate, REVIEW_GATE_ENV } from "../../sandbox/review-gate.ts";
 import { errMessage, swallow, swallowAs } from "../../util/errors.ts";
 import { sleep } from "../../util/async.ts";
-import { loadActiveBundles } from "./turn-helpers.ts";
+import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
-const TURN_FILES_MAX_AGE_MS = 24 * 60 * 60_000;
+const SCOPED = "scoped";
+const SCRATCH = "scratch";
+
+interface Slot {
+  opening: Promise<SandboxHandle> | null;
+  pending: boolean;
+  ready: SandboxHandle | null;
+  policy?: string;
+  ephemeral: boolean;
+  handles: SandboxHandle[];
+}
+
+interface Release {
+  handle: SandboxHandle;
+  scoped: boolean;
+  unchanged: boolean;
+  ephemeral: [string, Slot] | undefined;
+}
 
 export interface TurnSandboxContext {
+  tenant: Tenant;
   deps: OrchestratorDeps;
   input: OrchestratorInput;
   actor: Principal;
   session: Session;
   resolution: Resolution;
   scopeId: ScopeId;
+  audienceScopeId: ScopeId | undefined;
   memoryScopeId: ScopeId;
   transferId: string;
-  turnSessionDir: string;
-  turnFilesDir: string;
-  turnOutboxDir: string;
+  swarmSandboxId: string | undefined;
+  turnSessionKey: string;
   connectorEnv: Record<string, string>;
   egressTokenForTurn: string | undefined;
-  isolateOwnerKeychain: boolean;
-  ownerAuthAvailable: boolean;
-  ownerAuthEnv: Record<string, string>;
-  ownerEnvCredentialIds: string[];
-  brokeredTools: readonly import("../../deployment/load-layer.ts").BrokeredLayerTool[];
-  quarantinedServices: string[];
-  brokerCutoverServices: string[];
-  cutoverModeOf: (service: string) => DeviceFlowCutoverMode;
-  visibleSkills: SkillResolution[];
-  visibleSkillsForTurn: () => Promise<SkillResolution[]>;
-  skillMaterializer: ReturnType<typeof createSkillMaterializer>;
-  residentAuthConnectors: () => ResidentAuthConnector[];
-  emitGapWork: (phase: GapPhase, start: number, end: number) => void;
-  perf: { credsMs: number };
+  egressTokenForPolicy: (policy: Resolution["egress"]) => Promise<string | undefined>;
+  openResourceAccess?: boolean;
+  webhookTurn?: boolean;
+  internalAudience?: boolean;
+  visibleSkillsForTurn: (sources?: readonly string[]) => Promise<SkillResolution[]>;
+  reviewGate: boolean;
+}
+
+async function retried(label: string, attempt: () => Promise<void>): Promise<void> {
+  const errors: unknown[] = [];
+  for (let n = 1; n <= 3; n++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      errors.push(error);
+      if (n < 3) await sleep(50 * n);
+    }
+  }
+  throw new AggregateError(errors, label);
+}
+
+interface TurnPool {
+  ctx: TurnSandboxContext;
+  pool: Map<string, Slot>;
+  writableScopeId: ScopeId;
+  scopedUsed: () => boolean;
+  audit: (action: string, handle?: SandboxHandle, extra?: Record<string, unknown>) => void;
+  isolation: ChildIsolation | undefined;
+  boundSandboxId: string | undefined;
+  assertDefaultUsable: (sandboxId?: string) => Promise<void>;
+  turnDefault: () => Promise<SandboxResource | undefined>;
+  firstDefault: () => Promise<SandboxResource | undefined>;
+  turnAccess: ProvisionOptions;
+  scratchKey: () => string;
+  holdResource: (handle: SandboxHandle) => Promise<void>;
+  notePersonUse: (handle: SandboxHandle) => Promise<void>;
+  prepareTurnFiles: (handle: SandboxHandle) => Promise<void>;
+  armGate: (handle: SandboxHandle) => Promise<void>;
+  finishProcess: (handle: SandboxHandle, processId: string) => Promise<void>;
+  accessResource: (id: string) => Promise<SandboxAccessPlan>;
+}
+
+async function releasePool(t: TurnPool): Promise<void> {
+  const { tenant, deps, input, session, scopeId } = t.ctx;
+  const { pool, scopedUsed, audit } = t;
+  const releaseHold = async (handle: SandboxHandle): Promise<boolean> => {
+    if (!handle.resourceId || !deps.sandboxResources) return false;
+    return deps.sandboxResources.release(handle.resourceId, input.runId, async (runId) => {
+      const run = await deps.runs.get(runId);
+      return run?.status === "running" && !leaseLapsed(run, Date.now());
+    });
+  };
+  const releaseHandle = async (
+    { handle, unchanged }: Release,
+    hasLiveJob: (handle: SandboxHandle) => Promise<boolean>,
+  ): Promise<void> => {
+    const keepWarm =
+      (await releaseHold(handle).catch(swallowAs("orchestrator: hold release", true))) ||
+      (await hasLiveJob(handle).catch(swallowAs("orchestrator: live process check", true)));
+    await deps.sandbox
+      .teardown(handle, {
+        ...(keepWarm ? { keepWarm: true } : {}),
+        ...(unchanged ? { homeUnchanged: true } : {}),
+      })
+      .catch((error: unknown) => {
+        const message = `${handle.backend}:${handle.id}: ${errMessage(error)}`;
+        swallow(`orchestrator: teardown ${message}`, error);
+        deps.errors?.record(
+          tenant,
+          { category: "sandbox", code: "teardown_failed", message, scopeLabel: scopeId, sessionId: session.id },
+          error,
+        );
+      });
+  };
+  const destroyHandle = async ([key, slot]: [string, Slot], handle: SandboxHandle): Promise<void> => {
+    const cleanupStart = Date.now();
+    try {
+      await retried("Disposable sandbox destruction failed", () => deps.sandbox.teardown(handle, { destroy: true }));
+      audit("scratch.released", handle, { cleanupMs: Date.now() - cleanupStart });
+    } catch (error) {
+      if (!pool.has(key)) pool.set(key, slot);
+      const message = errMessage(error);
+      audit("scratch.release_failed", handle, { cleanupMs: Date.now() - cleanupStart, error: message });
+      deps.errors?.record(
+        tenant,
+        { category: "sandbox", code: "scratch_destroy_failed", message, scopeLabel: scopeId, sessionId: session.id },
+        error,
+      );
+      throw error;
+    }
+  };
+  const opening = () => [...pool.values()].flatMap((slot) => (slot.pending && slot.opening ? [slot.opening] : []));
+  for (let waiting = opening(); waiting.length; waiting = opening())
+    await Promise.all(waiting.map((open) => open.catch(swallowAs("orchestrator: provision", undefined))));
+  const slots = [...pool];
+  pool.clear();
+  const targets = new Map<string, Release>();
+  for (const [key, slot] of slots)
+    for (const handle of slot.handles) {
+      const id = `${handle.backend}:${handle.id}`;
+      const seen = targets.get(id);
+      const scoped = key === SCOPED;
+      targets.set(id, {
+        handle: seen?.scoped ? seen.handle : handle,
+        scoped: scoped || !!seen?.scoped,
+        unchanged: (seen?.unchanged ?? true) && scoped && !scopedUsed(),
+        ephemeral: slot.ephemeral ? [key, slot] : seen?.ephemeral,
+      });
+    }
+  let live: Promise<Set<string | undefined>> | undefined;
+  const hasLiveJob = async (handle: SandboxHandle): Promise<boolean> => {
+    if (!handle.resourceId) return false;
+    live ??= Promise.all([deps.processes?.listLive() ?? [], deps.harness?.list(scopeId) ?? []]).then(
+      ([processes, sessions]) => new Set([...processes, ...sessions].map((work) => work.sandboxId)),
+    );
+    return (await live).has(handle.resourceId);
+  };
+  const released = await Promise.allSettled(
+    [...targets.values()].map((target) =>
+      target.ephemeral
+        ? destroyHandle(target.ephemeral, target.handle)
+        : releaseHandle(target, hasLiveJob).catch(swallowAs("orchestrator: release", undefined)),
+    ),
+  );
+  for (const result of released) if (result.status === "rejected") throw result.reason;
+}
+
+function openSlot(
+  pool: Map<string, Slot>,
+  key: string,
+  create: (slot: Slot) => Promise<SandboxHandle>,
+  { policy, ephemeral = false }: { policy?: string; ephemeral?: boolean } = {},
+): Promise<SandboxHandle> {
+  const slot = pool.get(key) ?? { opening: null, pending: false, ready: null, ephemeral, handles: [] };
+  pool.set(key, slot);
+  slot.pending = true;
+  const opening: Promise<SandboxHandle> = create(slot).then(
+    (handle) => {
+      Object.assign(slot, { ready: handle, policy, pending: false });
+      return handle;
+    },
+    (error: unknown) => {
+      slot.pending = false;
+      if (slot.opening === opening) slot.opening = slot.ready && Promise.resolve(slot.ready);
+      throw error;
+    },
+  );
+  slot.opening = opening;
+  return opening;
+}
+
+async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<SandboxHandle> {
+  const { tenant, deps, input, actor, session, resolution, scopeId, memoryScopeId } = t.ctx;
+  const {
+    isolation,
+    boundSandboxId,
+    assertDefaultUsable,
+    turnDefault,
+    firstDefault,
+    turnAccess,
+    holdResource,
+    notePersonUse,
+    audit,
+    prepareTurnFiles,
+    finishProcess,
+  } = t;
+  if (isolation?.sandboxId)
+    await ensureChildSandbox(deps.sandboxResources, {
+      id: isolation.sandboxId,
+      session,
+      actorId: actor.id,
+      scopeId: resolution.writableScopeId,
+      backendScopeId: memoryScopeId,
+      personUsed: !input.botActor,
+    });
+  if (boundSandboxId) await assertDefaultUsable();
+  const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());
+  if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
+    throw new Error("External Slack requires its own sandbox.");
+  const sandboxId = boundSandboxId ?? resource?.id;
+  const handle = await deps.sandbox.provision(resolution.writableScopeId, {
+    ...(sandboxId ? { sandboxId } : {}),
+    ...turnAccess,
+  });
+  slot.handles.push(handle);
+  await holdResource(handle);
+  await notePersonUse(handle);
+  audit("scoped.provision_ready", handle, { coldStart: handle.coldStart, eager });
+  await Promise.all([
+    prepareTurnFiles(handle),
+    prepareChildWorkdir(deps.sandbox, handle, isolation, deps.advisoryLock),
+  ]);
+  if (deps.processes && supportsProcessSessions(deps.sandbox)) {
+    try {
+      await reconcileProcesses(deps.sandbox, handle, deps.processes, memoryScopeId, finishProcess);
+    } catch (err) {
+      deps.errors?.record(
+        tenant,
+        {
+          category: "process_session",
+          code: "reconcile_failed",
+          message: errMessage(err),
+          scopeLabel: scopeId,
+          sessionId: session.id,
+        },
+        err,
+      );
+    }
+  }
+  return handle;
+}
+
+function openScratch(t: TurnPool): Promise<SandboxHandle> {
+  const { deps, memoryScopeId } = t.ctx;
+  const { pool, turnAccess, audit, scratchKey, armGate } = t;
+  const cached = pool.get(SCRATCH);
+  if (cached?.opening) return cached.opening;
+  if (cached?.handles.length)
+    return Promise.reject(new Error("Disposable sandbox initialization cleanup is still pending"));
+  audit("scratch.provision_started");
+  return openSlot(
+    pool,
+    SCRATCH,
+    async (slot) => {
+      try {
+        const handle = await deps.sandbox.provision(memoryScopeId, { ...turnAccess, scratch: { key: scratchKey() } });
+        slot.handles.push(handle);
+        audit("scratch.provision_ready", handle);
+        await armGate(handle);
+        return handle;
+      } catch (error) {
+        if (error instanceof SandboxProvisionCleanupError) slot.handles.push(error.handle);
+        audit("scratch.provision_failed", slot.handles[0], { error: errMessage(error) });
+        throw error;
+      }
+    },
+    { ephemeral: true },
+  );
+}
+
+async function openResource(
+  t: TurnPool,
+  input: string | SandboxAccessPlan,
+  authorize?: (access: SandboxAccessPlan) => void,
+): Promise<SandboxHandle> {
+  const { deps, connectorEnv, egressTokenForTurn, egressTokenForPolicy, reviewGate } = t.ctx;
+  const { pool, writableScopeId, accessResource, holdResource, notePersonUse, prepareTurnFiles, armGate } = t;
+  const access = typeof input === "string" ? await accessResource(input) : input;
+  const { resource, crossScope, egress, credentialScopeId } = access;
+  const key = `sandbox:${resource.id}`;
+  const cached = pool.get(key);
+  if (cached?.pending) {
+    await cached.opening;
+    return openResource(t, resource.jobOnly ? input : resource.id, authorize);
+  }
+  authorize?.(access);
+  const policy = JSON.stringify({ egress, credentialScopeId });
+  if (cached?.ready && cached.policy === policy) return cached.ready;
+  return openSlot(
+    pool,
+    key,
+    async (slot) => {
+      const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
+      const address = connectorEnv.AGENT_API_URL;
+      const reviewToken = connectorEnv.AUTO_PILOT_REVIEW_TOKEN;
+      const shared = {
+        ...(address ? { AGENT_API_URL: address } : {}),
+        ...(reviewGate ? REVIEW_GATE_ENV : {}),
+        ...(reviewGate && reviewToken ? { AUTO_PILOT_REVIEW_TOKEN: reviewToken } : {}),
+      };
+      const crossScopeEnv = Object.keys(shared).length ? shared : undefined;
+      const env = crossScope ? crossScopeEnv : connectorEnv;
+      const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {
+        sandboxId: resource.id,
+        ...(env ? { env } : {}),
+        egress,
+        ...(egressToken ? { egressToken } : {}),
+      });
+      slot.handles.push(handle);
+      await holdResource(handle);
+      await notePersonUse(handle);
+      await (crossScope ? armGate(handle) : prepareTurnFiles(handle));
+      return handle;
+    },
+    { policy },
+  );
 }
 
 export function createTurnSandboxes(ctx: TurnSandboxContext) {
   const {
+    tenant,
     deps,
     input,
     actor,
@@ -64,521 +360,219 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     scopeId,
     memoryScopeId,
     transferId,
-    turnSessionDir,
-    turnFilesDir,
-    turnOutboxDir,
+    swarmSandboxId,
+    turnSessionKey,
     connectorEnv,
     egressTokenForTurn,
-    isolateOwnerKeychain,
-    ownerAuthAvailable,
-    ownerAuthEnv,
-    ownerEnvCredentialIds,
-    brokeredTools,
-    quarantinedServices,
-    brokerCutoverServices,
-    cutoverModeOf,
-    visibleSkills,
+    openResourceAccess,
     visibleSkillsForTurn,
-    skillMaterializer,
-    residentAuthConnectors,
-    emitGapWork,
-    perf,
+    reviewGate,
   } = ctx;
 
-  let ownerAuthCommand: ((command: string) => string) | undefined;
-  const brokerEnvKeys = [
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_REGION",
-    "AWS_DEFAULT_REGION",
-  ];
-  const unsetBrokerEnv = (env: Record<string, string>): string => {
-    const keys = brokerEnvKeys.filter((key) => !(key in env));
-    return keys.length ? `unset ${keys.join(" ")}; ` : "";
-  };
-  const scopedCommand = brokerCutoverServices.length
-    ? (command: string): string => `${unsetBrokerEnv(connectorEnv)}${command}`
+  if (reviewGate) Object.assign(connectorEnv, REVIEW_GATE_ENV);
+  const isolation = session.spawnMeta?.isolation;
+  const boundSandboxId = swarmSandboxId ?? isolation?.sandboxId;
+  const botMayUse = input.botActor
+    ? botMayUseComputers(deps.swarms, { actorId: actor.id, threadRef: session.threadRef, sessionId: session.id })
     : undefined;
-  if (ownerAuthAvailable) {
-    ownerAuthCommand = (command) => {
-      for (const credentialId of ownerEnvCredentialIds) {
-        deps.auditLog.record({
-          at: Date.now(),
-          principalId: actor.id,
-          action: "keychain.materialize",
-          resource: `${credentialId} (owner-auth command)`,
-          scopeLabel: scopeId,
-        });
-      }
-      const exports = Object.entries(ownerAuthEnv)
-        .map(([key, value]) => `${key}=${shq(value)}`)
-        .join(" ");
-      return `unset AGENT_API_TOKEN AGENT_OAUTH_CONSENT_TOKEN AGENT_CREDENTIAL_TOKEN AGENT_OUTBOX; ${unsetBrokerEnv(ownerAuthEnv)}${exports ? `export ${exports}; ` : ""}${command}`;
-    };
-  }
-  const box: {
-    handle: SandboxHandle | null;
-    pending: SandboxHandle | null;
-    used: boolean;
-    provisionMs?: number;
-    materializeMs?: number;
-    residentAuthProbe?: Promise<void>;
-  } = { handle: null, pending: null, used: false };
-  const scratchBox: { handle: SandboxHandle | null; provisionMs?: number } = { handle: null };
-  const ownerAuthBox: { handle: SandboxHandle | null; pending: SandboxHandle | null; provisionMs?: number } = {
-    handle: null,
-    pending: null,
-  };
-  let ownerAuthProvisionInFlight: Promise<SandboxHandle> | null = null;
-  const destroyOwnerAuthHandle = async (handle: SandboxHandle): Promise<void> => {
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await deps.sandbox.teardown(handle, { destroy: true });
-        return;
-      } catch (err) {
-        lastError = err;
-        if (attempt < 3) await sleep(50 * attempt);
-      }
-    }
-    throw lastError;
-  };
-  const scrubOwnerAuthHandle = async (handle: SandboxHandle): Promise<void> => {
-    if (!deps.keychain || !isolateOwnerKeychain) return;
-    const services = (await deps.keychain.listByOwner(actor.id))
-      .filter((record) => record.kind === "file")
-      .map((record) => record.service);
-    if (!services.length) return;
-    await removeDeviceFlowLogins({
-      sandbox: deps.sandbox,
-      handle,
-      keychain: deps.keychain,
-      ownerId: actor.id,
-      services,
-      allOrigins: true,
-      canonicalRoots: brokeredTools.filter((tool) => services.includes(tool.service)).flatMap((tool) => tool.roots),
-    });
-  };
-  let sandboxStatusSeq = 2_000_000;
-  const onSandboxStatus =
-    input.runId && deps.runActivity
-      ? (text: string): void => {
-          void deps
-            .runActivity!.append(input.runId!, {
-              seq: sandboxStatusSeq++,
-              parentSeq: null,
-              type: "sandbox_status",
-              payload: { text },
-              createdAt: Date.now(),
-            })
-            .catch(swallowAs("orchestrator: sandbox status append", undefined));
-        }
-      : undefined;
-  let provisionInFlight: Promise<SandboxHandle> | null = null;
-  const provision = (eager = false): Promise<SandboxHandle> => {
-    if (!eager) box.used = true;
-    provisionInFlight ??= doProvision(eager ? () => {} : emitGapWork).catch((err) => {
-      provisionInFlight = null;
-      throw err;
-    });
-    return provisionInFlight;
-  };
-  const doProvision = async (emit: typeof emitGapWork): Promise<SandboxHandle> => {
-    const provisionStart = Date.now();
-    const handle = await deps.sandbox.provision(resolution.layers, {
-      env: connectorEnv,
-      egress: resolution.egress,
-      ...(egressTokenForTurn ? { egressToken: egressTokenForTurn } : {}),
-      ...(onSandboxStatus ? { onStatus: onSandboxStatus } : {}),
-    });
-    box.pending = handle;
-    emit("provision", provisionStart, Date.now());
-    box.provisionMs = Date.now() - provisionStart;
-    handle.env = { ...handle.env, AGENT_OUTBOX: `${handle.rootDir}/${turnOutboxDir}` };
-    if (deps.keychain) {
-      const deviceFlowStart = Date.now();
-      const restoreOwnerId =
-        input.origin.kind === "automation" && input.origin.useOwnerKeychain && !isolateOwnerKeychain
-          ? actor.id
-          : deviceFlowCredOwner(memoryScopeId, actor.id);
-      const resetGenerations = new Map<string, string>();
-      for (const tool of brokeredTools) {
-        if (cutoverModeOf(tool.service) !== "legacy") continue;
-        const generation = await deps.deviceFlowCutover?.residentResetGeneration(memoryScopeId, tool.service);
-        if (generation) resetGenerations.set(tool.service, generation);
-      }
-      const owned = resetGenerations.size ? await deps.keychain.listByOwner(restoreOwnerId) : [];
-      const resetServices = [...resetGenerations.keys()].filter((service) =>
-        owned.some((record) => record.service === service),
+  const assertDefaultUsable = (sandboxId = boundSandboxId): Promise<void> =>
+    assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
+  const turnDefault = () => defaultComputer(deps.sandboxResources, resolution.writableScopeId, botMayUse);
+  const createDefault = async (): Promise<SandboxResource> => {
+    const resources = deps.sandboxResources!;
+    const scope = resolution.writableScopeId;
+    return deps.advisoryLock.withLock(`sandbox-first-default:${scope}`, async () => {
+      const existing = await resources.resolve(scope);
+      if (existing) return existing;
+      const created = await resources.create(
+        actor.id,
+        scope,
+        await resources.defaultBackend(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
       );
-      const removeServices = [...new Set([...quarantinedServices, ...resetServices])];
-      if (removeServices.length) {
-        await removeDeviceFlowLogins({
-          sandbox: deps.sandbox,
-          handle,
-          keychain: deps.keychain,
-          ownerId: restoreOwnerId,
-          services: removeServices,
-          canonicalRoots: brokeredTools
-            .filter((tool) => removeServices.includes(tool.service))
-            .flatMap((tool) => tool.roots),
-        });
-      }
-      try {
-        const restoredServices = await materializeDeviceFlowLogins({
-          sandbox: deps.sandbox,
-          handle,
-          keychain: deps.keychain,
-          ownerId: restoreOwnerId,
-          ...(quarantinedServices.length ? { excludeServices: quarantinedServices } : {}),
-        });
-        for (const service of restoredServices) {
-          deps.credentialUsage?.record({
-            slug: `keychain:${service}`,
-            host: "local",
-            status: cutoverModeOf(service) === "prefer_ephemeral" ? "legacy_retained" : "legacy_restored",
-            scopeLabel: scopeId,
-            principalId: actor.id,
-          });
-        }
-        for (const [service, generation] of resetGenerations) {
-          await deps.deviceFlowCutover?.markResidentReset(memoryScopeId, service, generation);
-        }
-      } catch (err) {
-        deps.errors?.record({
-          category: "keychain",
-          code: "device_flow_restore_failed",
-          message: errMessage(err),
-          scopeLabel: scopeId,
-          sessionId: session.id,
-        });
-      }
-      emit("creds", deviceFlowStart, Date.now());
-      perf.credsMs += Date.now() - deviceFlowStart;
-    }
-    const dirCleanupStart = Date.now();
-    await deps.sandbox.removeDir(handle, turnSessionDir);
-    await sweepStaleTurnFiles(handle);
-    emit("dir_cleanup", dirCleanupStart, Date.now());
-    if (deps.processes && supportsProcessSessions(deps.sandbox)) {
-      const procReconcileStart = Date.now();
-      try {
-        await reconcileProcesses(deps.sandbox, handle, deps.processes, memoryScopeId);
-      } catch (err) {
-        deps.errors?.record({
-          category: "process_session",
-          code: "reconcile_failed",
-          message: errMessage(err),
-          scopeLabel: scopeId,
-          sessionId: session.id,
-        });
-      } finally {
-        emit("proc_reconcile", procReconcileStart, Date.now());
-      }
-    }
-    if (deps.livenessCache) {
-      const cache = deps.livenessCache;
-      box.residentAuthProbe = (async () => {
-        try {
-          const cached = await cache.get(memoryScopeId);
-          if (residentAuthProbeIsStale(cached, Date.now())) {
-            await probeResidentAuth({
-              sandbox: deps.sandbox,
-              handle,
-              cache,
-              scopeId: memoryScopeId,
-              now: Date.now(),
-              connectors: residentAuthConnectors(),
-            });
-          }
-        } catch (err) {
-          deps.errors?.record({
-            category: "agent_computer",
-            code: "resident_auth_probe_failed",
-            message: errMessage(err),
-            scopeLabel: scopeId,
-            sessionId: session.id,
-          });
-        }
-      })();
-    }
-    if (deps.skills) {
-      const materializeStart = Date.now();
-      try {
-        await skillMaterializer.materializeIndex(deps.sandbox, handle, visibleSkills, visibleSkillsForTurn);
-      } finally {
-        emit("skills_materialize", materializeStart, Date.now());
-        box.materializeMs = Date.now() - materializeStart;
-      }
-    }
-    box.handle = handle;
-    return handle;
+      await resources.setDefault(actor.id, scope, created.id);
+      audit("scoped.default_created", undefined, { sandboxId: created.id, backend: created.backend });
+      return created;
+    });
   };
-  const laidTrees = new Set<string>();
-  const visibleSkillByDir = new Map<string, SkillResolution>();
-  for (const r of visibleSkills) {
-    if (r.skill) visibleSkillByDir.set(safeSkillDirName(r.skill.manifest.name), r);
-  }
-  const ensureSkillTree = async (skillDir: string): Promise<void> => {
-    if (laidTrees.has(skillDir)) return;
-    const r = visibleSkillByDir.get(skillDir);
-    if (!r) return;
-    const start = Date.now();
-    try {
-      const handle = await provision();
-      await skillMaterializer.materializeTree(deps.sandbox, handle, r, [], async () => {
-        const latest = (await visibleSkillsForTurn()).find(
-          (candidate) => candidate.skill && safeSkillDirName(candidate.skill.manifest.name) === skillDir,
-        );
-        if (!latest) return null;
-        const bundles = deps.skillBundles ? await loadActiveBundles(deps.skillBundles, [latest]) : [];
-        return { resolution: latest, bundles };
-      });
-      laidTrees.add(skillDir);
-      if (r.skill && deps.skills)
-        void deps.skills.recordUse(r.skill.id).catch((e) => swallow("orchestrator: skill recordUse", e));
-    } catch (err) {
-      deps.errors?.record({
-        category: "skills",
-        code: "tree_materialize_failed",
-        message: errMessage(err),
-        scopeLabel: scopeId,
+  const firstDefault = () =>
+    defaultComputer(
+      deps.sandboxResources,
+      resolution.writableScopeId,
+      botMayUse,
+      input.botActor ? undefined : createDefault,
+    );
+  const personUsed = new Map<string, Promise<void>>();
+  const notePersonUse = async (handle: SandboxHandle): Promise<void> => {
+    const sandboxId = handle.resourceId ?? boundSandboxId;
+    const resources = deps.sandboxResources;
+    if (input.botActor || !resources || !sandboxId) return;
+    let noted = personUsed.get(sandboxId);
+    if (!noted) {
+      noted = resources.notePersonUse(sandboxId).then((used) => deps.swarms?.notePersonUse(used));
+      personUsed.set(sandboxId, noted);
+      void noted.catch(() => personUsed.delete(sandboxId));
+    }
+    await noted;
+  };
+  const turnAccess = {
+    env: connectorEnv,
+    egress: resolution.egress,
+    ...(egressTokenForTurn ? { egressToken: egressTokenForTurn } : {}),
+  };
+  const pool = new Map<string, Slot>();
+  let retiredSlots = 0;
+  let scopedUsed = false;
+  const scratchKey = () => `turn:${session.id}:${transferId}`;
+  const audit = (action: string, handle?: SandboxHandle, extra?: Record<string, unknown>): void => {
+    deps.auditLog?.record(tenant, {
+      at: Date.now(),
+      principalId: actor.id,
+      action: `sandbox.${action}`,
+      resource: scratchKey(),
+      scopeLabel: scopeId,
+      detail: JSON.stringify({
+        runId: input.runId,
         sessionId: session.id,
-      });
-    } finally {
-      emitGapWork("skills_materialize", start, Date.now());
-    }
+        backend: handle?.backend,
+        sandboxId: handle?.id,
+        ...extra,
+      }),
+    });
   };
-  const provisionScratch = async (): Promise<SandboxHandle> => {
-    if (scratchBox.handle) return scratchBox.handle;
-    const provisionStart = Date.now();
-    const handle = await deps.sandbox.provision(
-      resolution.layers.filter((l) => l.mode === "ro" && l.mountPath === "global"),
-      {
-        egress: resolution.egress,
-        ...(egressTokenForTurn ? { egressToken: egressTokenForTurn } : {}),
-        scratch: { key: memoryScopeId },
-        routeScopeId: memoryScopeId,
-        ...(onSandboxStatus ? { onStatus: onSandboxStatus } : {}),
-      },
+  const holdResource = async (handle: SandboxHandle): Promise<void> => {
+    if (!handle.resourceId) return;
+    if (input.runId) {
+      handle.runId = input.runId;
+      await deps.sandboxResources?.hold(handle.resourceId, input.runId);
+    }
+    await assertDefaultUsable(handle.resourceId);
+  };
+  const finishProcess = (handle: SandboxHandle, processId: string): Promise<void> =>
+    finishProcessCredentials(
+      { sandbox: deps.sandbox, processes: deps.processes!, ...(deps.keychain ? { keychain: deps.keychain } : {}) },
+      handle,
+      processId,
     );
-    scratchBox.provisionMs = Date.now() - provisionStart;
-    handle.env = { ...handle.env, AGENT_OUTBOX: `${handle.rootDir}/${turnOutboxDir}` };
-    scratchBox.handle = handle;
+  const provision = async (eager = false): Promise<SandboxHandle> => {
+    if (!eager) scopedUsed = true;
+    const opening = pool.get(SCOPED)?.opening;
+    const handle = opening
+      ? await opening
+      : await openSlot(pool, SCOPED, (slot) =>
+          tracePhase("sandbox.provision", () => openScoped(turnPool, slot, eager)),
+        );
+    if (opening) await assertDefaultUsable(handle.resourceId ?? boundSandboxId);
     return handle;
   };
-  const provisionOwnerAuth = ownerAuthAvailable
-    ? (): Promise<SandboxHandle> => {
-        if (ownerAuthBox.handle) return Promise.resolve(ownerAuthBox.handle);
-        if (ownerAuthBox.pending && !ownerAuthProvisionInFlight) {
-          return Promise.reject(new Error("owner-auth box initialization failed and cleanup is still pending"));
-        }
-        ownerAuthProvisionInFlight ??= (async () => {
-          const provisionStart = Date.now();
-          const handle = await deps.sandbox.provision(
-            resolution.layers.filter((l) => l.mode === "ro" && l.mountPath === "global"),
-            {
-              egress: resolution.egress,
-              ...(egressTokenForTurn ? { egressToken: egressTokenForTurn } : {}),
-              scratch: { key: `owner-auth:${session.id}:${transferId}` },
-              routeScopeId: memoryScopeId,
-              ...(onSandboxStatus ? { onStatus: onSandboxStatus } : {}),
-            },
-          );
-          ownerAuthBox.pending = handle;
-          ownerAuthBox.provisionMs = Date.now() - provisionStart;
-          if (deps.keychain && isolateOwnerKeychain) {
-            const restoredServices = await materializeDeviceFlowLogins({
-              sandbox: deps.sandbox,
-              handle,
-              keychain: deps.keychain,
-              ownerId: actor.id,
-              ...(brokerCutoverServices.length ? { excludeServices: brokerCutoverServices } : {}),
-            });
-            for (const service of restoredServices) {
-              deps.auditLog.record({
-                at: Date.now(),
-                principalId: actor.id,
-                action: "keychain.materialize",
-                resource: `${service} (owner-auth box)`,
-                scopeLabel: scopeId,
-              });
-            }
-          }
-          ownerAuthBox.handle = handle;
-          return handle;
-        })().catch(async (err) => {
-          ownerAuthProvisionInFlight = null;
-          const pendingHandle = ownerAuthBox.pending;
-          if (pendingHandle) {
-            try {
-              await scrubOwnerAuthHandle(pendingHandle).catch((scrubErr) => {
-                deps.errors?.record({
-                  category: "sandbox",
-                  code: "owner_auth_scrub_failed",
-                  message: errMessage(scrubErr),
-                  scopeLabel: scopeId,
-                  sessionId: session.id,
-                });
-              });
-              await destroyOwnerAuthHandle(pendingHandle);
-              if (ownerAuthBox.pending === pendingHandle) ownerAuthBox.pending = null;
-            } catch (cleanupErr) {
-              deps.errors?.record({
-                category: "sandbox",
-                code: "owner_auth_init_cleanup_failed",
-                message: errMessage(cleanupErr),
-                scopeLabel: scopeId,
-                sessionId: session.id,
-              });
-            }
-          }
-          throw err;
-        });
-        return ownerAuthProvisionInFlight;
-      }
-    : undefined;
-  const reachBoxes = new Map<ScopeId, SandboxHandle>();
-  const provisionForReach = async (target: ScopeId): Promise<SandboxHandle> => {
-    const cached = reachBoxes.get(target);
-    if (cached) return cached;
-    const handle = await deps.sandbox.provision(
-      [
-        { scopeId: resolution.orgScopeId, mountPath: "global", mode: "ro" },
-        { scopeId: target, mountPath: "", mode: "rw" },
-      ],
-      {
-        egress: resolution.egress,
-        ...(egressTokenForTurn ? { egressToken: egressTokenForTurn } : {}),
-        ...(onSandboxStatus ? { onStatus: onSandboxStatus } : {}),
-      },
+  const writableScopeId = resolution.writableScopeId;
+  const { accessResource, usableResources, jobComputerPlan, memberTurn } = createTurnSandboxAccess({
+    deps,
+    actor,
+    resolution,
+    scopeId,
+    audienceScopeId: ctx.audienceScopeId,
+    openResourceAccess,
+    botActor: input.botActor,
+    botMayUse,
+    internalAudience: ctx.internalAudience === true,
+    webhook: ctx.webhookTurn === true,
+  });
+  const provisionJobComputer = async (): Promise<SandboxHandle> => {
+    const resources = deps.sandboxResources!;
+    const backend = await preferredBackend(resources, memoryScopeId);
+    const resource = await resources.create(
+      actor.id,
+      memoryScopeId,
+      backend,
+      "background job",
+      undefined,
+      true,
+      undefined,
+      undefined,
+      !input.botActor,
     );
-    reachBoxes.set(target, handle);
-    return handle;
+    return provisionResource(await jobComputerPlan(resource));
   };
-  const clearTurnFiles = async (handle: SandboxHandle): Promise<void> => {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await deps.sandbox.removeDir(handle, turnFilesDir);
-        return;
-      } catch (err) {
-        if (attempt === 3) swallow("orchestrator: turn file cleanup", err);
-        else await sleep(50);
-      }
-    }
+  const provisionJobSandbox = async (id: string): Promise<SandboxHandle> => {
+    const resource = await deps.sandboxResources!.get(id);
+    return resource.jobOnly ? provisionResource(await jobComputerPlan(resource)) : provisionResource(id);
   };
-  const sweepStaleTurnFiles = async (handle: SandboxHandle): Promise<void> => {
-    const cutoff = Date.now() - TURN_FILES_MAX_AGE_MS;
-    const stale = new Set<string>();
-    for (const path of await deps.sandbox.listDir(handle, TURN_FILES_DIR)) {
-      const parts = path.split("/");
-      const startedAt = Number.parseInt(parts[2]?.split("-")[0] ?? "", 36);
-      if (parts[0] === TURN_FILES_DIR && parts[1] && parts[2] && Number.isFinite(startedAt) && startedAt < cutoff) {
-        stale.add(`${TURN_FILES_DIR}/${parts[1]}/${parts[2]}`);
-      }
-    }
-    await Promise.all(
-      [...stale].map((dir) =>
-        deps.sandbox.removeDir(handle, dir).catch(swallowAs("orchestrator: stale turn file cleanup", undefined)),
-      ),
-    );
+  const provisionResource = (
+    input: string | SandboxAccessPlan,
+    authorize?: (access: SandboxAccessPlan) => void,
+  ): Promise<SandboxHandle> => openResource(turnPool, input, authorize);
+  const provisionScratch = (): Promise<SandboxHandle> => openScratch(turnPool);
+  const turnSkills = createTurnSkills({
+    tenant,
+    deps,
+    scopeId,
+    sessionId: session.id,
+    turnSessionKey,
+    visibleSkillsForTurn,
+    accessResource,
+    provisionResource,
+    provision,
+  });
+
+  const armGate = async (handle: SandboxHandle): Promise<void> => {
+    if (reviewGate) await installReviewGate(deps.sandbox, handle);
+  };
+  const prepareTurnFiles = async (handle: SandboxHandle): Promise<void> => {
+    await Promise.all([turnSkills.pruneSkills(handle), armGate(handle)]);
+  };
+  const turnPool: TurnPool = {
+    ctx,
+    pool,
+    writableScopeId,
+    scopedUsed: () => scopedUsed,
+    audit,
+    isolation,
+    boundSandboxId,
+    assertDefaultUsable,
+    turnDefault,
+    firstDefault,
+    turnAccess,
+    scratchKey,
+    holdResource,
+    notePersonUse,
+    prepareTurnFiles,
+    armGate,
+    finishProcess,
+    accessResource,
   };
   const reclaimBox = async (): Promise<void> => {
-    let ownerCleanupError: unknown;
-    if (ownerAuthProvisionInFlight) await ownerAuthProvisionInFlight.catch(() => {});
-    ownerAuthProvisionInFlight = null;
-    const reachEntries = [...reachBoxes.entries()];
-    reachBoxes.clear();
-    await Promise.all(
-      reachEntries.map(async ([target, h]) => {
-        let keepReachWarm = false;
-        if (deps.processes && supportsProcessSessions(deps.sandbox)) {
-          try {
-            keepReachWarm = (await deps.processes.liveByScope(target)).length > 0;
-          } catch (e) {
-            swallow("orchestrator: reach live process check", e);
-            keepReachWarm = false;
-          }
-        }
-        if (keepReachWarm) {
-          await deps.sandbox.teardown(h, { keepWarm: true }).catch(() => {});
-          return;
-        }
-        const roomHasComputer = !!(await deps.livenessCache
-          ?.get(target)
-          .catch(swallowAs("orchestrator: reach computer check", null)));
-        await deps.sandbox.teardown(h, roomHasComputer ? undefined : { destroy: true }).catch(() => {});
-      }),
-    );
-    const ownerHandle = ownerAuthBox.handle ?? ownerAuthBox.pending;
-    if (ownerHandle) {
-      try {
-        await scrubOwnerAuthHandle(ownerHandle).catch((scrubErr) => {
-          deps.errors?.record({
-            category: "sandbox",
-            code: "owner_auth_scrub_failed",
-            message: errMessage(scrubErr),
-            scopeLabel: scopeId,
-            sessionId: session.id,
-          });
-        });
-        await destroyOwnerAuthHandle(ownerHandle);
-        ownerAuthBox.handle = null;
-        ownerAuthBox.pending = null;
-      } catch (err) {
-        ownerCleanupError = err;
-        deps.errors?.record({
-          category: "sandbox",
-          code: "owner_auth_destroy_failed",
-          message: errMessage(err),
-          scopeLabel: scopeId,
-          sessionId: session.id,
-        });
-      }
-    }
-    const scratchHandle = scratchBox.handle;
-    scratchBox.handle = null;
-    if (scratchHandle) {
-      await clearTurnFiles(scratchHandle);
-      await deps.sandbox.teardown(scratchHandle).catch(() => {});
-    }
-    if (provisionInFlight) await provisionInFlight.catch(() => {});
-    provisionInFlight = null;
-    const handle = box.handle ?? box.pending;
-    box.handle = null;
-    box.pending = null;
-    if (!handle) {
-      if (ownerCleanupError) throw ownerCleanupError;
-      return;
-    }
-    await clearTurnFiles(handle);
-    if (box.residentAuthProbe) await box.residentAuthProbe.catch(() => {});
-    let keepWarm = false;
-    if (deps.processes && supportsProcessSessions(deps.sandbox)) {
-      try {
-        keepWarm = (await deps.processes.liveByScope(memoryScopeId)).length > 0;
-      } catch (e) {
-        swallow("orchestrator: live process check", e);
-        keepWarm = false;
-      }
-    }
-    await deps.sandbox.teardown(handle, keepWarm ? { keepWarm: true } : undefined);
-    if (ownerCleanupError) throw ownerCleanupError;
+    while (pool.size) await releasePool(turnPool);
   };
 
   return {
-    box,
-    scratchBox,
-    ownerAuthBox,
-    ownerAuthCommand,
-    scopedCommand,
+    boundSandboxId,
+    assertDefaultUsable,
+    turnDefault,
+    workdir: isolation?.workdir,
     provision,
     provisionScratch,
-    provisionOwnerAuth,
-    ensureSkillTree,
-    provisionForReach,
+    provisionJobComputer,
+    provisionJobSandbox,
+    accessResource,
+    usableResources,
+    memberTurn,
+    provisionResource,
+    useSkill: turnSkills.useSkill,
     reclaimBox,
-    provisionPending: () => provisionInFlight !== null,
+    finishProcess,
+    invalidateProvision: () => {
+      const slot = pool.get(SCOPED);
+      if (slot) {
+        pool.delete(SCOPED);
+        pool.set(`retired:${retiredSlots++}`, slot);
+      }
+      turnSkills.forgetLaidTrees();
+    },
   };
 }

@@ -1,64 +1,52 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { t } from "../../chassis/src/i18n.ts";
-import { api } from "./core-bridge";
+import { isSharedScopeId } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
+import { reportHandledError } from "./browser-errors";
+import { t } from "../../chassis/src/i18n.ts";
 
-export const BOT_MODES = ["ignore", "rollup", "action", "user"] as const;
-export type BotMode = (typeof BOT_MODES)[number];
-export interface BotPolicyView {
-  name: string;
-  mode: BotMode;
-  rollupHours?: number;
+interface BotView {
+  id: string;
+  name?: string;
+  on: boolean;
 }
 interface PolicyWire {
   policy: {
     orders: string;
-    bots: Record<string, { mode: BotMode; rollupHours?: number }>;
+    bots: Record<string, { name?: string }>;
+    otherBots?: Array<{ id: string; name?: string }>;
     ambientEnabled?: boolean | null;
     updatedAt: number;
   };
 }
 
-export const ambientPolicyState = {
+const initialAmbientPolicy = () => ({
   scope: null as string | null,
   loading: false,
   orders: "",
   ambientEnabled: null as boolean | null,
-  bots: [] as BotPolicyView[],
+  bots: [] as BotView[],
   baseUpdatedAt: 0,
   dirty: false,
   saving: false,
   notice: "",
   noticeKind: "" as "" | "saved" | "error",
-  newBotName: "",
-};
+  newBotId: "",
+});
+const ambientPolicyState = initialAmbientPolicy();
 
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
-export function ambientPolicyApplies(scopeId: string): boolean {
-  return scopeId.startsWith("channel:") || scopeId.startsWith("group:");
-}
-
 export function resetAmbientPolicy(): void {
   loadSeq += 1;
-  ambientPolicyState.scope = null;
-  ambientPolicyState.loading = false;
-  ambientPolicyState.orders = "";
-  ambientPolicyState.ambientEnabled = null;
-  ambientPolicyState.bots = [];
-  ambientPolicyState.baseUpdatedAt = 0;
-  ambientPolicyState.dirty = false;
-  ambientPolicyState.saving = false;
-  ambientPolicyState.notice = "";
-  ambientPolicyState.noticeKind = "";
-  ambientPolicyState.newBotName = "";
+  Object.assign(ambientPolicyState, initialAmbientPolicy());
 }
 
 export async function loadAmbientPolicy(scopeId: string, onChange: () => void): Promise<void> {
   redraw = onChange;
-  if (!ambientPolicyApplies(scopeId) || ambientPolicyState.scope === scopeId) return;
+  if (!isSharedScopeId(scopeId) || ambientPolicyState.scope === scopeId) return;
   resetAmbientPolicy();
   const seq = ++loadSeq;
   ambientPolicyState.scope = scopeId;
@@ -66,14 +54,7 @@ export async function loadAmbientPolicy(scopeId: string, onChange: () => void): 
   try {
     const r = await api<PolicyWire>(`/api/contexts/${encodeURIComponent(scopeId)}/ambient-policy`);
     if (seq !== loadSeq) return;
-    ambientPolicyState.orders = r.policy.orders;
-    ambientPolicyState.ambientEnabled = r.policy.ambientEnabled ?? null;
-    ambientPolicyState.bots = Object.entries(r.policy.bots).map(([name, p]) => ({
-      name,
-      mode: p.mode,
-      ...(p.rollupHours !== undefined ? { rollupHours: p.rollupHours } : {}),
-    }));
-    ambientPolicyState.baseUpdatedAt = r.policy.updatedAt;
+    applyPolicy(r);
   } catch (e) {
     if (seq !== loadSeq) return;
     ambientPolicyState.notice = errMessage(e, t("Couldn't load this scope's standing orders."));
@@ -86,6 +67,16 @@ export async function loadAmbientPolicy(scopeId: string, onChange: () => void): 
   }
 }
 
+function applyPolicy({ policy }: PolicyWire): void {
+  ambientPolicyState.orders = policy.orders;
+  ambientPolicyState.ambientEnabled = policy.ambientEnabled ?? null;
+  ambientPolicyState.bots = [
+    ...Object.entries(policy.bots).map(([id, b]) => ({ id, ...(b.name ? { name: b.name } : {}), on: true })),
+    ...(policy.otherBots ?? []).map((b) => ({ id: b.id, ...(b.name ? { name: b.name } : {}), on: false })),
+  ];
+  ambientPolicyState.baseUpdatedAt = policy.updatedAt;
+}
+
 function markDirty(): void {
   ambientPolicyState.dirty = true;
   ambientPolicyState.notice = "";
@@ -96,12 +87,9 @@ function markDirty(): void {
 async function save(): Promise<void> {
   const scope = ambientPolicyState.scope;
   if (!scope || ambientPolicyState.saving) return;
-  const bots: Record<string, { mode: BotMode; rollupHours?: number }> = {};
-  for (const b of ambientPolicyState.bots) {
-    const name = b.name.trim();
-    if (!name) continue;
-    bots[name] = { mode: b.mode, ...(b.mode === "rollup" && b.rollupHours ? { rollupHours: b.rollupHours } : {}) };
-  }
+  const bots: Record<string, { name?: string }> = {};
+  for (const b of ambientPolicyState.bots) if (b.on) bots[b.id] = b.name ? { name: b.name } : {};
+  const seq = loadSeq;
   ambientPolicyState.saving = true;
   redraw();
   try {
@@ -114,128 +102,79 @@ async function save(): Promise<void> {
         baseUpdatedAt: ambientPolicyState.baseUpdatedAt,
       }),
     });
-    ambientPolicyState.orders = r.policy.orders;
-    ambientPolicyState.ambientEnabled = r.policy.ambientEnabled ?? null;
-    ambientPolicyState.bots = Object.entries(r.policy.bots).map(([name, p]) => ({
-      name,
-      mode: p.mode,
-      ...(p.rollupHours !== undefined ? { rollupHours: p.rollupHours } : {}),
-    }));
-    ambientPolicyState.baseUpdatedAt = r.policy.updatedAt;
+    if (seq !== loadSeq) return;
+    applyPolicy(r);
     ambientPolicyState.dirty = false;
     ambientPolicyState.notice = t("Saved.");
     ambientPolicyState.noticeKind = "saved";
   } catch (e) {
-    ambientPolicyState.notice = errMessage(e, t("Couldn't save — try again."));
+    if (seq !== loadSeq) return reportHandledError("ambient_policy_save", e);
+    ambientPolicyState.notice = errMessage(e, "Couldn't save. Try again.");
     ambientPolicyState.noticeKind = "error";
   } finally {
-    ambientPolicyState.saving = false;
-    redraw();
+    if (seq === loadSeq) {
+      ambientPolicyState.saving = false;
+      redraw();
+    }
   }
 }
 
 function addBot(): void {
-  const name = ambientPolicyState.newBotName.trim();
-  if (!name) return;
-  if (ambientPolicyState.bots.some((b) => b.name.toLowerCase() === name.toLowerCase())) {
-    ambientPolicyState.notice = `“${name}” is already in the ledger.`;
-    ambientPolicyState.noticeKind = "error";
-    redraw();
-    return;
+  const id = ambientPolicyState.newBotId.trim();
+  if (!id) return;
+  if (ambientPolicyState.bots.some((b) => b.id === id)) {
+    ambientPolicyState.bots = ambientPolicyState.bots.map((b) => (b.id === id ? { ...b, on: true } : b));
+  } else {
+    ambientPolicyState.bots = [...ambientPolicyState.bots, { id, on: true }];
   }
-  ambientPolicyState.bots = [...ambientPolicyState.bots, { name, mode: "ignore" }];
-  ambientPolicyState.newBotName = "";
+  ambientPolicyState.newBotId = "";
   markDirty();
 }
-
-const BOT_MODE_LABELS: Record<BotMode, string> = {
-  ignore: "Ignore",
-  rollup: "Batch updates",
-  action: "Act immediately",
-  user: "Treat like a person",
-};
 
 function ambientValue(enabled: boolean | null): string {
   if (enabled === null) return "default";
   return enabled ? "on" : "off";
 }
 
-function botRow(b: BotPolicyView, i: number): TemplateResult {
+function botRow(b: BotView, i: number): TemplateResult {
+  const label = b.name ?? "Unnamed bot";
   return html`
-    <div class="ambient-bot-row">
-      <span class="ambient-bot-name">${b.name}</span>
-      ${fieldSelect({
-        className: "ambient-bot-mode",
-        compact: true,
-        ariaLabel: `Handling for ${b.name}`,
-        disabled: ambientPolicyState.saving,
-        value: b.mode,
-        onChange: (value) => {
-          const mode = value as BotMode;
-          ambientPolicyState.bots = ambientPolicyState.bots.map((x, j) => (j === i ? { ...x, mode } : x));
-          markDirty();
-        },
-        options: BOT_MODES.map((m) => html`<option value=${m}>${BOT_MODE_LABELS[m]}</option>`),
-      })}
-      ${
-        b.mode === "rollup"
-          ? html`<label class="ambient-bot-hours"
-              >every
-              <input
-                type="number"
-                min="1"
-                step="1"
-                data-focus-key=${`ambient-hours-${i}`}
-                aria-label=${`Batch interval for ${b.name} in hours`}
-                .value=${String(b.rollupHours ?? 24)}
-                ?disabled=${ambientPolicyState.saving}
-                @input=${(e: InputEvent) => {
-                  const v = Number((e.currentTarget as HTMLInputElement).value);
-                  ambientPolicyState.bots = ambientPolicyState.bots.map((x, j) =>
-                    j === i ? { ...x, rollupHours: Number.isFinite(v) && v > 0 ? v : undefined } : x,
-                  );
-                  markDirty();
-                }}
-              />
-              h</label
-            >`
-          : nothing
-      }
-      <button
-        class="project-icon-button danger"
-        type="button"
-        aria-label=${`Remove ${b.name} from the ledger`}
-        title=${t("Remove")}
+    <label class="ambient-bot-row">
+      <input
+        type="checkbox"
+        .checked=${b.on}
         ?disabled=${ambientPolicyState.saving}
-        @click=${() => {
-          ambientPolicyState.bots = ambientPolicyState.bots.filter((_, j) => j !== i);
+        aria-label=${`Let ${label}'s posts wake the agent`}
+        @change=${(e: Event) => {
+          const on = (e.currentTarget as HTMLInputElement).checked;
+          ambientPolicyState.bots = ambientPolicyState.bots.map((x, j) => (j === i ? { ...x, on } : x));
           markDirty();
         }}
-      >
-        ✕
-      </button>
-    </div>
+      />
+      <span class="ambient-bot-name" dir="auto">${label}</span>
+      <code class="ambient-bot-id">${b.id}</code>
+    </label>
   `;
 }
 
 export function ambientPolicySection(scopeId: string): TemplateResult | typeof nothing {
-  if (!ambientPolicyApplies(scopeId)) return nothing;
+  if (!isSharedScopeId(scopeId)) return nothing;
   if (ambientPolicyState.scope !== scopeId) return nothing;
   if (ambientPolicyState.loading)
     return html`<section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <h2 class="context-panel-title" id="ambient-policy-title">${t("Agent behavior")}</h2>
-      <div class="context-panel-loading">${t("Loading…")}</div>
+      <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
+      <div class="context-panel-loading">Loading…</div>
     </section>`;
   return html`
     <section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
       <div class="context-panel-heading">
         <div>
-          <h2 class="context-panel-title" id="ambient-policy-title">${t("Agent behavior")}</h2>
-          <p class="context-panel-copy">${t("Choose what this project should notice and act on.")}</p>
+          <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
+          <p class="context-panel-copy">Choose what this context should notice and act on.</p>
         </div>
       </div>
       <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-enabled">${t("Ambient behavior")}</label>
+        <label class="ambient-field-label" for="ambient-enabled">Ambient behavior</label>
         ${fieldSelect({
           id: "ambient-enabled",
           className: "ambient-enabled-select",
@@ -248,25 +187,25 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
             markDirty();
           },
           options: [
-            html`<option value="default">${t("Default (on when standing orders are set)")}</option>`,
+            html`<option value="default">Default (on when standing orders are set)</option>`,
             html`<option value="on">On</option>`,
-            html`<option value="off">${t("Off")}</option>`,
+            html`<option value="off">Off</option>`,
           ],
         })}
         <p class="ambient-policy-hint" id="ambient-enabled-hint">
-          When off, the agent never acts on overheard messages here — it only responds to direct @mentions. Default: on
-          only when standing orders (or an action-mode bot) are set below — otherwise mention-only.
+          When off, the agent never acts on overheard messages here; it only responds to direct @mentions. Default: on
+          only when standing orders (or a trigger bot) are set below, otherwise mention-only.
         </p>
       </div>
       <div class="ambient-group">
-        <label class="ambient-field-label" for="ambient-orders">${t("Standing orders")}</label>
+        <label class="ambient-field-label" for="ambient-orders">Standing orders</label>
         <textarea
           id="ambient-orders"
           data-focus-key="ambient-orders"
           class="ambient-orders"
           rows="4"
           aria-describedby="ambient-orders-hint"
-          placeholder=${t("For example: Flag anything that could delay the launch.")}
+          placeholder="${t("For example: Flag anything that could delay the launch.")}"
           .value=${ambientPolicyState.orders}
           ?disabled=${ambientPolicyState.saving}
           @input=${(e: InputEvent) => {
@@ -279,9 +218,11 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
         </p>
       </div>
       <div class="ambient-group">
-        <h3 class="ambient-field-label">${t("Automated posters")}</h3>
-        <p class="ambient-policy-hint">${t("Control how messages from bots and integrations wake the agent.")}</p>
-        ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact">${t("No bots added. All bot posts are treated as activity.")}</div>`}
+        <h3 class="ambient-field-label">Automated posters</h3>
+        <p class="ambient-policy-hint">
+          Bot posts are context when a person speaks. Check a bot to let its posts wake the agent on their own.
+        </p>
+        ${ambientPolicyState.bots.length ? html`<div class="ambient-bot-list">${ambientPolicyState.bots.map((b, i) => botRow(b, i))}</div>` : html`<div class="empty compact">No bots have posted here recently.</div>`}
         <form
           class="ambient-bot-add"
           @submit=${(e: SubmitEvent) => {
@@ -290,20 +231,20 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
           }}
         >
           <input
-            data-focus-key="ambient-bot-name"
+            data-focus-key="ambient-bot-id"
             type="text"
             maxlength="120"
-            aria-label=${t("Bot name")}
+            aria-label="Slack bot ID"
             required
-            placeholder=${t("Bot name")}
-            .value=${ambientPolicyState.newBotName}
+            placeholder="Slack bot ID, e.g. B0123456789"
+            .value=${ambientPolicyState.newBotId}
             ?disabled=${ambientPolicyState.saving}
             @input=${(e: InputEvent) => {
-              ambientPolicyState.newBotName = (e.currentTarget as HTMLInputElement).value;
+              ambientPolicyState.newBotId = (e.currentTarget as HTMLInputElement).value;
               redraw();
             }}
           />
-          <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>${t("Add bot")}</button>
+          <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>Add bot by ID</button>
         </form>
       </div>
       <div class="ambient-policy-actions">

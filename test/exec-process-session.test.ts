@@ -4,7 +4,12 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createExecProcessSessions, type ExecProcessIo, redactCommand } from "../src/sandbox/exec-process-session.ts";
+import {
+  createExecProcessSessions,
+  type ExecProcessIo,
+  ProcessSessionGoneError,
+  redactCommand,
+} from "../src/sandbox/exec-process-session.ts";
 import type { ExecResult, SandboxHandle } from "../src/sandbox/sandbox.ts";
 
 function shellIo(home: string): ExecProcessIo {
@@ -138,7 +143,7 @@ test("signalProcess(KILL) records an exit even though the launcher trap can't ca
 test("reading or writing an unknown process id is rejected", async () => {
   const { proc, handle } = fixture();
   const bogus = "00000000-0000-0000-0000-000000000000";
-  await assert.rejects(proc.readProcess(handle, bogus), /no such process/);
+  await assert.rejects(proc.readProcess(handle, bogus), ProcessSessionGoneError);
   await assert.rejects(proc.writeStdin(handle, bogus, "x"), /writeStdin failed/);
 });
 
@@ -160,6 +165,30 @@ test("redactCommand hides a token piped into --with-token", () => {
     assert.match(out, /<redacted>/);
     assert.match(out, /--with-token/);
   }
+});
+
+test("redactCommand redacts up to the last pipe whose consumer takes --with-token", () => {
+  assert.equal(redactCommand("echo -a| x --with-token | echo b | y --with-token"), "echo <redacted> | y --with-token");
+  assert.equal(redactCommand("echo --with-token|bar"), "echo --with-token|bar");
+  assert.equal(redactCommand("echo   | gh --with-token"), "echo   | gh --with-token");
+});
+
+test("redactCommand stays fast on flag-flooded and echo-flooded commands", () => {
+  const flags = "-a ".repeat(80);
+  const echoes = "echo ".repeat(20000) + "x".repeat(100000);
+  const started = performance.now();
+  assert.equal(redactCommand(`echo ${flags}&& true`), `echo ${flags}&& true`);
+  assert.equal(
+    redactCommand(`echo ${flags}| gh auth login --with-token`),
+    "echo <redacted> | gh auth login --with-token",
+  );
+  assert.equal(redactCommand(echoes), echoes);
+  assert.ok(performance.now() - started < 100);
+});
+
+test("redactCommand keeps the whole command an approval card is built from", () => {
+  const tail = `${"a".repeat(600)} --token abc tail`;
+  assert.equal(redactCommand(tail), `${"a".repeat(600)} --token <redacted> tail`);
 });
 
 test("redactCommand masks known injected env values the pattern layer misses", () => {
@@ -287,4 +316,43 @@ test("a session from the current boot keeps running, and one with no boot marker
     { state: "running" },
     "sessions predating this change have no marker and must not be reaped on a guess",
   );
+});
+
+test("redactCommand hides exported secrets and stays fast on a keyword-flooded export", () => {
+  assert.equal(redactCommand("export MY_API_KEY='shh' && run"), "export MY_API_KEY='<redacted>' && run");
+  assert.equal(redactCommand("export REGION='us-east-1'"), "export REGION='us-east-1'");
+  const flooded = `export N${"TKEYP".repeat(20_000)}`;
+  const started = performance.now();
+  assert.equal(redactCommand(flooded), flooded);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `keyword flood took ${Math.round(elapsed)}ms`);
+});
+
+test("process probes throw on non-zero exit, timeout, or malformed output instead of fabricating state", async () => {
+  const id = "00000000-0000-0000-0000-000000000001";
+  const handle: SandboxHandle = { id: "t", rootDir: "/workspace" };
+  for (const [label, res, pattern] of [
+    ["non-zero", { stdout: "", stderr: "transport error", code: 1, timedOut: false }, /code 1.*transport error/],
+    ["timeout", { stdout: "", stderr: "", code: 124, timedOut: true }, /timed out/],
+  ] as const) {
+    const proc = createExecProcessSessions({ run: async () => res });
+    await assert.rejects(proc.startProcess(handle, "echo hi"), pattern, `startProcess ${label}`);
+    await assert.rejects(proc.listProcesses(handle), pattern, `listProcesses ${label}`);
+    await assert.rejects(
+      proc.readProcess(handle, id),
+      (err) => !(err instanceof ProcessSessionGoneError) && err instanceof Error && pattern.test(err.message),
+      `readProcess ${label}`,
+    );
+    await assert.rejects(proc.signalProcess(handle, id, "TERM"), pattern, `signalProcess ${label}`);
+    await assert.rejects(proc.writeStdin(handle, id, "x"), pattern, `writeStdin ${label}`);
+  }
+  const empty = { stdout: "", stderr: "", code: 0, timedOut: false };
+  const garbled = createExecProcessSessions({ run: async () => empty });
+  await assert.rejects(garbled.startProcess(handle, "echo hi"), /missing OK/);
+  await assert.rejects(garbled.readProcess(handle, id), /malformed probe output/);
+  const { proc: live, handle: lh, home } = fixture();
+  const { processId } = await live.startProcess(lh, "sleep 30");
+  writeFileSync(join(home, ".agent-proc", processId, "code"), "");
+  assert.deepEqual((await live.readProcess(lh, processId)).status, { state: "running" });
+  await live.signalProcess(lh, processId, "KILL");
 });

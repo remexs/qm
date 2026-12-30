@@ -5,15 +5,26 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { errMessage } from "../util/errors.ts";
+import { credentialRequestHeaders, type CredentialInjection } from "../credentials/credential-injection.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
 import { isPrivateNetworkIp } from "../util/network.ts";
-import { isProbablyBinary } from "./seed.ts";
+import { isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { FetchedRepo, RepoFile } from "./ingest.ts";
-import type { SkillPack } from "./skill-pack-store.ts";
+import { byPath } from "./skill-store.ts";
+import type { PackKind, SkillPack } from "./skill-pack-store.ts";
 
 export interface SkillPackFetcher {
   fetch(pack: SkillPack): Promise<FetchedRepo>;
   resolveRef(pack: SkillPack): Promise<string>;
+}
+
+export const PACK_LIMITS = { maxFiles: 5000, maxTotalBytes: 32 * 1024 * 1024 } as const;
+
+export function packFetcherByKind(fetchers: Record<PackKind, SkillPackFetcher>): SkillPackFetcher {
+  return {
+    fetch: (pack) => fetchers[pack.kind].fetch(pack),
+    resolveRef: (pack) => fetchers[pack.kind].resolveRef(pack),
+  };
 }
 
 export interface GitFetcherOptions {
@@ -32,7 +43,7 @@ export interface PackTokenSources {
         secret: string;
         host: string;
         enabled: boolean;
-        injection?: { header?: string; scheme?: string };
+        injection?: CredentialInjection;
         allowedMethods?: string[];
         allowedPathPrefixes?: string[];
       }
@@ -42,8 +53,7 @@ export interface PackTokenSources {
 }
 
 export interface GitAuth {
-  header: string;
-  value: string;
+  headers: Record<string, string>;
   secret: string;
 }
 
@@ -129,32 +139,32 @@ export async function resolvePackAuth(
     ) {
       throw new Error(`skill pack credential is not authorized for ${repo.pathname}`);
     }
-    const header = credential.injection?.header?.trim() || "Authorization";
-    const scheme = credential.injection?.scheme ?? "Bearer ";
-    return { header, value: `${scheme}${credential.secret}`, secret: credential.secret };
+    return { headers: credentialRequestHeaders(credential), secret: credential.secret };
   }
   const host = connectorHostFor(pack.url);
   if (host) {
     const token = await sources.connectorToken(host, pack.createdBy);
-    if (token) return { header: "Authorization", value: `Bearer ${token}`, secret: token };
+    if (token) return { headers: { Authorization: `Bearer ${token}` }, secret: token };
   }
   return undefined;
 }
 
-const SHA_RE = /^[0-9a-f]{7,40}$/;
+const SHA_PREFIX_RE = /^[0-9a-f]{7,40}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
 const execFileP = promisify(execFile);
 
 function scrub(s: string, auth: GitAuth | undefined): string {
-  return auth ? s.split(auth.secret).join("***").split(auth.value).join("***") : s;
+  if (!auth) return s;
+  const secrets = [auth.secret, ...Object.values(auth.headers).filter((value) => value.includes(auth.secret))];
+  return secrets.reduce((out, value) => out.split(value).join("***"), s);
 }
 
 export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher {
   const gitBin = opts.gitBin ?? "git";
   const timeoutMs = opts.timeoutMs ?? 60_000;
-  const maxFiles = opts.maxFiles ?? 5000;
-  const maxTotalBytes = opts.maxTotalBytes ?? 32 * 1024 * 1024;
+  const maxFiles = opts.maxFiles ?? PACK_LIMITS.maxFiles;
+  const maxTotalBytes = opts.maxTotalBytes ?? PACK_LIMITS.maxTotalBytes;
   const allowLocalRepos = opts.allowLocalRepos === true;
   const lookup =
     opts.lookup ??
@@ -171,7 +181,9 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
     env.GIT_ALLOW_PROTOCOL = allowLocalRepos ? "https:file" : "https";
     const entries = [
       ...config,
-      ...(auth ? [["http.extraHeader", `${auth.header}: ${auth.value}`] as [string, string]] : []),
+      ...Object.entries(auth?.headers ?? {}).map(
+        ([name, value]) => ["http.extraHeader", `${name}: ${value}`] as [string, string],
+      ),
     ];
     if (entries.length) {
       env.GIT_CONFIG_COUNT = String(entries.length);
@@ -200,6 +212,12 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
         })
       ).stdout;
     } catch (e) {
+      if (e instanceof Error) {
+        const failure = e as Error & { stdout?: unknown; stderr?: unknown };
+        failure.message = scrub(failure.message, auth);
+        if (typeof failure.stdout === "string") failure.stdout = scrub(failure.stdout, auth);
+        if (typeof failure.stderr === "string") failure.stderr = scrub(failure.stderr, auth);
+      }
       if ((e as { killed?: boolean }).killed)
         throw new Error(`git ${args[0]} timed out after ${timeoutMs}ms`, { cause: e });
       throw new Error(scrub(errMessage(e), auth), { cause: e });
@@ -232,41 +250,39 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
       }
     };
     await walk(root);
-    return files.sort((a, b) => {
-      if (a.path < b.path) return -1;
-      if (a.path > b.path) return 1;
-      return 0;
-    });
+    return files.sort(byPath);
+  }
+
+  async function inTempDir<T>(
+    pack: SkillPack,
+    prefix: string,
+    run: (ctx: { ref: string; repo: ValidatedRepo; auth: GitAuth | undefined; work: string }) => Promise<T>,
+  ): Promise<T> {
+    const ref = (pack.ref ?? "").trim();
+    if (ref && !SHA_PREFIX_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
+    const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
+    const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
+    const work = await mkdtemp(join(tmpdir(), prefix));
+    try {
+      return await run({ ref, repo, auth, work });
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(swallowAs("skill pack: remove temp clone", undefined));
+    }
   }
 
   return {
-    async fetch(pack) {
-      const ref = (pack.ref ?? "").trim();
-      if (ref && !SHA_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
-      const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
-      const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
-
-      const work = await mkdtemp(join(tmpdir(), "qm-skill-src-"));
-      const repoDir = join(work, "repo");
-      try {
+    fetch: (pack) =>
+      inTempDir(pack, "qm-skill-src-", async ({ ref, repo, auth, work }) => {
+        const repoDir = join(work, "repo");
         await git(["clone", "--no-checkout", "--quiet", repo.url, "repo"], work, auth, repo.gitConfig);
         await git(["checkout", "--detach", "--quiet", ref || "HEAD"], repoDir, undefined);
         const commit = (await git(["rev-parse", "HEAD"], repoDir, undefined)).trim();
-        const files = await readTree(repoDir);
-        return { commit, files };
-      } finally {
-        await rm(work, { recursive: true, force: true }).catch(() => {});
-      }
-    },
+        return { commit, files: await readTree(repoDir) };
+      }),
 
-    async resolveRef(pack) {
-      const ref = (pack.ref ?? "").trim();
-      if (ref && !SHA_RE.test(ref) && !BRANCH_RE.test(ref)) throw new Error(`invalid skill pack ref: ${ref}`);
-      const repo = await validateRepoUrl(pack.url, allowLocalRepos, lookup);
-      const auth = opts.resolveAuth ? await opts.resolveAuth(pack) : undefined;
-      const target = ref && BRANCH_RE.test(ref) && !SHA_RE.test(ref) ? ref : "HEAD";
-      const work = await mkdtemp(join(tmpdir(), "qm-skill-ref-"));
-      try {
+    resolveRef: (pack) =>
+      inTempDir(pack, "qm-skill-ref-", async ({ ref, repo, auth, work }) => {
+        const target = ref && BRANCH_RE.test(ref) && !SHA_PREFIX_RE.test(ref) ? ref : "HEAD";
         const out = await git(["ls-remote", repo.url, target], work, auth, repo.gitConfig);
         const sha =
           out
@@ -274,11 +290,8 @@ export function createGitFetcher(opts: GitFetcherOptions = {}): SkillPackFetcher
             .map((l) => l.trim())
             .filter(Boolean)[0]
             ?.split(/\s+/)[0] ?? "";
-        if (!SHA_RE.test(sha)) throw new Error(`could not resolve ref "${target}" for skill pack`);
+        if (!SHA_PREFIX_RE.test(sha)) throw new Error(`could not resolve ref "${target}" for skill pack`);
         return sha;
-      } finally {
-        await rm(work, { recursive: true, force: true }).catch(() => {});
-      }
-    },
+      }),
   };
 }

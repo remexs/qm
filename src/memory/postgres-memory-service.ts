@@ -1,185 +1,90 @@
+import type { PoolClient } from "pg";
+import type { ScopeId } from "../types.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { foldCapture, normalizeReplace, queryBullets, recallBody, type MemoryService } from "./memory-service.ts";
+import { createNotebookMemory, type FactStoreTx, type MemoryService } from "./memory-service.ts";
+import { factFromRow, queryRoomNotes } from "./room-notes-sql.ts";
 
-const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS memory_revisions(
-    id        BIGSERIAL PRIMARY KEY,
-    scope_id  TEXT   NOT NULL,
-    seq       BIGINT NOT NULL,
-    op        TEXT   NOT NULL,
-    body      TEXT   NOT NULL,
-    author    TEXT,
-    at        BIGINT NOT NULL,
-    UNIQUE (scope_id, seq)
-  )`,
-  `CREATE INDEX IF NOT EXISTS memory_revisions_by_scope ON memory_revisions(scope_id, seq DESC)`,
-];
+const FACTS = `SELECT id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at
+  FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL`;
+const LIVE = `${FACTS} ORDER BY id`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
-  const { q, pool } = createPgPool(connectionString, SCHEMA);
+  const pg = createPgPool(connectionString);
+  const { q, pool } = pg;
 
-  async function currentBody(scopeId: string): Promise<string> {
-    const rows = await q("SELECT body FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT 1", [scopeId]);
-    return (rows[0]?.body as string | undefined) ?? "";
-  }
-
-  async function currentHead(scopeId: string): Promise<{ body: string; seq: number; at?: number }> {
-    const rows = await q("SELECT body, seq, at FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT 1", [
-      scopeId,
-    ]);
-    return rows[0]
-      ? { body: String(rows[0].body ?? ""), seq: Number(rows[0].seq), at: Number(rows[0].at) }
-      : { body: "", seq: 0 };
-  }
-
-  async function conditionalReplace(
-    scopeId: string,
-    content: string,
-    expectedSeq: number,
-    author: string | undefined,
-    op: string,
-  ): Promise<boolean> {
-    const client = await (await pool()).connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('memory'), hashtext($1))", [scopeId]);
-      const head = await client.query(
-        "SELECT body, seq FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT 1",
-        [scopeId],
-      );
-      const seq = Number(head.rows[0]?.seq ?? 0);
-      if (seq !== expectedSeq) {
-        await client.query("ROLLBACK");
-        return false;
-      }
-      const next = normalizeReplace(content);
-      if (next !== String(head.rows[0]?.body ?? "")) {
+  function tx(client: PoolClient, scopeId: ScopeId): FactStoreTx {
+    return {
+      client,
+      list: async () => (await client.query(LIVE, [scopeId])).rows.map(factFromRow),
+      async insert(f) {
         await client.query(
-          "INSERT INTO memory_revisions (scope_id, seq, op, body, author, at) VALUES ($1, $2, $3, $4, $5, $6)",
-          [scopeId, seq + 1, op, next, author ?? null, Date.now()],
+          `INSERT INTO memory_facts(scope_id, text, sensitivity, sources, source_unknown, author, session_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            scopeId,
+            f.text,
+            f.sensitivity,
+            f.sources,
+            f.sourceUnknown,
+            f.author ?? null,
+            f.sessionId ?? null,
+            f.createdAt,
+            f.updatedAt,
+          ],
         );
-      }
-      await client.query("COMMIT");
-      return true;
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
-    }
-  }
-
-  async function append(
-    scopeId: string,
-    op: string,
-    at: number,
-    author: string | undefined,
-    derive: (existing: string) => { body: string } | null,
-  ): Promise<void> {
-    await withPgTransaction(await pool(), async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('memory'), hashtext($1))", [scopeId]);
-      const head = await client.query(
-        "SELECT body, seq FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT 1",
-        [scopeId],
-      );
-      const existing = (head.rows[0]?.body as string | undefined) ?? "";
-      const next = derive(existing);
-      if (next && next.body !== existing) {
-        const seq = Number(head.rows[0]?.seq ?? 0) + 1;
+      },
+      async update(id, patch, at) {
         await client.query(
-          "INSERT INTO memory_revisions (scope_id, seq, op, body, author, at) VALUES ($1, $2, $3, $4, $5, $6)",
-          [scopeId, seq, op, next.body, author ?? null, at],
+          `UPDATE memory_facts SET text = COALESCE($3, text), sensitivity = COALESCE($4, sensitivity),
+             sources = COALESCE($5, sources), source_unknown = COALESCE($6, source_unknown), updated_at = $7
+           WHERE scope_id = $1 AND id = $2`,
+          [
+            scopeId,
+            id,
+            patch.text ?? null,
+            patch.sensitivity ?? null,
+            patch.sources ?? null,
+            patch.sourceUnknown ?? null,
+            at,
+          ],
         );
-      }
-    });
+      },
+      async remove(ids, at) {
+        await client.query(
+          "UPDATE memory_facts SET deleted_at = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
+          [scopeId, ids, at],
+        );
+      },
+    };
   }
 
   return {
-    async recall(scopeId) {
-      return recallBody(await currentBody(scopeId));
-    },
-
-    async capture(scopeId, facts, at, author) {
-      const trustedProvenance = author?.startsWith("cc:") === true;
-      const probe = foldCapture(await currentBody(scopeId), facts, at, trustedProvenance);
-      if (!probe.added) return 0;
-      let added = 0;
-      await append(scopeId, "capture", at, author, (existing) => {
-        const folded = foldCapture(existing, facts, at, trustedProvenance);
-        added = folded.added;
-        return folded.added ? { body: `${folded.body}\n` } : null;
-      });
-      return added;
-    },
-
-    async query(scopeId, q2, limit = 20) {
-      return queryBullets(await currentBody(scopeId), q2, limit);
-    },
-
-    async read(scopeId) {
-      return currentBody(scopeId);
-    },
-
-    async replace(scopeId, content, author) {
-      const next = normalizeReplace(content);
-      await append(scopeId, "replace", Date.now(), author, () => ({ body: next }));
-    },
-
-    async readHead(scopeId) {
-      const head = await currentHead(scopeId);
-      return {
-        content: head.body,
-        revision: String(head.seq),
-        ...(head.at !== undefined ? { updatedAt: head.at } : {}),
-      };
-    },
-
-    async replaceIfRevision(scopeId, content, revision, author) {
-      if (!/^\d+$/.test(revision)) return false;
-      return conditionalReplace(scopeId, content, Number(revision), author, "replace");
-    },
-
-    async history(scopeId, limit = 30) {
-      const rows = await q(
-        "SELECT seq, body, op, author, at FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT $2",
-        [scopeId, Math.max(1, Math.min(limit, 100))],
-      );
-      return rows.map((row) => ({
-        revision: String(row.seq),
-        content: String(row.body ?? ""),
-        operation: String(row.op),
-        ...(row.author ? { author: String(row.author) } : {}),
-        at: Number(row.at),
-      }));
-    },
-
-    async restore(scopeId, revision, expectedRevision, author) {
-      if (!/^\d+$/.test(revision) || !/^\d+$/.test(expectedRevision)) return false;
-      const rows = await q("SELECT body FROM memory_revisions WHERE scope_id = $1 AND seq = $2", [
-        scopeId,
-        Number(revision),
-      ]);
-      if (!rows[0]) return false;
-      return conditionalReplace(scopeId, String(rows[0].body ?? ""), Number(expectedRevision), author, "restore");
-    },
-
-    async updatedAt(scopeId) {
-      const rows = await q("SELECT at FROM memory_revisions WHERE scope_id = $1 ORDER BY seq DESC LIMIT 1", [scopeId]);
-      const at = rows[0]?.at;
-      return at == null ? undefined : Number(at);
-    },
-
-    async metadata() {
-      const rows = await q(
-        `SELECT DISTINCT ON (scope_id) scope_id, octet_length(body) AS bytes, at
-           FROM memory_revisions ORDER BY scope_id, seq DESC`,
-      );
-      const out = new Map<string, { bytes: number; updatedAt?: number }>();
-      for (const r of rows) {
-        const bytes = Number(r.bytes ?? 0);
-        out.set(r.scope_id as string, { bytes, ...(r.at != null ? { updatedAt: Number(r.at) } : {}) });
-      }
-      return out;
-    },
+    ...createNotebookMemory({
+      async list(scopeId, hint) {
+        if (!hint) return (await q(LIVE, [scopeId])).map(factFromRow);
+        const rows = await pg.forTenant(hint.tenant).q(
+          `${FACTS} AND tenant_id = $2 AND EXISTS (
+            SELECT FROM unnest($3::text[]) AS part WHERE strpos(lower(text COLLATE "C"),part) > 0
+          ) ORDER BY id`,
+          [scopeId, hint.tenant.id, hint.containsAny],
+        );
+        return rows.map(factFromRow);
+      },
+      transact: async (scopeId, fn) =>
+        withPgTransaction(await pool(), async (client) => {
+          await client.query("SELECT pg_advisory_xact_lock(hashtext('memory'), hashtext($1))", [scopeId]);
+          return fn(tx(client, scopeId));
+        }),
+      async metadata() {
+        const rows = await q(
+          `SELECT scope_id, sum(octet_length(text)) AS bytes, max(updated_at) AS at
+             FROM memory_facts WHERE deleted_at IS NULL GROUP BY scope_id`,
+        );
+        return new Map(
+          rows.map((r) => [r.scope_id as ScopeId, { bytes: Number(r.bytes ?? 0), updatedAt: Number(r.at) }] as const),
+        );
+      },
+    }),
+    roomNotes: (input) => queryRoomNotes(pg.forTenant(input.tenant).q, input),
   };
 }

@@ -17,15 +17,17 @@ import {
   UploadPartCommand,
   type LifecycleRule,
 } from "@aws-sdk/client-s3";
+import { BLOB_ID } from "../auth/capability-token.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { asChunks, collectBytes, type ByteSource } from "../util/bytes.ts";
 import { bodyToReadable, isNoSuchKey, isNoSuchLifecycleConfiguration, s3Client, type S3Send } from "./s3.ts";
 
 export const MAX_BLOB_BYTES = 1_000_000_000;
+export const MAX_STAGE_BLOB_BYTES = 12_000_000_000;
 
 export const S3_PART_BYTES = 16 * 1024 * 1024;
 
-interface BlobInfo {
+export interface BlobInfo {
   blobId: string;
   sizeBytes: number;
   sha256: string;
@@ -64,8 +66,6 @@ export class BlobHashMismatchError extends Error {
     this.name = "BlobHashMismatchError";
   }
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 function newBlobId(): string {
   return randomBytes(16).toString("hex");
