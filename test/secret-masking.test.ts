@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSecretValueMasker } from "../src/security/secret-masking.ts";
+import {
+  createSecretValueMasker,
+  createExactSecretValueMasker,
+  MaskedExecutionError,
+  executionSecretEnv,
+} from "../src/security/secret-masking.ts";
+import { forceThroughProxyEnv } from "../src/sandbox/sandbox-env.ts";
 
 const SECRET = "ghp_secretvalue12345";
 
@@ -33,14 +39,28 @@ test("a value embedding another is masked whole (longest first)", () => {
   assert.equal(out, "export HTTPS_PROXY='<redacted:PROXY_URL>'");
 });
 
+test("an encoded token inside a literal or URI-encoded credential cannot split its redaction", () => {
+  const env = { TOKEN: "password", CONFIG: '{"encoded":"cGFzc3dvcmQ=","key":"second-secret"}' };
+  const mask = createSecretValueMasker(env);
+  assert.equal(mask(`${env.CONFIG} ${encodeURIComponent(env.CONFIG)}`), "<redacted:CONFIG> <redacted:CONFIG>");
+});
+
+test("partially overlapping credentials are masked through the end of the last match", () => {
+  const mask = createSecretValueMasker({ FIRST: "abcdefgh", SECOND: "efghijkl" });
+  assert.equal(mask("[abcdefghijkl]"), "[<redacted:FIRST>]");
+  const repetitive = createSecretValueMasker({ TOKEN: "a".repeat(4096) });
+  assert.equal(repetitive("a".repeat(1_000_000)), "<redacted:TOKEN>");
+});
+
 test("plumbing keys and short values are not masked", () => {
   const mask = createSecretValueMasker({
     AGENT_API_URL: "https://core.example.test",
+    MODEL_GATEWAY_URL: "https://core.example.test/v1/sandbox-model",
     AWS_REGION: "us-west-2",
     PYTHONUNBUFFERED: "1",
     DB_PASS: "hunter2",
   });
-  const cmd = "curl https://core.example.test --region us-west-2 && echo 1 hunter2";
+  const cmd = "curl https://core.example.test/v1/sandbox-model/v1/models --region us-west-2 && echo 1 hunter2";
   assert.equal(mask(cmd), cmd);
 });
 
@@ -63,4 +83,67 @@ test("a JWT-shaped (base64url) form of a secret is masked", () => {
     mask(`curl -H "authorization: Bearer ${b64url}"`),
     'curl -H "authorization: Bearer <redacted:VAULT_PASS>"',
   );
+});
+
+test("exact masking preserves surrounding output, handles overlapping values and short secrets once", () => {
+  const mask = createExactSecretValueMasker(["a+b", "a", "", "a+b", "<redacted:credential>"]);
+  assert.equal(mask("prefix a+b a suffix"), "prefix <redacted:credential> <redacted:credential> suffix");
+  assert.equal(createExactSecretValueMasker([])("safe"), "safe");
+  assert.equal(createExactSecretValueMasker(["secret"])("c2VjcmV0"), "c2VjcmV0");
+});
+
+test("explicit secret fields are masked at any length, environment values only from eight characters", () => {
+  const mask = createSecretValueMasker({ PIN: "4821", PASS: "short" }, [{ key: "PIN", value: "4821" }], "x");
+  assert.equal(mask("4821 short NDgyMQ"), "<redacted:x> short NDgyMQ");
+});
+
+test("a token piped through echo and a line-wrapping base64 is masked on every line", () => {
+  const value = `tok_${"abcdefghij".repeat(7)}abc`;
+  const encoded = Buffer.from(`${value}\n`).toString("base64");
+  const out = createSecretValueMasker({ TOKEN: value })(`${value}\n${encoded.slice(0, 76)}\n${encoded.slice(76)}`);
+  assert.equal(out, "<redacted:TOKEN>\n<redacted:TOKEN>");
+});
+
+test("explicit secret fields override configuration names while public fields stay public", () => {
+  const env = { AWS_REGION: "credential", USERNAME: "a", PASSWORD: "short", TOKEN: "" };
+  const secrets = executionSecretEnv(env, [
+    { key: "AWS_REGION", value: "credential", secret: true },
+    { key: "USERNAME", value: "a", secret: false },
+    { key: "UNRELATED", value: "other", secret: true },
+  ]);
+  assert.deepEqual(secrets, { AWS_REGION: "credential", PASSWORD: "short", TOKEN: "" });
+  assert.equal(createExactSecretValueMasker(Object.values(secrets))("safe unrelated data"), "safe unrelated data");
+  assert.equal(createExactSecretValueMasker(Object.values(secrets))("credential"), "<redacted:credential>");
+  const mask = createExactSecretValueMasker(Object.values(executionSecretEnv({ AWS_REGION: "us-west-2", TOKEN: "" })));
+  assert.equal(mask("us-west-2"), "us-west-2");
+});
+
+test("conflicting public metadata cannot exempt an explicitly secret value", () => {
+  assert.deepEqual(
+    executionSecretEnv({ TOKEN: "protected" }, [
+      { key: "TOKEN", value: "protected", secret: true },
+      { key: "TOKEN", value: "protected", secret: false },
+    ]),
+    { TOKEN: "protected" },
+  );
+});
+
+test("MaskedExecutionError keeps the original error class, code and masked stack", () => {
+  const mask = createExactSecretValueMasker(["s3cr3t-value"]);
+  const original = Object.assign(new TypeError("connect failed for s3cr3t-value"), { code: "ECONNRESET" });
+  const masked = new MaskedExecutionError(original, mask, mask(original.message));
+  assert.equal(masked.message, "connect failed for <redacted:credential>");
+  assert.equal(masked.name, "TypeError");
+  assert.equal(masked.code, "ECONNRESET");
+  assert.match(masked.stack ?? "", /^TypeError: connect failed for <redacted:credential>\n\s+at /);
+  assert.doesNotMatch(masked.stack ?? "", /s3cr3t-value/);
+});
+
+test("forced-egress env masks the proxy token without rewriting ordinary output", () => {
+  const token = "egress-token-value-123";
+  const env = forceThroughProxyEnv("https://proxy.example.com", token, {});
+  const mask = createExactSecretValueMasker(Object.values(executionSecretEnv(env)));
+  const output = "0f1e2d3c-4b5a-1111-basic\n[exit 0]";
+  assert.equal(mask(output), output);
+  assert.equal(mask(env.HTTPS_PROXY!), "<redacted:credential>");
 });

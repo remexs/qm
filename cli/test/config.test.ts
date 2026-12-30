@@ -1,3 +1,4 @@
+import { computedSecrets } from "../src/secrets.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,42 +8,13 @@ import {
   CONFIG_FILENAME,
   loadConfigAt,
   loadConfigInDir,
-  mockHarnessWarning,
+  localSandboxActive,
+  readConfigOrgId,
   sandboxCoreEnv,
-  sandboxImagePinErrors,
-  sandboxPinPending,
-  updateConfigImageOverrides,
-  updateConfigSandbox,
+  securityScreenEnv,
+  updateConfigStrings,
 } from "../src/config.ts";
-
-const BASE = { contract: 1, orgId: "acme", publicUrl: "http://localhost:8080", target: "docker", services: ["core"] };
-
-function writeConfig(extra: Record<string, unknown>): { dir: string; path: string } {
-  const dir = mkdtempSync(join(tmpdir(), "qm-cfg-"));
-  const path = join(dir, CONFIG_FILENAME);
-  const env =
-    extra.target === "aws"
-      ? {
-          ...(extra.env as Record<string, unknown> | undefined),
-          core: {
-            AWS_DEPLOY_IMAGE: "acme-sandbox",
-            ...(extra.env as { core?: Record<string, unknown> } | undefined)?.core,
-          },
-        }
-      : extra.env;
-  writeFileSync(path, JSON.stringify({ ...BASE, ...extra, ...(env === undefined ? {} : { env }) }));
-  return { dir, path };
-}
-
-function withConfig(extra: Record<string, unknown>, fn: (r: { dir: string; path: string }) => void): void {
-  const r = writeConfig(extra);
-  try {
-    fn(r);
-  } finally {
-    rmSync(r.dir, { recursive: true, force: true });
-  }
-}
-
+import { withConfig } from "./config-fixture.ts";
 test("required fields: orgId, target, services (must include core), valid service names", () => {
   withConfig({ orgId: "" }, ({ path }) =>
     assert.throws(() => loadConfigAt(path), /"orgId" must be a lowercase DNS label/),
@@ -56,11 +28,11 @@ test("required fields: orgId, target, services (must include core), valid servic
   withConfig({ services: undefined }, ({ path }) =>
     assert.throws(() => loadConfigAt(path), /"services" must be an array/),
   );
-  withConfig({ services: ["web-ui"] }, ({ path }) => assert.throws(() => loadConfigAt(path), /must include "core"/));
+  withConfig({ services: ["slack"] }, ({ path }) => assert.throws(() => loadConfigAt(path), /must include "core"/));
   withConfig({ services: ["core", "nope"] }, ({ path }) => assert.throws(() => loadConfigAt(path), /unknown service/));
-  withConfig({ services: ["core", "web-ui", "admin", "portal"] }, ({ path }) => {
+  withConfig({ services: ["core", "slack", "egress-proxy"] }, ({ path }) => {
     const { config } = loadConfigAt(path);
-    assert.deepEqual(config.services, ["core", "web-ui", "admin", "portal"]);
+    assert.deepEqual(config.services, ["core", "slack", "egress-proxy"]);
   });
   withConfig({ unknownField: "bad" }, ({ path }) =>
     assert.throws(() => loadConfigAt(path), /unknown top-level field "unknownField"/),
@@ -149,6 +121,20 @@ test("plugins: image is OPTIONAL (source plugins); env attaches to either; bad i
   withConfig({ plugins: [{ name: "linear", image: "ghcr.io/acme/linear:1" }] }, ({ path }) => {
     assert.equal(loadConfigAt(path).config.plugins[0]!.image, "ghcr.io/acme/linear:1");
   });
+  withConfig({ plugins: [{ name: "signer", image: "ghcr.io/acme/signer:1", coreAccess: false }] }, ({ path }) => {
+    assert.equal(loadConfigAt(path).config.plugins[0]!.coreAccess, false);
+  });
+  withConfig({ plugins: [{ name: "signer", coreAccess: "no" }] }, ({ path }) =>
+    assert.throws(() => loadConfigAt(path), /coreAccess must be a boolean/),
+  );
+  for (const name of ["CORE_API_URL", "CORE_SIGNING_SECRET"]) {
+    withConfig({ plugins: [{ name: "signer", coreAccess: false, env: { [name]: "forbidden" } }] }, ({ path }) =>
+      assert.throws(() => loadConfigAt(path), new RegExp(`cannot declare ${name} when coreAccess is false`)),
+    );
+    withConfig({ plugins: [{ name: "signer", coreAccess: false, secrets: [{ name }] }] }, ({ path }) =>
+      assert.throws(() => loadConfigAt(path), new RegExp(`cannot declare ${name} when coreAccess is false`)),
+    );
+  }
   withConfig({ plugins: [{ name: "x", image: "" }] }, ({ path }) =>
     assert.throws(() => loadConfigAt(path), /image must be a non-empty string/),
   );
@@ -181,21 +167,6 @@ test("listen ports are managed consistently across deployment targets", () => {
   });
 });
 
-test("portal-mounted admin uses the portal's fixed /admin route", () => {
-  withConfig({ services: ["core", "admin", "portal"], env: { admin: { ADMIN_BASE_PATH: "/ops" } } }, ({ path }) => {
-    assert.throws(() => loadConfigAt(path), /env\.admin\.ADMIN_BASE_PATH.*must be "\/admin"/);
-  });
-  withConfig(
-    { services: ["core", "admin", "portal"], secretEnv: { admin: { ADMIN_BASE_PATH: "ADMIN_PATH_SECRET" } } },
-    ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /secretEnv\.admin\.ADMIN_BASE_PATH.*managed/);
-    },
-  );
-  withConfig({ services: ["core", "admin", "portal"], env: { admin: { ADMIN_BASE_PATH: "/admin" } } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.env.admin?.ADMIN_BASE_PATH, "/admin");
-  });
-});
-
 test("model, skills, and the fly keys parse onto the config", () => {
   withConfig({ model: "claude-opus-4-8", skills: ["./skills/support"] }, ({ path }) => {
     const { config } = loadConfigAt(path);
@@ -219,601 +190,41 @@ test("custom portal issuers require an HTTPS JWKS URI on Fly", () => {
   withConfig(
     {
       target: "fly",
-      services: ["core", "portal"],
-      env: { portal: { OIDC_ISSUER: "https://auth.example.com" } },
-    },
-    ({ path }) => assert.throws(() => loadConfigAt(path), /OIDC_JWKS_URI/),
-  );
-});
-
-test("AWS workload architecture accepts arm64 or amd64 only", () => {
-  const aws = {
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    imageLabel: "release",
-    networking: { cloudMapNamespace: "acme.internal" },
-    services: {
-      core: { ecrRepository: "core", ecsService: "acme-core", cpu: 512, memory: 1024, architecture: "amd64" },
-    },
-  };
-  withConfig({ target: "aws", aws }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.aws!.services.core!.architecture, "amd64");
-  });
-  withConfig(
-    { target: "aws", aws: { ...aws, services: { core: { ...aws.services.core, architecture: "ppc64" } } } },
-    ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /architecture.*must be "arm64" or "amd64"/);
-    },
-  );
-
-  const untypedAws = { ...aws, services: { core: { ...aws.services.core, architecture: undefined } } };
-  withConfig({ target: "aws", imageOverrides: { core: "ghcr.io/acme/core:1" }, aws: untypedAws }, ({ path }) => {
-    assert.throws(() => loadConfigAt(path), /core\.architecture is required/);
-  });
-  withConfig(
-    {
-      target: "aws",
-      plugins: [{ name: "linear", image: "ghcr.io/acme/linear:1" }],
-      aws: {
-        ...untypedAws,
-        services: {
-          ...untypedAws.services,
-          linear: { ecrRepository: "linear", ecsService: "linear", cpu: 256, memory: 512 },
-        },
-      },
-    },
-    ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /linear\.architecture is required/);
-    },
-  );
-});
-
-test("AWS config rejects public surfaces without the HTTPS portal and real harnesses over HTTP", () => {
-  const service = (name: string) => ({
-    ecrRepository: `qm-${name}`,
-    ecsService: `acme-${name}`,
-    cpu: name === "core" ? 2048 : 512,
-    memory: name === "core" ? 4096 : 1024,
-  });
-  const aws = (names: string[]) => ({
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    imageLabel: "release",
-    networking: { cloudMapNamespace: "acme.internal" },
-    services: Object.fromEntries(names.map((name) => [name, service(name)])),
-  });
-  const cases: Array<{ label: string; config: Record<string, unknown>; error: RegExp }> = [
-    {
-      label: "web-ui without portal",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        services: ["core", "web-ui"],
-        aws: aws(["core", "web-ui"]),
-      },
-      error: /web-ui requires the authenticated portal/,
-    },
-    {
-      label: "admin without portal",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        services: ["core", "admin"],
-        aws: aws(["core", "admin"]),
-      },
-      error: /admin requires the authenticated portal/,
-    },
-    {
-      label: "portal over HTTP",
-      config: {
-        target: "aws",
-        publicUrl: "http://agent.acme.example",
-        services: ["core", "web-ui", "portal"],
-        env: { core: { HARNESS: "mock" } },
-        aws: aws(["core", "web-ui", "portal"]),
-      },
-      error: /portal requires an HTTPS publicUrl/,
-    },
-    {
-      label: "portal without a tenant gate",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        services: ["core", "web-ui", "portal"],
-        env: { core: { HARNESS: "mock" }, portal: { OIDC_CLIENT_ID: "client", PORTAL_EXPECTED_TEAM_ID: " " } },
-        aws: aws(["core", "web-ui", "portal"]),
-      },
-      error: /PORTAL_EXPECTED_TEAM_ID/,
-    },
-    {
-      label: "custom OIDC issuer without a JWKS URI",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        services: ["core", "web-ui", "portal"],
-        env: {
-          core: { HARNESS: "mock" },
-          portal: {
-            OIDC_CLIENT_ID: "client",
-            OIDC_ISSUER: "https://auth.example.com",
-            OIDC_ALLOWED_EMAILS: "admin@example.com",
-          },
-        },
-        aws: aws(["core", "web-ui", "portal"]),
-      },
-      error: /OIDC_JWKS_URI/,
-    },
-    {
-      label: "custom OIDC issuer with an insecure JWKS URI",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        services: ["core", "web-ui", "portal"],
-        env: {
-          core: { HARNESS: "mock" },
-          portal: {
-            OIDC_CLIENT_ID: "client",
-            OIDC_ISSUER: "https://auth.example.com",
-            OIDC_JWKS_URI: "http://auth.example.com/jwks.json",
-            OIDC_ALLOWED_EMAILS: "admin@example.com",
-          },
-        },
-        aws: aws(["core", "web-ui", "portal"]),
-      },
-      error: /non-placeholder HTTPS URL/,
-    },
-    {
-      label: "real harness over HTTP",
-      config: {
-        target: "aws",
-        publicUrl: "http://agent.acme.example",
-        services: ["core"],
-        env: { core: { HARNESS: "pi" } },
-        aws: aws(["core"]),
-      },
-      error: /HARNESS=pi requires an HTTPS publicUrl/,
-    },
-    {
-      label: "apiUrl protocol differing from publicUrl",
-      config: {
-        target: "aws",
-        publicUrl: "https://agent.acme.example",
-        apiUrl: "http://api.agent.acme.example",
-        services: ["core"],
-        env: { core: { HARNESS: "mock" } },
-        aws: aws(["core"]),
-      },
-      error: /apiUrl must use the same protocol as publicUrl/,
-    },
-  ];
-  for (const deployBranch of ["refs/heads/main", "a..b", "bad branch", "release/", ".hidden", "x.lock"]) {
-    cases.push({
-      label: `deployBranch ${JSON.stringify(deployBranch)}`,
-      config: {
-        target: "aws",
-        publicUrl: "http://agent.acme.example",
-        services: ["core"],
-        env: { core: { HARNESS: "mock" } },
-        aws: { ...aws(["core"]), deployBranch },
-      },
-      error: /"aws\.deployBranch" must be a valid git branch name/,
-    });
-  }
-  withConfig(
-    {
-      target: "aws",
-      publicUrl: "http://agent.acme.example",
       services: ["core"],
-      env: { core: { HARNESS: "mock" } },
-      aws: { ...aws(["core"]), deployBranch: "release/prod-2", deployEnvironment: "production" },
+      env: { core: { OIDC_ISSUER: "https://auth.example.com" } },
     },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.aws?.deployBranch, "release/prod-2");
-      assert.equal(loadConfigAt(path).config.aws?.deployEnvironment, "production");
-    },
-  );
-  for (const deployEnvironment of ["bad:name", "bad environment", ".hidden", "x".repeat(256)]) {
-    withConfig(
-      {
-        target: "aws",
-        publicUrl: "http://agent.acme.example",
-        services: ["core"],
-        env: { core: { HARNESS: "mock" } },
-        aws: { ...aws(["core"]), deployEnvironment },
-      },
-      ({ path }) =>
-        assert.throws(
-          () => loadConfigAt(path),
-          /"aws\.deployEnvironment" must be a valid GitHub environment name/,
-          JSON.stringify(deployEnvironment),
-        ),
-    );
-  }
-  for (const item of cases) {
-    withConfig(item.config, ({ path }) => assert.throws(() => loadConfigAt(path), item.error, item.label));
-  }
-  withConfig(
-    {
-      target: "aws",
-      publicUrl: "http://agent.acme.example",
-      services: ["core"],
-      env: { core: { HARNESS: "mock" } },
-      aws: aws(["core"]),
-    },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.env.core?.HARNESS, "mock");
-    },
-  );
-  withConfig(
-    {
-      target: "aws",
-      publicUrl: "https://agent.acme.example",
-      services: ["core", "web-ui", "portal"],
-      env: {
-        core: { HARNESS: "pi" },
-        portal: { OIDC_CLIENT_ID: "client", OIDC_ALLOWED_EMAIL_DOMAIN: "example.com", PORTAL_EXPECTED_TEAM_ID: "T123" },
-      },
-      aws: aws(["core", "web-ui", "portal"]),
-    },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.services.includes("portal"), true);
-    },
-  );
-  withConfig(
-    {
-      target: "aws",
-      publicUrl: "https://agent.acme.example",
-      services: ["core", "web-ui", "portal"],
-      env: { core: { HARNESS: "pi" }, portal: { OIDC_CLIENT_ID: "client", OIDC_ALLOWED_EMAILS: "admin@example.com" } },
-      aws: aws(["core", "web-ui", "portal"]),
-    },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.env.portal?.OIDC_ALLOWED_EMAILS, "admin@example.com");
-    },
-  );
-  withConfig(
-    {
-      target: "aws",
-      publicUrl: "https://agent.acme.example",
-      services: ["core", "web-ui", "portal"],
-      env: { core: { HARNESS: "pi" }, portal: { OIDC_PRINCIPAL_CLAIM: "email" } },
-      aws: aws(["core", "web-ui", "portal"]),
-    },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.env.portal?.OIDC_CLIENT_ID, undefined);
-    },
+    ({ path }) => assert.throws(() => loadConfigAt(path), /env\.core\.OIDC_JWKS_URI/),
   );
 });
 
-test("AWS validates release labels, unique coordinates, Fargate sizes, and owned networking", () => {
-  const service = { ecrRepository: "core", ecsService: "acme-core", cpu: 512, memory: 1024 };
-  const aws = {
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    imageLabel: "release-1",
-    networking: { cloudMapNamespace: "acme.internal" },
-    services: { core: service },
-  };
-  withConfig({ target: "aws", aws }, ({ path }) =>
-    assert.equal(loadConfigAt(path).config.aws?.imageLabel, "release-1"),
-  );
-  for (const imageLabel of [undefined, "", ".release", "release!", "x".repeat(129)]) {
-    withConfig({ target: "aws", aws: { ...aws, imageLabel } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.imageLabel/);
-    });
-  }
-  for (const invalid of [
-    { cpu: 1, memory: 1 },
-    { cpu: 256, memory: 768 },
-    { cpu: 4096, memory: 4096 },
-  ]) {
-    withConfig({ target: "aws", aws: { ...aws, services: { core: { ...service, ...invalid } } } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /not a supported Fargate task size/);
-    });
-  }
-  for (const field of ["ecrRepository", "ecsService"] as const) {
-    withConfig(
-      {
-        target: "aws",
-        services: ["core", "web-ui"],
-        aws: {
-          ...aws,
-          services: {
-            core: service,
-            "web-ui": { ...service, ecrRepository: "web", ecsService: "acme-web", [field]: service[field] },
+test("core's front door port is managed, and core-hosted services may not disagree with core's env", () => {
+  for (const [field, value] of [
+    ["env", "9000"],
+    ["secretEnv", "SOME_SECRET"],
+  ] as const) {
+    for (const service of ["core", "auth", "slack"]) {
+      for (const name of ["PORT", "PUBLIC_PORT"]) {
+        withConfig(
+          {
+            services: ["core", "auth", "slack"],
+            env: { auth: { AUTH_EMAIL_TRANSPORT: "resend", AUTH_ALLOWED_EMAIL_DOMAIN: "acme.example" } },
+            [field]: { [service]: { [name]: value } },
           },
-        },
-      },
-      ({ path }) => assert.throws(() => loadConfigAt(path), new RegExp(`duplicates aws\\.services\\.core\\.${field}`)),
-    );
-  }
-  withConfig({ target: "aws", aws: { ...aws, alb: "legacy-alb", rdsInstance: "legacy-db" } }, ({ path }) => {
-    const parsed = loadConfigAt(path).config.aws!;
-    assert.equal(parsed.alb, "legacy-alb");
-    assert.equal(parsed.rdsInstance, "legacy-db");
-  });
-  for (const alb of ["", "internal-thing", "has_underscore", "x".repeat(33)]) {
-    withConfig({ target: "aws", aws: { ...aws, alb } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.alb/);
-    });
-  }
-  for (const rdsInstance of ["", "9starts-with-digit", "double--hyphen", "ends-", "Mixed-Case"]) {
-    withConfig({ target: "aws", aws: { ...aws, rdsInstance } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.rdsInstance/);
-    });
-  }
-  for (const objectStoreBucket of ["legacy-bucket", "assets.acme.example", "192.168.5.bucket"]) {
-    withConfig({ target: "aws", aws: { ...aws, objectStoreBucket } }, ({ path }) => {
-      assert.equal(loadConfigAt(path).config.aws!.objectStoreBucket, objectStoreBucket);
-    });
-  }
-  for (const objectStoreBucket of [
-    "ab",
-    ".leading-dot",
-    "trailing-dot.",
-    "double..dot",
-    "Mixed.Case",
-    "under_score",
-    "x".repeat(64),
-    "192.168.5.4",
-  ]) {
-    withConfig({ target: "aws", aws: { ...aws, objectStoreBucket } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.objectStoreBucket.*valid S3 bucket name/);
-    });
-  }
-  withConfig({ target: "aws", aws: { ...aws, predeployDbSnapshot: false } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.aws!.predeployDbSnapshot, false);
-  });
-  for (const predeployDbSnapshot of ["false", 0, null]) {
-    withConfig({ target: "aws", aws: { ...aws, predeployDbSnapshot } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.predeployDbSnapshot/);
-    });
-  }
-  withConfig({ target: "aws", aws: { ...aws, dbRetentionMinDays: 35 } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.aws!.dbRetentionMinDays, 35);
-  });
-  for (const dbRetentionMinDays of ["7", 1.5, -1, 36, null]) {
-    withConfig({ target: "aws", aws: { ...aws, dbRetentionMinDays } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.dbRetentionMinDays/);
-    });
-  }
-  withConfig(
-    {
-      target: "aws",
-      aws: { ...aws, services: { core: { ...service, desiredCount: 2, targetGroup: "legacy-core-tg" } } },
-    },
-    ({ path }) => {
-      const core = loadConfigAt(path).config.aws!.services.core!;
-      assert.equal(core.desiredCount, 2);
-      assert.equal(core.targetGroup, "legacy-core-tg");
-    },
-  );
-  for (const desiredCount of [0, -1, 1.5, "2"]) {
-    withConfig({ target: "aws", aws: { ...aws, services: { core: { ...service, desiredCount } } } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.services\.core\.desiredCount/);
-    });
-  }
-  for (const targetGroup of ["", "has_underscore", "-leading", "trailing-", "x".repeat(33)]) {
-    withConfig({ target: "aws", aws: { ...aws, services: { core: { ...service, targetGroup } } } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /aws\.services\.core\.targetGroup/);
-    });
-  }
-  withConfig(
-    {
-      target: "aws",
-      services: ["core", "web-ui"],
-      aws: {
-        ...aws,
-        services: {
-          core: { ...service, targetGroup: "shared-tg" },
-          "web-ui": { ...service, ecrRepository: "web", ecsService: "acme-web", targetGroup: "shared-tg" },
-        },
-      },
-    },
-    ({ path }) => assert.throws(() => loadConfigAt(path), /duplicates aws\.services\.core\.targetGroup/),
-  );
-  withConfig(
-    { target: "aws", aws: { ...aws, services: { core: { ...service, dockerfile: "layered/core.Dockerfile" } } } },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.aws?.services.core?.dockerfile, "layered/core.Dockerfile");
-    },
-  );
-  for (const dockerfile of [
-    "",
-    "/abs/Dockerfile",
-    "layered/../../escape.Dockerfile",
-    "layered\\..\\escape.Dockerfile",
-  ]) {
-    withConfig({ target: "aws", aws: { ...aws, services: { core: { ...service, dockerfile } } } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /services\.core\.dockerfile/);
-    });
-  }
-  for (const field of ["subnets", "securityGroups"] as const) {
-    withConfig({ target: "aws", aws: { ...aws, networking: { ...aws.networking, [field]: ["x"] } } }, ({ path }) => {
-      assert.throws(() => loadConfigAt(path), new RegExp(`aws\\.networking\\.${field}.*not supported`));
-    });
-  }
-});
-
-test("AWS rejects coordinates that its Terraform-derived resources cannot accept", () => {
-  const service = { ecrRepository: "core", ecsService: "acme-core", cpu: 512, memory: 1024 };
-  const aws = {
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    imageLabel: "release",
-    networking: { cloudMapNamespace: "acme.internal" },
-    services: { core: service },
-  };
-  for (const accountId of ["1", "12345678901x", "1234567890123"]) {
-    withConfig({ target: "aws", aws: { ...aws, accountId } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /aws\.accountId.*12 digits/),
-    );
-  }
-  for (const region of [
-    "cn-north-1",
-    "us-gov-west-1",
-    "us-iso-east-1",
-    "us-isob-east-1",
-    "eu-isoe-west-1",
-    "us-isof-south-1",
-  ]) {
-    withConfig({ target: "aws", aws: { ...aws, region } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /commercial AWS partition/),
-    );
-  }
-  for (const cluster of ["Acme", "1acme", "acme--prod", "acme_", `a${"b".repeat(49)}`]) {
-    withConfig({ target: "aws", aws: { ...aws, cluster } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /aws\.cluster.*derived IAM and RDS/),
-    );
-  }
-  for (const secretsPrefix of ["acme?", "x".repeat(257)]) {
-    withConfig({ target: "aws", aws: { ...aws, secretsPrefix } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /secretsPrefix.*AWS secret-name/),
-    );
-  }
-  for (const cloudMapNamespace of ["-acme.internal", "acme..internal", `${"a".repeat(64)}.internal`, "a".repeat(254)]) {
-    withConfig({ target: "aws", aws: { ...aws, networking: { cloudMapNamespace } } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /cloudMapNamespace.*valid DNS/),
-    );
-  }
-  for (const deployRoleArn of [
-    "not-an-arn",
-    "arn:aws:iam::999999999999:role/deploy",
-    "arn:aws-cn:iam::123456789012:role/deploy",
-    "arn:aws:iam::123456789012:user/deploy",
-  ]) {
-    withConfig({ target: "aws", aws: { ...aws, deployRoleArn } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /deployRoleArn.*account 123456789012.*commercial AWS partition/),
-    );
-  }
-  for (const role of ["taskRoleArn", "executionRoleArn"] as const) {
-    for (const arn of [
-      "not-an-arn",
-      "arn:aws:iam::999999999999:role/custom",
-      "arn:aws-cn:iam::123456789012:role/custom",
-    ]) {
-      withConfig({ target: "aws", aws: { ...aws, services: { core: { ...service, [role]: arn } } } }, ({ path }) => {
-        assert.throws(() => loadConfigAt(path), new RegExp(`${role}.*account 123456789012.*commercial AWS partition`));
-      });
+          ({ path }) =>
+            assert.throws(
+              () => loadConfigAt(path),
+              new RegExp(`"${field}\\.${service}\\.${name}" is managed by the deployment target`),
+            ),
+        );
+      }
     }
   }
-  const longSecret = `X${"Y".repeat(300)}`;
-  withConfig(
-    {
-      target: "aws",
-      plugins: [{ name: "linear", secrets: [{ name: longSecret }] }],
-      aws: { ...aws, secretsPrefix: "p".repeat(220) },
-    },
-    ({ path }) => assert.throws(() => loadConfigAt(path), /plus computed secret.*512-character/),
+  withConfig({ services: ["core", "slack"], env: { core: { SHARED: "a" }, slack: { SHARED: "b" } } }, ({ path }) =>
+    assert.throws(() => loadConfigAt(path), /env\.slack\.SHARED and env\.core\.SHARED set different values/),
   );
-});
-
-test("sandbox.app drives FLY_SANDBOX_APP_NAME and the digest-pinned FLY_BASE_IMAGE", () => {
-  withConfig(
-    {
-      sandbox: {
-        app: "acme-sandboxes",
-        image: "registry.fly.io/acme-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
-      },
-    },
-    ({ path }) => {
-      const { config } = loadConfigAt(path);
-      assert.deepEqual(config.sandbox, {
-        app: "acme-sandboxes",
-        image: "registry.fly.io/acme-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
-      });
-      assert.deepEqual(sandboxCoreEnv(config), {
-        env: {
-          FLY_SANDBOX_APP_NAME: "acme-sandboxes",
-          FLY_BASE_IMAGE:
-            "registry.fly.io/acme-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
-        },
-        missingSecrets: [],
-      });
-    },
+  withConfig({ services: ["core", "slack"], env: { core: { SHARED: "a" }, slack: { SHARED: "a" } } }, ({ path }) =>
+    assert.equal(loadConfigAt(path).config.env.slack?.SHARED, "a"),
   );
-});
-
-test("a sandbox.app with no pinned image fails closed instead of fabricating a mutable tag", () => {
-  withConfig({ sandbox: { app: "acme-sandboxes" } }, ({ path }) => {
-    const { config } = loadConfigAt(path);
-    assert.throws(() => sandboxCoreEnv(config), /no sandbox layer image is pinned.*qm sandbox publish/s);
-  });
-});
-
-test("a tag-pinned sandbox.image is refused: staleness compares image references", () => {
-  withConfig({ sandbox: { app: "acme-sandboxes", image: "registry.fly.io/shared-sandboxes:latest" } }, ({ path }) => {
-    const { config } = loadConfigAt(path);
-    assert.throws(() => sandboxCoreEnv(config), /must be pinned by digest/);
-  });
-});
-
-test("a mutable sandbox tag fails check, while an unpublished deployment is only pending", () => {
-  withConfig({ target: "fly", region: "sjc", flyOrg: "acme", sandbox: { app: "acme-sandboxes" } }, ({ path }) => {
-    const { config } = loadConfigAt(path);
-    assert.deepEqual(sandboxImagePinErrors(config), [], "check cannot demand a pin only `sandbox publish` can write");
-    assert.equal(sandboxPinPending(config), true);
-    assert.throws(
-      () => sandboxCoreEnv(config),
-      /no sandbox layer image is pinned/,
-      "rendering core still fails closed",
-    );
-  });
-  withConfig(
-    {
-      target: "fly",
-      region: "sjc",
-      flyOrg: "acme",
-      sandbox: { app: "acme-sandboxes", image: "registry.fly.io/acme-sandboxes:latest" },
-    },
-    ({ path }) => {
-      const { config } = loadConfigAt(path);
-      const errors = sandboxImagePinErrors(config);
-      assert.equal(errors.length, 1);
-      assert.equal(errors[0]!.clause, "config.v1");
-      assert.match(errors[0]!.message, /must be pinned by digest/);
-    },
-  );
-  withConfig(
-    {
-      target: "fly",
-      region: "sjc",
-      flyOrg: "acme",
-      sandbox: { app: "acme-sandboxes", image: `registry.fly.io/acme-sandboxes@sha256:${"1a".repeat(32)}` },
-    },
-    ({ path }) => {
-      assert.deepEqual(sandboxImagePinErrors(loadConfigAt(path).config), []);
-    },
-  );
-});
-
-test("sandbox.image requires sandbox.app and must be non-empty", () => {
-  withConfig(
-    {
-      sandbox: {
-        image:
-          "registry.fly.io/shared-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
-      },
-    },
-    ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /"sandbox\.image" requires "sandbox\.app"/);
-    },
-  );
-  withConfig({ sandbox: { app: "acme-sandboxes", image: "" } }, ({ path }) => {
-    assert.throws(() => loadConfigAt(path), /"sandbox\.image" must be a non-empty string/);
-  });
 });
 
 test("sandbox.env (literals) + sandbox.secretEnv (resolved) become FLY_RESIDENT_ENV_<KEY>", () => {
@@ -821,7 +232,6 @@ test("sandbox.env (literals) + sandbox.secretEnv (resolved) become FLY_RESIDENT_
     {
       sandbox: {
         app: "acme-sandboxes",
-        image: "registry.fly.io/acme-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
         env: { TZ: "America/Los_Angeles" },
         secretEnv: ["COMPANY_API_TOKEN"],
       },
@@ -860,13 +270,12 @@ test("sandbox shape errors: object, app non-empty string, env string-map, secret
     { sandbox: { secretEnv: ["1BAD"] }, rx: /not a valid env var name/ },
     {
       sandbox: { backend: "k8s", app: "acme-sandboxes" },
-      rx: /"sandbox.backend" must be "local".*"sprites".*or "aws"/,
+      rx: /"sandbox.backend" must be "local".*"sprites".*"aws".*"agent37".*"superserve".*"e2b".*or "render"/,
     },
     {
       sandbox: { backend: "fly", app: "acme-sandboxes" },
-      rx: /"sandbox.backend" must be "local".*"sprites".*or "aws"/,
+      rx: /"sandbox.backend" must be "local".*"sprites".*"aws".*"agent37".*"superserve".*"e2b".*or "render"/,
     },
-    { sandbox: { backend: "sprites" }, rx: /"sandbox.backend": "sprites" requires "sandbox.app"/ },
     {
       sandbox: { backend: "aws", app: "acme-sandboxes" },
       rx: /"sandbox.backend": "aws" \(Lambda MicroVM sandboxes\) requires target "aws"/,
@@ -886,8 +295,6 @@ test("docker accepts an explicit local sandbox image without Fly coordinates", (
       env: { SANDBOX_BACKEND: "local", LOCAL_SANDBOX_IMAGE: "qm-sandbox-local:latest" },
       missingSecrets: [],
     });
-    assert.equal(sandboxPinPending(config), false);
-    assert.deepEqual(sandboxImagePinErrors(config), []);
   });
 });
 
@@ -900,51 +307,134 @@ test("local sandbox config is docker-only and rejects unused Fly settings", () =
   });
 });
 
-test("aws target makes the sandbox substrate explicit: backend required with a sandbox block, sprites needs app, aws forbids fly-image settings", () => {
-  const aws = {
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    imageLabel: "release",
-    networking: { cloudMapNamespace: "acme.internal" },
-    services: { core: { ecrRepository: "core", ecsService: "acme-core", cpu: 512, memory: 1024 } },
-  };
-  withConfig({ target: "aws", aws, sandbox: { app: "acme-sandboxes" } }, ({ path }) => {
-    assert.throws(() => loadConfigAt(path), /target "aws" requires an explicit "sandbox.backend"/);
+test("agent37 is a deployment backend on every target and rejects unused Fly settings", () => {
+  for (const target of ["docker", "fly"] as const) {
+    withConfig({ target, sandbox: { backend: "agent37" } }, ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.deepEqual(sandboxCoreEnv(config), {
+        env: { SANDBOX_BACKEND: "agent37" },
+        missingSecrets: [],
+      });
+    });
+  }
+  withConfig({ sandbox: { backend: "agent37", app: "unused" } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /"sandbox.backend": "agent37" ignores "sandbox.app"/);
   });
-  withConfig({ target: "aws", aws, sandbox: { backend: "sprites", app: "acme-sandboxes" } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.sandbox?.backend, "sprites");
+});
+
+test("e2b is a deployment backend on every target and rejects unused Fly settings", () => {
+  for (const target of ["docker", "fly"] as const) {
+    withConfig({ target, sandbox: { backend: "e2b" } }, ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.deepEqual(sandboxCoreEnv(config), {
+        env: { SANDBOX_BACKEND: "e2b" },
+        missingSecrets: [],
+      });
+    });
+  }
+  withConfig({ sandbox: { backend: "e2b", app: "unused" } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /"sandbox.backend": "e2b" ignores "sandbox.app"/);
   });
-  withConfig({ target: "aws", aws, sandbox: { backend: "aws" } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.sandbox?.backend, "aws");
+});
+
+test("superserve backend requires the agent template in env.core", () => {
+  withConfig({ sandbox: { backend: "superserve" } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /superserve sandbox backend requires env.core.SUPERSERVE_TEMPLATE/);
   });
-  withConfig({ target: "aws", aws, sandbox: { backend: "sprites", app: "acme-sandboxes" } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.sandbox?.backend, "sprites");
+  withConfig({ env: { core: { SANDBOX_BACKEND: "superserve" } } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /superserve sandbox backend requires env.core.SUPERSERVE_TEMPLATE/);
   });
-  withConfig({ target: "aws", aws, sandbox: { backend: "aws", app: "acme-sandboxes" } }, ({ path }) => {
+  withConfig({ sandbox: { backend: "superserve" }, env: { core: { SUPERSERVE_TEMPLATE: "  " } } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /superserve sandbox backend requires env.core.SUPERSERVE_TEMPLATE/);
+  });
+  withConfig(
+    { sandbox: { backend: "superserve" }, env: { core: { SUPERSERVE_TEMPLATE: "qm-agent-1.0.0" } } },
+    ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.deepEqual(sandboxCoreEnv(config), { env: { SANDBOX_BACKEND: "superserve" }, missingSecrets: [] });
+    },
+  );
+});
+
+test("Superserve selection honors env.core.SANDBOX_BACKEND overrides", () => {
+  withConfig({ sandbox: { backend: "local" }, env: { core: { SANDBOX_BACKEND: "superserve" } } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /superserve sandbox backend requires env.core.SUPERSERVE_TEMPLATE/);
+  });
+  withConfig({ sandbox: { backend: "local" }, env: { core: { SANDBOX_BACKEND: " superserve " } } }, ({ path }) => {
+    assert.throws(() => loadConfigAt(path), /superserve sandbox backend requires env.core.SUPERSERVE_TEMPLATE/);
+  });
+  withConfig({ sandbox: { backend: "superserve" }, env: { core: { SANDBOX_BACKEND: "   " } } }, ({ path }) => {
     assert.throws(
       () => loadConfigAt(path),
-      /"sandbox.backend": "aws" runs Lambda MicroVM sandboxes, which ignore "sandbox.app"/,
+      /"env.core.SANDBOX_BACKEND" is blank/,
+      "a blank override is refused rather than rendered over the sandbox block",
     );
   });
   withConfig(
     {
-      target: "aws",
-      aws,
-      sandbox: { backend: "aws", image: `registry.fly.io/acme-sandboxes@sha256:${"a".repeat(64)}` },
+      target: "fly",
+      sandbox: { backend: "sprites", app: "acme-sandboxes", secretEnv: ["COMPANY_API_TOKEN"] },
+      env: { core: { SANDBOX_BACKEND: "superserve", SUPERSERVE_TEMPLATE: "qm-agent-1.0.0" } },
     },
     ({ path }) => {
-      assert.throws(
-        () => loadConfigAt(path),
-        /"sandbox.backend": "aws" runs Lambda MicroVM sandboxes, which ignore "sandbox.image"/,
+      const { config } = loadConfigAt(path);
+      assert.deepEqual(
+        sandboxCoreEnv(config),
+        { env: { SANDBOX_BACKEND: "superserve" }, missingSecrets: [] },
+        "the overridden backend's settings are not demanded or injected",
       );
     },
   );
-  withConfig({ target: "aws", aws }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.sandbox, undefined);
+  withConfig(
+    {
+      sandbox: { backend: "local" },
+      env: { core: { SANDBOX_BACKEND: "superserve", SUPERSERVE_TEMPLATE: "qm-agent-1.0.0" } },
+    },
+    ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.equal(config.sandbox?.backend, "local");
+    },
+  );
+  withConfig({ sandbox: { backend: "superserve" }, env: { core: { SANDBOX_BACKEND: "local" } } }, ({ path }) => {
+    const { config } = loadConfigAt(path);
+    assert.equal(localSandboxActive(config), true, "docker prepares the local sandbox the override actually runs");
+    assert.equal(sandboxCoreEnv(config).env.SANDBOX_BACKEND, "local");
   });
+  withConfig(
+    {
+      sandbox: { backend: "local" },
+      env: { core: { SANDBOX_BACKEND: "superserve", SUPERSERVE_TEMPLATE: "qm-agent-1.0.0" } },
+    },
+    ({ path }) => {
+      assert.equal(
+        localSandboxActive(loadConfigAt(path).config),
+        false,
+        "a remote override never mounts the host docker socket",
+      );
+    },
+  );
+  for (const override of ["agent37", "sprites", "", "   "]) {
+    withConfig({ sandbox: { backend: "local" }, env: { core: { SANDBOX_BACKEND: override } } }, ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.equal(localSandboxActive(config), true);
+      assert.equal(sandboxCoreEnv(config).env.SANDBOX_BACKEND, "local");
+    });
+  }
+  withConfig({ sandbox: { backend: "agent37" }, env: { core: { SANDBOX_BACKEND: "sprites" } } }, ({ path }) =>
+    assert.equal(sandboxCoreEnv(loadConfigAt(path).config).env.SANDBOX_BACKEND, "agent37"),
+  );
+});
+
+test("sandbox.backend alone makes the backend's credential a required secret on every target", () => {
+  for (const target of ["docker", "fly"] as const) {
+    withConfig(
+      { target, sandbox: { backend: "superserve" }, env: { core: { SUPERSERVE_TEMPLATE: "qm-agent-1.0.0" } } },
+      ({ path }) => {
+        const secret = computedSecrets(loadConfigAt(path).config).find((s) => s.name === "SUPERSERVE_API_KEY");
+        assert.ok(secret?.required, `${target} requires the key without duplicating SANDBOX_BACKEND under env.core`);
+      },
+    );
+  }
 });
 
 test("loadConfigInDir reads qm.config.jsonc from the deployment dir (no walk-up)", () => {
@@ -980,67 +470,16 @@ test("config JSONC accepts comments and trailing commas like tsconfig.json", () 
   }
 });
 
-test("updateConfigSandbox splices pins into a commented JSONC config without touching anything else", () => {
-  const raw = `{
-  // The deployment contract major this directory conforms to.
-  "contract": 1,
-  "orgId": "acme", // inline comment with a "quote
-  "publicUrl": "http://localhost:8080",
-  "target": "docker",
-  "services": ["core"],
-  /* block comment
-     spanning lines */
-  "sandbox": { "app": "acme-sandboxes" }
-}
-`;
-  const image = "registry.fly.io/acme-sandboxes@sha256:" + "e".repeat(64);
-  const base = "ghcr.io/base@sha256:" + "d".repeat(64);
-  const updated = updateConfigSandbox(raw, { image, baseImage: base });
-  assert.match(updated, /\/\/ The deployment contract major/, "line comments survive");
-  assert.match(updated, /\/\* block comment/, "block comments survive");
-  assert.match(updated, /inline comment with a "quote/, "comments after values survive");
-  const dir = mkdtempSync(join(tmpdir(), "qm-cfg-"));
-  const path = join(dir, CONFIG_FILENAME);
-  try {
-    writeFileSync(path, updated);
-    const { config } = loadConfigAt(path);
-    assert.equal(config.sandbox?.app, "acme-sandboxes");
-    assert.equal(config.sandbox?.image, image);
-    assert.equal(config.sandbox?.baseImage, base);
-
-    const image2 = "registry.fly.io/acme-sandboxes@sha256:" + "f".repeat(64);
-    writeFileSync(path, updateConfigSandbox(updated, { image: image2 }));
-    const again = loadConfigAt(path).config;
-    assert.equal(again.sandbox?.image, image2);
-    assert.equal(again.sandbox?.baseImage, base);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("updateConfigSandbox adds a sandbox block when the config has none", () => {
-  const image = "registry.fly.io/acme-sandboxes@sha256:" + "e".repeat(64);
-  const updated = updateConfigSandbox(`{\n  "contract": 1,\n  "orgId": "acme"\n}\n`, { image });
-  const parsed = JSON.parse(updated) as { orgId: string; sandbox: { image: string } };
-  assert.equal(parsed.orgId, "acme");
-  assert.equal(parsed.sandbox.image, image);
-});
-
-test("updateConfigSandbox fills an empty sandbox object", () => {
-  const image = "registry.fly.io/a@sha256:" + "e".repeat(64);
-  const parsed = JSON.parse(updateConfigSandbox(`{ "sandbox": {} }`, { image })) as { sandbox: { image: string } };
-  assert.equal(parsed.sandbox.image, image);
-});
-
-test("updateConfigImageOverrides preserves JSONC while recording immutable service pins", () => {
+test("updateConfigStrings preserves JSONC while recording immutable service pins", () => {
   const digest = `registry.fly.io/acme-core@sha256:${"a".repeat(64)}`;
-  const updated = updateConfigImageOverrides(
+  const updated = updateConfigStrings(
     `{
   // deployment
   "contract": 1,
   "imageOverrides": {}
 }
 `,
+    ["imageOverrides"],
     { core: digest },
   );
   assert.match(updated, /\/\/ deployment/);
@@ -1048,6 +487,29 @@ test("updateConfigImageOverrides preserves JSONC while recording immutable servi
     (JSON.parse(updated.replace(/^\s*\/\/.*$/gm, "")) as { imageOverrides: { core: string } }).imageOverrides.core,
     digest,
   );
+});
+
+test("updateConfigStrings creates missing nested objects and updates existing keys", () => {
+  const updated = updateConfigStrings(`{ "orgId": "acme", "env": { "core": { "A": "1" } } }`, ["env", "core"], {
+    A: "2",
+    B: "3",
+  });
+  assert.deepEqual(JSON.parse(updated).env.core, { A: "2", B: "3" });
+  const created = updateConfigStrings(`{ "orgId": "acme" }`, ["env", "core"], { B: "3" });
+  assert.deepEqual(JSON.parse(created), { orgId: "acme", env: { core: { B: "3" } } });
+});
+
+test("readConfigOrgId reports a malformed config instead of falling back", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-org-"));
+  try {
+    const path = join(dir, "qm.config.jsonc");
+    writeFileSync(path, `{ "orgId": "acme", }`);
+    assert.equal(readConfigOrgId(path), "acme");
+    writeFileSync(path, `{ "orgId": `);
+    assert.throws(() => readConfigOrgId(path), /is not valid JSON/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("secretEnv (per-service) validates service keys, env-var names, and managed ports", () => {
@@ -1079,28 +541,29 @@ test("secretEnv (per-service) validates service keys, env-var names, and managed
 
 test("securityScreen declares one external proxy and requires secret-store routing", () => {
   const securityScreen = {
-    backend: "proxy",
+    mode: "observe",
+    classifier: "proxy",
     provider: "example-screen",
     endpoint: "https://screen.example.test/classify",
-    rollout: "shadow",
   };
   withConfig(
     { securityScreen, secretEnv: { core: { SECURITY_SCREEN_PROXY_TOKEN: "EXAMPLE_SCREEN_TOKEN" } } },
     ({ path }) => assert.deepEqual(loadConfigAt(path).config.securityScreen, securityScreen),
   );
   withConfig({ securityScreen }, ({ path }) =>
-    assert.throws(() => loadConfigAt(path), /securityScreen requires secretEnv\.core\.SECURITY_SCREEN_PROXY_TOKEN/),
+    assert.throws(() => loadConfigAt(path), /classifier proxy requires secretEnv\.core\.SECURITY_SCREEN_PROXY_TOKEN/),
   );
   withConfig({ secretEnv: { core: { SECURITY_SCREEN_PROXY_TOKEN: "EXAMPLE_SCREEN_TOKEN" } } }, ({ path }) =>
     assert.throws(() => loadConfigAt(path), /SECURITY_SCREEN_PROXY_TOKEN requires securityScreen/),
   );
   for (const invalid of [
-    { ...securityScreen, backend: "sdk" },
+    { ...securityScreen, classifier: "sdk" },
+    { ...securityScreen, mode: "shadow" },
+    { ...securityScreen, backend: "proxy" },
     { ...securityScreen, provider: "Bad Provider" },
     { ...securityScreen, provider: "surface" },
     { ...securityScreen, provider: "origin" },
     { ...securityScreen, endpoint: "http://screen.example.test/classify" },
-    { ...securityScreen, rollout: "gradual" },
     { ...securityScreen, extra: true },
   ]) {
     withConfig(
@@ -1112,10 +575,10 @@ test("securityScreen declares one external proxy and requires secret-store routi
 
 test("securityScreen owns its derived environment and keeps its token on core", () => {
   const securityScreen = {
-    backend: "proxy",
+    mode: "enforce",
+    classifier: "proxy",
     provider: "example-screen",
     endpoint: "https://screen.example.test/classify",
-    rollout: "enforce",
   };
   withConfig(
     {
@@ -1156,13 +619,13 @@ test("securityScreen owns its derived environment and keeps its token on core", 
       securityScreen,
       secretEnv: {
         core: { SECURITY_SCREEN_PROXY_TOKEN: "EXAMPLE_SCREEN_TOKEN" },
-        slack: { SECURITY_SCREEN_PROXY_ROLLOUT: "EXAMPLE_SCREEN_ROLLOUT" },
+        slack: { SECURITY_SCREEN_CLASSIFIER: "EXAMPLE_SCREEN_CLASSIFIER" },
       },
     },
     ({ path }) =>
       assert.throws(
         () => loadConfigAt(path),
-        /secretEnv\.slack\.SECURITY_SCREEN_PROXY_ROLLOUT.*managed by securityScreen/,
+        /secretEnv\.slack\.SECURITY_SCREEN_CLASSIFIER.*managed by securityScreen/,
       ),
   );
   withConfig(
@@ -1178,94 +641,60 @@ test("securityScreen owns its derived environment and keeps its token on core", 
   );
 });
 
-test("aws.services logGroup and stopTimeout adopt live task-def values and validate their shapes", () => {
-  const aws = {
-    accountId: "123456789012",
-    region: "us-west-2",
-    cluster: "acme",
-    imageLabel: "release",
-    deployRoleArn: "arn:aws:iam::123456789012:role/deploy",
-    secretsPrefix: "acme/",
-    networking: { cloudMapNamespace: "acme.internal" },
-  };
-  const services = (core: Record<string, unknown>): Record<string, unknown> => ({
-    core: { ecrRepository: "qm-core", ecsService: "acme-core", cpu: 2048, memory: 4096, ...core },
-  });
-  withConfig(
-    { target: "aws", aws: { ...aws, services: services({ logGroup: "/ecs/legacy-core", stopTimeout: 120 }) } },
-    ({ path }) => {
-      const core = loadConfigAt(path).config.aws!.services.core!;
-      assert.equal(core.logGroup, "/ecs/legacy-core");
-      assert.equal(core.stopTimeout, 120);
-    },
-  );
-  withConfig({ target: "aws", aws: { ...aws, services: services({ logGroup: "bad name" }) } }, ({ path }) =>
-    assert.throws(() => loadConfigAt(path), /logGroup" must be a valid CloudWatch log group name/),
-  );
-  withConfig({ target: "aws", aws: { ...aws, services: services({ logGroup: "" }) } }, ({ path }) =>
-    assert.throws(() => loadConfigAt(path), /must be a non-empty string/),
-  );
-  for (const stopTimeout of [1, 121, 30.5, "30"]) {
-    withConfig({ target: "aws", aws: { ...aws, services: services({ stopTimeout }) } }, ({ path }) =>
-      assert.throws(() => loadConfigAt(path), /stopTimeout" must be an integer between 2 and 120/),
-    );
-  }
-});
-
-test("modelProvider must name a vendor the configured harness can bill", () => {
-  withConfig({ modelProvider: "openrouter", env: { core: { HARNESS: "pi" } } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.modelProvider, "openrouter");
-  });
-  withConfig({ modelProvider: "openrouter", env: { core: { HARNESS: "codex" } } }, ({ path }) => {
-    assert.throws(
-      () => loadConfigAt(path),
-      /model provider "openrouter" cannot serve a base model on env.core.HARNESS "codex"/,
-    );
-  });
-  withConfig({ modelProvider: "anthropic", env: { core: { HARNESS: "codex" } } }, ({ path }) => {
-    assert.throws(() => loadConfigAt(path), /cannot serve a base model/);
-  });
-  withConfig({ modelProvider: "openai", env: { core: { HARNESS: "codex" } } }, ({ path }) => {
-    assert.equal(loadConfigAt(path).config.modelProvider, "openai");
-  });
-  withConfig({ modelProvider: "openrouter" }, ({ path }) => {
-    assert.equal(
-      loadConfigAt(path).config.modelProvider,
-      "openrouter",
-      "an unset harness is mock, which bills anything",
-    );
-  });
-});
-
 test("env.core.MODEL_PROVIDER is validated as the provider core will actually use", () => {
-  withConfig(
-    { modelProvider: "openai", env: { core: { HARNESS: "codex", MODEL_PROVIDER: "anthropic" } } },
-    ({ path }) => {
-      assert.throws(() => loadConfigAt(path), /model provider "anthropic" cannot serve a base model/);
-    },
-  );
-  withConfig(
-    { modelProvider: "anthropic", env: { core: { HARNESS: "codex", MODEL_PROVIDER: "openai" } } },
-    ({ path }) => {
-      assert.equal(loadConfigAt(path).config.modelProvider, "anthropic", "the override decides, the declaration stays");
-    },
-  );
-  withConfig({ env: { core: { HARNESS: "pi", MODEL_PROVIDER: "bedrock" } } }, ({ path }) => {
+  withConfig({ modelProvider: "openai", env: { core: { MODEL_PROVIDER: "anthropic" } } }, ({ path }) => {
+    assert.equal(loadConfigAt(path).config.modelProvider, "openai", "the override decides, the declaration stays");
+  });
+  withConfig({ env: { core: { MODEL_PROVIDER: "bedrock" } } }, ({ path }) => {
     assert.throws(() => loadConfigAt(path), /env.core.MODEL_PROVIDER must be one of/);
   });
 });
 
-test("a mock deployment is named as one, and a real harness draws no warning", () => {
-  withConfig({ env: { core: {} } }, ({ path }) => {
-    assert.match(mockHarnessWarning(loadConfigAt(path).config)!, /unset, which means "mock".*calls no model provider/s);
-  });
-  withConfig({ env: { core: { HARNESS: "mock" } } }, ({ path }) => {
-    assert.match(mockHarnessWarning(loadConfigAt(path).config)!, /set to "mock"/);
-  });
-  withConfig({ env: { core: { HARNESS: "pi" } } }, ({ path }) => {
-    assert.equal(mockHarnessWarning(loadConfigAt(path).config), undefined);
-  });
-  withConfig({ target: "fly", appPrefix: "acme", env: { core: {} } }, ({ path }) => {
-    assert.equal(mockHarnessWarning(loadConfigAt(path).config), undefined, "the fly template renders HARNESS=pi");
-  });
+test("screening defaults off and the model classifier needs no proxy settings", () => {
+  assert.deepEqual(securityScreenEnv({}), { SECURITY_SCREEN: "off" });
+  for (const mode of ["off", "observe", "enforce"] as const) {
+    withConfig({ securityScreen: { mode } }, ({ path }) => {
+      const { config } = loadConfigAt(path);
+      assert.deepEqual(securityScreenEnv(config), { SECURITY_SCREEN: mode });
+    });
+    withConfig({ securityScreen: { mode, provider: "example-screen" } }, ({ path }) =>
+      assert.throws(() => loadConfigAt(path), /require classifier proxy/),
+    );
+    withConfig(
+      { securityScreen: { mode }, secretEnv: { core: { SECURITY_SCREEN_PROXY_TOKEN: "TOKEN" } } },
+      ({ path }) => assert.throws(() => loadConfigAt(path), /requires securityScreen classifier proxy/),
+    );
+  }
+  withConfig({ securityScreen: { backend: "off" } }, ({ path }) =>
+    assert.deepEqual(securityScreenEnv(loadConfigAt(path).config), { SECURITY_SCREEN: "off" }),
+  );
+  for (const retired of [
+    { backend: "model" },
+    { mode: "enforce", allPostures: true },
+    { mode: "observe", rollout: "shadow" },
+  ]) {
+    withConfig({ securityScreen: retired }, ({ path }) => assert.throws(() => loadConfigAt(path), /retired/));
+  }
+});
+
+test("proxy deployment rendering names the mode and classifier", () => {
+  withConfig(
+    {
+      securityScreen: {
+        mode: "enforce",
+        classifier: "proxy",
+        provider: "fixture",
+        endpoint: "https://screen.example.test/classify",
+      },
+      secretEnv: { core: { SECURITY_SCREEN_PROXY_TOKEN: "SCREEN_TOKEN" } },
+    },
+    ({ path }) => {
+      assert.deepEqual(securityScreenEnv(loadConfigAt(path).config), {
+        SECURITY_SCREEN: "enforce",
+        SECURITY_SCREEN_CLASSIFIER: "proxy",
+        SECURITY_SCREEN_PROXY_PROVIDER: "fixture",
+        SECURITY_SCREEN_PROXY_ENDPOINT: "https://screen.example.test/classify",
+      });
+    },
+  );
 });

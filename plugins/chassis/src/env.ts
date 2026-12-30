@@ -6,10 +6,11 @@ export const CORE_SIGNING_SECRET = secret(process.env.CORE_SIGNING_SECRET);
 export const PORTAL_IDENTITY_SECRET = secret(process.env.PORTAL_IDENTITY_SECRET) ?? CORE_SIGNING_SECRET;
 if (!secret(process.env.PORTAL_IDENTITY_SECRET) && CORE_SIGNING_SECRET) {
   console.warn(
-    "[chassis] PORTAL_IDENTITY_SECRET unset — signing portal identity with CORE_SIGNING_SECRET (dev fallback)",
+    "[chassis] PORTAL_IDENTITY_SECRET unset, signing portal identity with CORE_SIGNING_SECRET (dev fallback)",
   );
 }
 
-export function portFromEnv(fallback: number): number {
-  return Number(process.env.PORT ?? fallback);
+export function isMissingOrPlaceholder(value: string | undefined): boolean {
+  const candidate = value?.trim();
+  return !candidate || /^(replace-me|placeholder|changeme|todo)$/i.test(candidate);
 }

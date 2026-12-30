@@ -1,15 +1,24 @@
-import {
-  DEFAULT_WEBUI_MODEL_IDS,
-  THINKING_LEVELS,
-  serviceableModelIds,
-  modelServiceable,
-  resolveModel,
-  ALL_PROVIDERS_AVAILABLE,
-  type ModelProviderAvailability,
-} from "../model/pi-models.ts";
+import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
+import type { TurnRequestFields } from "../types.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
-export const NON_INTERACTIVE_THINKING_LEVEL = "xhigh";
-export const NON_INTERACTIVE_FAST_MODE = false;
+export function usesModelPicker(input: Pick<TurnRequestFields, "model" | "origin"> & { surface?: string }): boolean {
+  return input.surface === "web" || (input.surface === GENERIC_CHAT && input.origin?.kind === "human" && !!input.model);
+}
+
+export function infrequentCronTurn(input: { surface?: string; automated: boolean; infrequentCron?: boolean }): boolean {
+  return input.automated && input.surface === "cron" && input.infrequentCron === true;
+}
+
+export function turnRuntimePurpose(
+  input: { surface?: string; automated: boolean; infrequentCron?: boolean },
+  subagent = false,
+): TurnRuntimePurpose | undefined {
+  if (subagent) return "subagent";
+  if (infrequentCronTurn(input)) return "infrequentCron";
+  if (input.automated && (input.surface === "cron" || input.surface === "loop")) return "cron";
+  return undefined;
+}
 
 export function resolveTurnFastMode(
   requested: boolean | undefined,
@@ -18,45 +27,4 @@ export function resolveTurnFastMode(
 ): boolean | undefined {
   if (typeof requested === "boolean") return requested;
   return humanTurn && interactiveDefault ? true : undefined;
-}
-
-export function turnModelOptions(input: { triggered?: boolean; thinkingLevel?: string; fastMode?: boolean }): {
-  thinkingLevel?: string;
-  fastMode?: boolean;
-} {
-  let thinkingLevel = input.thinkingLevel;
-  if (!thinkingLevel && input.triggered) thinkingLevel = NON_INTERACTIVE_THINKING_LEVEL;
-  let fastMode = input.fastMode;
-  if (typeof fastMode !== "boolean" && input.triggered) fastMode = NON_INTERACTIVE_FAST_MODE;
-  return {
-    ...(thinkingLevel ? { thinkingLevel } : {}),
-    ...(typeof fastMode === "boolean" ? { fastMode } : {}),
-  };
-}
-
-export function webTurnRuntimeModelRefusal(
-  runtimeModelId: string,
-  orgModelId: string,
-  configuredWebuiModels: readonly string[] | null | undefined,
-): string | null {
-  if (!configuredWebuiModels?.length) return null;
-  if (runtimeModelId === orgModelId) return null;
-  return configuredWebuiModels.includes(runtimeModelId) ? null : "that model is not enabled for the web UI";
-}
-
-export function validateWebTurnModelOptions(
-  input: { model?: string; thinkingLevel?: string },
-  enabledModels: readonly string[] | null,
-  providers: ModelProviderAvailability = ALL_PROVIDERS_AVAILABLE,
-): string | null {
-  const enabled = enabledModels?.length ? enabledModels : DEFAULT_WEBUI_MODEL_IDS;
-  const allowedModels = serviceableModelIds(enabled, providers);
-  if (input.model && !allowedModels.includes(input.model)) {
-    return resolveModel(input.model) && !modelServiceable(input.model, providers)
-      ? "that model isn't available on this deployment (its provider isn't configured)"
-      : "that model is not enabled for the web UI";
-  }
-  if (input.thinkingLevel && !(THINKING_LEVELS as readonly string[]).includes(input.thinkingLevel))
-    return "unsupported thinking level";
-  return null;
 }

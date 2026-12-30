@@ -2,8 +2,10 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { QmConfig } from "./config.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "./deployment-files.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
-import { deploymentSecretValue, readEnvFile } from "./util.ts";
+import { deploymentSecretValue, readEnvFile, sleep, trimTrailingSlashes } from "./util.ts";
+import { parseToolDescriptor } from "./tool-descriptor.ts";
 
 interface DeploymentLayerFile {
   path: string;
@@ -38,7 +40,7 @@ function textFile(root: string, path: string, prefix: string): DeploymentLayerFi
   if (stat.isSymbolicLink() || !stat.isFile())
     throw new CliError(`deployment layer file must be a regular file: ${path}`);
   const bytes = readFileSync(path);
-  if (bytes.includes(0) || !Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) {
+  if (isProbablyBinary(bytes)) {
     throw new CliError(`deployment layer API only accepts text skill assets: ${path}`);
   }
   const rel = relative(root, path).split(sep).join("/");
@@ -55,14 +57,12 @@ const pathOrder = (a: DeploymentLayerFile, b: DeploymentLayerFile): number => {
   return 0;
 };
 
-export const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
-
 function walkText(root: string, prefix: string): DeploymentLayerFile[] {
   if (!existsSync(root)) return [];
   const out: DeploymentLayerFile[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (JUNK_FILE.test(entry.name)) continue;
+      if (isDeploymentJunkFile(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else out.push(textFile(root, path, prefix));
@@ -76,7 +76,7 @@ export function deploymentLayerBundle(sandboxDir: string): DeploymentLayerBundle
   const toolsDir = join(sandboxDir, "tools");
   const tools = existsSync(toolsDir)
     ? readdirSync(toolsDir, { withFileTypes: true })
-        .filter((entry) => !JUNK_FILE.test(entry.name))
+        .filter((entry) => !isDeploymentJunkFile(entry.name))
         .map((entry) => {
           const path = join(toolsDir, entry.name);
           if (!entry.isDirectory())
@@ -84,8 +84,16 @@ export function deploymentLayerBundle(sandboxDir: string): DeploymentLayerBundle
           const descriptor = join(path, "tool.json");
           if (!existsSync(descriptor))
             throw new CliError(`deployment layer tool directory is missing tool.json: ${path}`);
-          return textFile(toolsDir, descriptor, "tools");
+          const parsed = parseToolDescriptor(readFileSync(descriptor, "utf8"), `tools/${entry.name}/tool.json`);
+          const installed = [...new Set((parsed.install?.files ?? []).map((file) => file.from))].map((from) => {
+            const source = join(path, from);
+            if (!existsSync(source))
+              throw new CliError(`tool "${parsed.id}" declares install file ${from} but ${source} does not exist`);
+            return textFile(toolsDir, source, "tools");
+          });
+          return [textFile(toolsDir, descriptor, "tools"), ...installed];
         })
+        .flat()
         .sort(pathOrder)
     : [];
   return { contract: 1, tools, skills: walkText(join(sandboxDir, "skills"), "skills") };
@@ -123,7 +131,7 @@ export function deploymentLayerBody(sandboxDir: string): string {
   return body;
 }
 
-function signingHeaders(secret: string, method: string, path: string, body: string): Record<string, string> {
+export function signingHeaders(secret: string, method: string, path: string, body: string): Record<string, string> {
   const timestamp = Math.floor(Date.now() / 1000);
   const canonical = `${method}\n${path}\n${body}`;
   const signature = createHmac("sha256", secret).update(`v0:${timestamp}:${canonical}`).digest("hex");
@@ -136,7 +144,7 @@ function signingHeaders(secret: string, method: string, path: string, body: stri
 
 function defaultCoreUrl(config: QmConfig): URL {
   const url = new URL(config.publicUrl);
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/v1/deployment-layer`;
+  url.pathname = `${trimTrailingSlashes(url.pathname)}/v1/deployment-layer`;
   return url;
 }
 
@@ -156,6 +164,9 @@ export const CONNECTIVITY_CODES = new Set([
   "UND_ERR_SOCKET",
 ]);
 
+export const DEPLOYMENT_LAYER_UNAVAILABLE_ATTEMPTS = 5;
+const DEPLOYMENT_LAYER_UNAVAILABLE_BACKOFF_MS = 2_000;
+
 function isCoreUnreachable(error: unknown): boolean {
   if (error instanceof CoreUnreachableError) return true;
   if (error instanceof CliError) return false;
@@ -174,20 +185,16 @@ interface DeploymentLayerTransportOpts {
   envFile?: string;
 }
 
-/**
- * How a hosting target reaches its core's /v1/deployment-layer endpoint.
- * Each HostingProvider supplies one; nothing in this file knows about targets.
- */
 export type DeploymentLayerTransport = (
   opts: DeploymentLayerTransportOpts,
 ) => Promise<{ status: number; body: string }>;
 
-/** Signed-HTTP transport used by providers whose core is reachable over plain HTTPS. */
 export function httpDeploymentLayerTransport(
   o: {
     urlOf?: (config: QmConfig) => URL;
     secretFallback?: (config: QmConfig) => string | undefined;
     timeoutMs?: number;
+    request?: (config: QmConfig, url: URL, init: RequestInit) => Promise<{ status: number; body: string }>;
   } = {},
 ): DeploymentLayerTransport {
   return async (opts) => {
@@ -197,31 +204,17 @@ export function httpDeploymentLayerTransport(
     if (!secret && o.secretFallback) secret = o.secretFallback(opts.config);
     if (!secret) throw new CliError(`CORE_SIGNING_SECRET is required locally to access the deployment layer`);
     const url = (o.urlOf ?? defaultCoreUrl)(opts.config);
-    const response = await fetch(url, {
+    const init: RequestInit = {
       method: opts.method,
       headers: signingHeaders(secret, opts.method, url.pathname + url.search, opts.body),
       ...(opts.method === "PUT" ? { body: opts.body } : {}),
       ...(o.timeoutMs ? { signal: AbortSignal.timeout(o.timeoutMs) } : {}),
-    });
+      redirect: "error",
+    };
+    if (o.request) return o.request(opts.config, url, init);
+    const response = await fetch(url, init);
     return { status: response.status, body: await response.text() };
   };
-}
-
-export async function deploymentLayerRequest(opts: {
-  config: QmConfig;
-  configDir: string;
-  method: "GET" | "PUT";
-  body?: string;
-  envFile?: string;
-  transport: DeploymentLayerTransport;
-}): Promise<{ status: number; body: string }> {
-  return opts.transport({
-    config: opts.config,
-    configDir: opts.configDir,
-    method: opts.method,
-    body: opts.body ?? "",
-    ...(opts.envFile ? { envFile: opts.envFile } : {}),
-  });
 }
 
 export async function syncDeploymentLayer(opts: {
@@ -231,6 +224,7 @@ export async function syncDeploymentLayer(opts: {
   sandboxDir: string;
   envFile?: string;
   allowUnavailable?: boolean;
+  wait?: (ms: number) => Promise<void>;
 }): Promise<void> {
   if (!existsSync(opts.sandboxDir)) {
     step(`deployment layer: skipped (no sandbox directory at ${opts.sandboxDir})`);
@@ -246,14 +240,14 @@ export async function currentDeploymentLayerState(opts: {
   configDir: string;
   envFile?: string;
 }): Promise<DeploymentLayerState> {
-  const response = await deploymentLayerRequest({ ...opts, method: "GET" });
+  const response = await opts.transport({ ...opts, method: "GET", body: "" });
   if (response.status < 200 || response.status >= 300)
     throw new CliError(`deployment layer read failed (${response.status}): ${response.body}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.body);
-  } catch {
-    throw new CliError("deployment layer read returned unparseable JSON");
+  } catch (error) {
+    throw new CliError(`deployment layer read returned unparseable JSON (${errMessage(error)}): ${response.body}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new CliError("deployment layer read returned invalid JSON");
@@ -288,25 +282,34 @@ export async function syncDeploymentLayerBody(
     configDir: string;
     envFile?: string;
     allowUnavailable?: boolean;
+    wait?: (ms: number) => Promise<void>;
   },
   body: string,
 ): Promise<DeploymentLayerSyncResult | undefined> {
+  const wait = opts.wait ?? sleep;
   let response: { status: number; body: string };
-  try {
-    response = await deploymentLayerRequest({
-      config: opts.config,
-      configDir: opts.configDir,
-      method: "PUT",
-      body,
-      transport: opts.transport,
-      ...(opts.envFile ? { envFile: opts.envFile } : {}),
-    });
-  } catch (error) {
-    if (opts.allowUnavailable && isCoreUnreachable(error)) {
-      step(`deployment layer: core is not reachable; deployment succeeded and sync is deferred until the next up`);
-      return;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      response = await opts.transport({
+        config: opts.config,
+        configDir: opts.configDir,
+        method: "PUT",
+        body,
+        ...(opts.envFile ? { envFile: opts.envFile } : {}),
+      });
+      break;
+    } catch (error) {
+      const retryable = opts.allowUnavailable && isCoreUnreachable(error);
+      if (retryable && attempt < DEPLOYMENT_LAYER_UNAVAILABLE_ATTEMPTS) {
+        await wait(DEPLOYMENT_LAYER_UNAVAILABLE_BACKOFF_MS);
+        continue;
+      }
+      if (retryable) {
+        step(`deployment layer: core is not reachable; deployment succeeded and sync is deferred until the next up`);
+        return;
+      }
+      throw new CliError(`could not sync deployment layer: ${errMessage(error)}`);
     }
-    throw new CliError(`could not sync deployment layer: ${errMessage(error)}`);
   }
   if (response.status < 200 || response.status >= 300)
     throw new CliError(`deployment layer sync failed (${response.status}): ${response.body}`);

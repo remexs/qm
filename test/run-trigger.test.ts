@@ -1,11 +1,15 @@
+import type { TurnOrigin } from "../src/types.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
 import { scopeId, type Destination, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { testMap } from "./support/test-database.ts";
+
+const automationOrigin = (request?: { origin?: TurnOrigin }) =>
+  request?.origin?.kind === "automation" ? request.origin : undefined;
 
 const toChannel: Destination = { type: "slack", target: "C1:169.7", audienceScopeId: scopeId("channel", "C1") };
 
@@ -30,9 +34,9 @@ function directory(member: boolean) {
 
 function deps(run: (req: TurnRequest) => Promise<TurnResult>, dir?: ReturnType<typeof directory>): TriggerDeps {
   return {
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(createMemoryMap()),
-    identity: createIdentityService(),
+    deliveries: createMemoryDeliveryStore(),
+    idempotency: createIdempotencyStore(testMap()),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
     ...(dir ? { directory: dir } : {}),
   };
@@ -57,7 +61,7 @@ describe("runTrigger: a monitor fire runs first-class live and delivers its own 
     assert.equal(out.ran, true);
     assert.equal(req?.surfaceTools, true, "a monitor fire wires the surface tools");
     assert.equal(req?.addressed, true, "and is addressed so it must reply-or-decline (shed fallback delivers)");
-    assert.deepEqual(req?.triggerDestination, toChannel, "the post tool aims at the arming thread");
+    assert.deepEqual(automationOrigin(req)?.destination, toChannel, "the post tool aims at the arming thread");
     assert.equal(req?.idempotencyKey, "monitor:m1:exit");
     assert.equal((await d.deliveries.pending("slack")).length, 0);
   });
@@ -78,6 +82,7 @@ describe("runTrigger: a monitor fire runs first-class live and delivers its own 
       destination: toChannel,
     });
     assert.equal(req?.surfaceTools, undefined, "a non-visible destination does not get the surface tools");
+    assert.equal(automationOrigin(req)?.destination, undefined, "and work it delegates has nowhere to post");
     assert.match(out.note ?? "", /no longer visible/);
     assert.equal((await d.deliveries.pending("slack")).length, 0, "and nothing is delivered");
   });
@@ -203,35 +208,22 @@ describe("runTrigger: a monitor fire runs first-class live and delivers its own 
 });
 
 describe("runTrigger: an autonomous cron does NOT go live (it may be conditionally silent by design)", () => {
-  it("threads grants for owner mode but omits them for scopeFloor and scopeShared", async () => {
-    const requests: TurnRequest[] = [];
-    const d = deps(async (request) => {
-      requests.push(request);
-      return { status: "ok" };
-    });
-    const base = {
+  it("a failed fire's error notice carries friendly copy while the fire history keeps the raw reason", async () => {
+    const d = deps(async () => ({ status: "failed", reason: "TypeError: fetch failed at sandbox.ts:42" }));
+    const out = await runTrigger(d, {
       owner: "U1",
-      ownerScopeId: scopeId("personal", "U1"),
-      input: "scan",
-      surface: "cron",
-      unattendedGrants: ["admin.sessions.read"],
-    };
-    await runTrigger(d, { ...base, fireKey: "cron:owner" });
-    await runTrigger(d, {
-      ...base,
-      fireKey: "cron:floor",
-      runAs: "scopeFloor",
-      members: [{ id: "U1", type: "internal" }],
+      ownerScopeId: scopeId("channel", "C1"),
+      input: "report back",
+      fireKey: "monitor:m9:exit",
+      surface: "monitor",
+      threadRef: "C1:169.7",
+      destination: toChannel,
+      errorNotice: (s) => `⚠️ could not run: ${s}`,
     });
-    await runTrigger(d, {
-      ...base,
-      fireKey: "cron:shared",
-      runAs: "scopeShared",
-      members: [{ id: "U1", type: "internal" }],
-    });
-    assert.deepEqual(requests[0]?.unattendedGrants, ["admin.sessions.read"]);
-    assert.equal(requests[1]?.unattendedGrants, undefined);
-    assert.equal(requests[2]?.unattendedGrants, undefined);
+    assert.equal(out.note, "failed: TypeError: fetch failed at sandbox.ts:42", "the operator record keeps the detail");
+    const pending = await d.deliveries.pending("slack");
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.text, "⚠️ could not run: something went wrong on my end");
   });
 
   it("a destination-bearing cron keeps the compose-then-enqueue path: no surface tools, one delivery", async () => {
@@ -251,5 +243,69 @@ describe("runTrigger: an autonomous cron does NOT go live (it may be conditional
     });
     assert.equal(req?.surfaceTools, undefined, "a cron never gets addressed/shed semantics — it may stay silent");
     assert.equal((await d.deliveries.pending("slack")).length, 1, "core delivers the cron reply via the enqueue path");
+  });
+});
+
+describe("runTrigger: a turn abandoned while still queued leaves the fire retryable", () => {
+  it("sends the error notice and throws without spending the fire key", async () => {
+    const d = deps(async () => ({ status: "queued", sessionId: "s1", runId: "r1" }));
+    await assert.rejects(
+      runTrigger(d, {
+        owner: "U1",
+        ownerScopeId: scopeId("channel", "C1"),
+        input: "report back",
+        fireKey: "cron:c7:2000",
+        surface: "cron",
+        threadRef: "cron:c7:2000",
+        destination: toChannel,
+        errorNotice: (s: string) => `⚠️ could not run: ${s}`,
+      }),
+      /still waiting to finish when this process shut down/,
+    );
+    assert.equal(await d.idempotency.committed("cron:c7:2000"), false);
+    const pending = await d.deliveries.pending("slack");
+    assert.equal(pending.length, 1);
+    assert.match(pending[0]!.text, /^⚠️ could not run:/);
+  });
+
+  it("a trigger that re-drives its unspent fire throws without a notice", async () => {
+    const d = deps(async () => ({ status: "queued", sessionId: "s1", runId: "r1" }));
+    await assert.rejects(
+      runTrigger(d, {
+        owner: "U1",
+        ownerScopeId: scopeId("channel", "C1"),
+        input: "report back",
+        fireKey: "cron:c8:manual:1",
+        surface: "cron",
+        threadRef: "cron:c8:manual:1",
+        destination: toChannel,
+        redrivesHandOff: true,
+        errorNotice: (s: string) => `⚠️ could not run: ${s}`,
+      }),
+      /still waiting to finish when this process shut down/,
+    );
+    assert.equal(await d.idempotency.committed("cron:c8:manual:1"), false);
+    assert.deepEqual(await d.deliveries.pending("slack"), []);
+  });
+
+  it("marks an active claim inFlight and omits it once committed", async () => {
+    const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const d = deps(
+      async () => (entered.resolve(), await release.promise, { status: "ok", reply: "ok", sessionId: "s1" }),
+    );
+    const spec = {
+      owner: "U1",
+      ownerScopeId: scopeId("channel", "C1"),
+      input: "go",
+      fireKey: "cron:c9:1",
+      surface: "cron",
+      threadRef: "cron:c9:1",
+    };
+    const first = runTrigger(d, spec);
+    await entered.promise;
+    const mid = await runTrigger(d, spec);
+    release.resolve();
+    const after = (await first, await runTrigger(d, spec));
+    assert.deepEqual([mid.ran, mid.inFlight, after.ran, after.inFlight], [false, true, false, undefined]);
   });
 });

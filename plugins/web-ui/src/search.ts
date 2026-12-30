@@ -1,17 +1,33 @@
-/** Chat search — a ⌘K palette over every conversation the viewer can see.
- *
- * Results come from the core's Postgres full-text index and are grouped by
- * session, newest first. Enter opens the selected conversation; ⌘/Ctrl+Enter
- * (or the pinned bottom row) pipes the query to QM as the prompt of a new
- * chat, so a fruitless search becomes a question.
- */
+import "./search.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { CornerDownLeft, Search } from "lucide";
-import { api, type CoreSession } from "./core-bridge";
-import { mainConversation } from "./conversations";
-import { recencyGroup } from "./session-list";
-import { openSession, refreshSessions, sessionsState, sessionTitle } from "./sessions";
-import { icon } from "./ui";
+import { repeat } from "lit/directives/repeat.js";
+import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
+import { fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
+import { api } from "./core-fetch";
+import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
+import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { mentionName } from "./mention-card";
+import { plainMentions } from "./mention-wire";
+import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { openSessionAtMessage } from "./open-message";
+import { destinations } from "./browse";
+import { UI_BASE } from "./deep-link";
+import {
+  matchBots,
+  matchResources,
+  resourceResults,
+  type ResourceHit,
+  type ResourceSearchResponse,
+} from "./search-resources";
+import { personasState } from "./shell-state";
+import { icon } from "./icons";
+import { imeComposing, isMac, modKey } from "./composer-input";
+import { swallow, swallowAs } from "../../chassis/src/errors.ts";
+import { markedNear, plainText, whenLabel } from "./chat-row";
+import { matchText } from "./search-match";
+import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
+import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
+import { brandName } from "./ui";
 
 interface ChatSearchHit {
   sessionId: string;
@@ -27,28 +43,61 @@ interface ChatSearchHit {
   archived?: boolean;
 }
 
-const MIN_QUERY_LEN = 2;
+interface ChatEntry {
+  id: string;
+  title: string;
+  ranges: Range[];
+  at: number;
+  archived: boolean;
+  session: CoreSession | null;
+  context: string | null;
+  slack: boolean;
+  hits: ChatSearchHit[];
+}
+
+type Row =
+  | { kind: "chat"; key: string; chat: ChatEntry }
+  | { kind: "hit"; key: string; chat: ChatEntry; hit: ChatSearchHit }
+  | { kind: "more"; key: string; chat: ChatEntry; count: number }
+  | { kind: "page"; key: string }
+  | { kind: "resource"; key: string; hit: ResourceHit }
+  | { kind: "ask"; key: string };
+
+const MIN_SERVER_QUERY = 2;
 const DEBOUNCE_MS = 150;
-const isMac = /Mac|iP(hone|ad|od)/.test(navigator.platform);
-export const SEARCH_HOTKEY_LABEL = isMac ? "⌘K" : "Ctrl+K";
+const RESOURCES_PER_GROUP = 3;
+const HITS_PER_CHAT = 1;
+const PAGE_SIZE = 40;
+const HIT_LEAD_CHARS = 24;
 
 const searchState = {
   open: false,
   query: "",
   hits: [] as ChatSearchHit[],
+  resources: [] as ResourceHit[],
+  resourceFailures: [] as string[],
+  resourcesLoading: false,
+  resourcesLimited: false,
   failed: false,
   loading: false,
-  /** Selection over hits (0..hits.length-1) plus the trailing ask-QM row. */
-  sel: 0,
+  morePages: false,
+  selKey: "",
+  selChat: "",
+  selectionMoved: false,
+  previewKey: "",
+  unfolded: new Set<string>(),
 };
 
 let host: HTMLDivElement | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let inflight: AbortController | null = null;
 let fetchSeq = 0;
+let rows: Row[] = [];
 
 export function registerChatSearchHotkey(): void {
   document.addEventListener("keydown", (e) => {
+    if (imeComposing(e)) return;
     if (e.key.toLowerCase() === "k" && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       if (searchState.open) closeChatSearch();
@@ -57,24 +106,43 @@ export function registerChatSearchHotkey(): void {
   });
 }
 
+function clearResults(): void {
+  searchState.hits = [];
+  searchState.resources = [];
+  searchState.resourceFailures = [];
+  searchState.resourcesLimited = false;
+  searchState.resourcesLoading = false;
+  searchState.loading = false;
+  searchState.failed = false;
+  searchState.morePages = false;
+  searchState.selKey = "";
+  searchState.selChat = "";
+  searchState.selectionMoved = false;
+  searchState.unfolded.clear();
+}
+
 export function openChatSearch(): void {
   if (searchState.open) return;
   searchState.open = true;
   searchState.query = "";
-  searchState.hits = [];
-  searchState.loading = false;
-  searchState.sel = 0;
+  searchState.previewKey = "";
+  clearResults();
   draw();
+  settlePreview();
   requestAnimationFrame(() => host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus());
 }
 
 function closeChatSearch(): void {
   if (!searchState.open) return;
   searchState.open = false;
+  fetchSeq++;
   if (debounceTimer) clearTimeout(debounceTimer);
+  if (previewTimer) clearTimeout(previewTimer);
   debounceTimer = null;
+  previewTimer = null;
   inflight?.abort();
   inflight = null;
+  stopPeekLoad();
   draw();
 }
 
@@ -87,39 +155,179 @@ function ensureHost(): HTMLDivElement {
   return host;
 }
 
+function focusedRow(): HTMLElement | null {
+  const active = document.activeElement;
+  const row = active instanceof HTMLElement && active.classList.contains("chat-search-row");
+  return row && host?.contains(active) ? active : null;
+}
+
 function draw(): void {
+  rows = searchState.open ? buildRows() : [];
+  const focused = focusedRow();
+  const top = focused?.offsetTop;
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
+  if (focused?.isConnected) {
+    focused.focus();
+    if (focused.offsetTop !== top) focused.scrollIntoView({ block: "nearest" });
+  } else if (focused) host?.querySelector<HTMLElement>(".chat-search-palette")?.focus();
 }
 
-function rowCount(): number {
-  return searchState.hits.length + (askRowShown() ? 1 : 0);
+function allResourceHits(bots = matchBots(personasState.list, searchState.query, UI_BASE).hits): ResourceHit[] {
+  const shortcuts = destinations().map((d) => ({
+    title: d.label,
+    description: d.blurb,
+    group: "Go to",
+    glyph: d.glyph,
+    href: d.href,
+  }));
+  return [...matchResources(shortcuts, searchState.query), ...bots, ...searchState.resources];
 }
 
-function askRowShown(): boolean {
-  return searchState.query.trim().length > 0;
+function resourceHits(bots?: ResourceHit[]): ResourceHit[] {
+  const perGroup = new Map<string, number>();
+  return allResourceHits(bots).filter((hit) => {
+    const n = (perGroup.get(hit.group) ?? 0) + 1;
+    perGroup.set(hit.group, n);
+    return n <= RESOURCES_PER_GROUP;
+  });
 }
 
-function clampSel(): void {
-  searchState.sel = Math.max(0, Math.min(searchState.sel, rowCount() - 1));
+function entryFor(session: CoreSession, ranges: Range[]): ChatEntry {
+  return {
+    id: session.id,
+    title: sessionTitle(session),
+    ranges,
+    at: activityOf(session),
+    archived: Boolean(session.archived),
+    session,
+    context: sessionPeek(session).meta[0] ?? null,
+    slack: session.surface === "slack",
+    hits: [],
+  };
+}
+
+function localChats(q: string): ChatEntry[] {
+  const listed = sidebarSessions(sessionsState.list).filter((s) => s.id);
+  if (!q) {
+    return listed
+      .filter((s) => !s.archived && !isActiveRow(s))
+      .sort((a, b) => activityOf(b) - activityOf(a))
+      .map((s) => entryFor(s, []));
+  }
+  const scored = listed.flatMap((session) => {
+    const entry = entryFor(session, []);
+    const match = matchText(entry.title, q) ?? (entry.context && matchText(entry.context, q) ? { score: 0 } : null);
+    if (!match) return [];
+    return [{ entry: { ...entry, ranges: "ranges" in match ? match.ranges : [] }, score: match.score }];
+  });
+  return scored.sort((a, b) => b.score - a.score || b.entry.at - a.entry.at).map(({ entry }) => entry);
+}
+
+function chatEntries(): ChatEntry[] {
+  const q = searchState.query.trim();
+  const chats = localChats(q);
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
+  for (const hit of searchState.hits) {
+    let chat = byId.get(hit.sessionId);
+    if (!chat) {
+      const session = sessionsState.list.find((s) => s.id === hit.sessionId) ?? null;
+      const title = session ? sessionTitle(session) : hit.title?.trim() || hit.channelName || "Untitled chat";
+      const ranges = termRanges(title, searchTerms(q));
+      chat = session
+        ? entryFor(session, ranges)
+        : {
+            id: hit.sessionId,
+            title,
+            ranges,
+            at: hit.createdAt,
+            archived: Boolean(hit.archived),
+            session: null,
+            context: hit.channelName ?? null,
+            slack: hit.surface === "slack",
+            hits: [],
+          };
+      byId.set(chat.id, chat);
+      chats.push(chat);
+    }
+    if (hit.entryType !== "title") chat.hits.push(hit);
+  }
+  return chats.sort((a, b) => Number(a.archived) - Number(b.archived));
+}
+
+function buildRows(): Row[] {
+  const chats = chatEntries().flatMap((chat): Row[] => {
+    const shown = searchState.unfolded.has(chat.id) ? chat.hits : chat.hits.slice(0, HITS_PER_CHAT);
+    const folded = chat.hits.length - shown.length;
+    return [
+      { kind: "chat", key: `chat:${chat.id}`, chat },
+      ...shown.map((hit): Row => ({ kind: "hit", key: `hit:${chat.id}:${hit.seq}:${hit.entryType}`, chat, hit })),
+      ...(folded ? [{ kind: "more", key: `more:${chat.id}`, chat, count: folded } satisfies Row] : []),
+    ];
+  });
+  const page: Row[] = searchState.morePages ? [{ kind: "page", key: "page" }] : [];
+  const bots = matchBots(personasState.list, searchState.query, UI_BASE);
+  const resources = resourceHits(bots.hits).map((hit): Row => ({ kind: "resource", key: `resource:${hit.href}`, hit }));
+  const ask: Row[] = searchState.query.trim() ? [{ kind: "ask", key: "ask" }] : [];
+  if (!bots.named) return [...chats, ...page, ...resources, ...ask];
+  const isBot = (row: Row) => row.kind === "resource" && bots.hits.includes(row.hit);
+  return [...resources.filter(isBot), ...chats, ...page, ...resources.filter((row) => !isBot(row)), ...ask];
+}
+
+function selIndex(): number {
+  const key = focusedRow()?.dataset.key;
+  const focused = key ? rows.findIndex((row) => row.key === key) : -1;
+  if (focused >= 0) return focused;
+  if (!searchState.selectionMoved) return 0;
+  const exact = rows.findIndex((row) => row.key === searchState.selKey);
+  if (exact >= 0) return exact;
+  return Math.max(0, chatIndex(searchState.selChat));
+}
+
+function chatIndex(id: string): number {
+  return rows.findIndex((row) => "chat" in row && row.chat.id === id);
+}
+
+function select(index: number): void {
+  const row = rows[index];
+  searchState.selectionMoved = true;
+  searchState.selKey = row?.key ?? "";
+  searchState.selChat = row && "chat" in row ? row.chat.id : "";
+  settlePreview();
+}
+
+function settlePreview(): void {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    previewTimer = null;
+    const pane = host?.querySelector(".chat-search-preview");
+    const shown = pane && getComputedStyle(pane).display !== "none";
+    const key = shown ? (rows[selIndex()]?.key ?? "") : "";
+    if (!searchState.open || key === searchState.previewKey) return;
+    searchState.previewKey = key;
+    draw();
+  }, DEBOUNCE_MS);
 }
 
 function onQueryInput(e: InputEvent): void {
   searchState.query = (e.currentTarget as HTMLInputElement).value;
-  searchState.sel = 0;
   if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = null;
+  fetchSeq++;
+  inflight?.abort();
+  inflight = null;
+  clearResults();
   const q = searchState.query.trim();
-  if (q.length < MIN_QUERY_LEN) {
-    inflight?.abort();
-    inflight = null;
-    searchState.hits = [];
-    searchState.failed = false;
-    searchState.loading = false;
-    draw();
-    return;
+  if (q.length >= MIN_SERVER_QUERY) {
+    searchState.loading = true;
+    searchState.resourcesLoading = true;
+    debounceTimer = setTimeout(() => void runSearch(q), DEBOUNCE_MS);
   }
-  searchState.loading = true;
   draw();
-  debounceTimer = setTimeout(() => void runSearch(q), DEBOUNCE_MS);
+  settlePreview();
+}
+
+function searchPath(q: string, limit = PAGE_SIZE): string {
+  return `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`;
 }
 
 async function runSearch(q: string): Promise<void> {
@@ -127,190 +335,309 @@ async function runSearch(q: string): Promise<void> {
   const ctl = new AbortController();
   inflight = ctl;
   const seq = ++fetchSeq;
+  void runResourceSearch(q, ctl, seq);
+  void runChatSearch(`${searchPath(q)}&titles=1`, ctl, seq, false);
+  await runChatSearch(searchPath(q), ctl, seq, true);
+}
+
+async function runChatSearch(
+  path: string,
+  ctl: AbortController,
+  seq: number,
+  complete: boolean,
+  limit = PAGE_SIZE,
+): Promise<void> {
   try {
-    const r = await api<{ hits: ChatSearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`, { signal: ctl.signal });
-    if (seq !== fetchSeq || !searchState.open) return;
-    searchState.hits = groupHitsBySession(r.hits ?? []);
+    const r = await api<{ hits: ChatSearchHit[] }>(path, { signal: ctl.signal });
+    if (seq !== fetchSeq || !searchState.open || (!complete && !searchState.loading)) return;
+    searchState.hits = r.hits ?? [];
+    if (complete) searchState.morePages = searchState.hits.length >= limit;
     searchState.failed = false;
-  } catch {
+  } catch (e) {
     if (seq !== fetchSeq || ctl.signal.aborted) return;
-    searchState.hits = [];
-    searchState.failed = true;
+    swallow(complete ? "web-ui: chat search" : "web-ui: chat title search", e);
+    if (complete) searchState.failed = true;
   }
-  searchState.loading = false;
-  clampSel();
+  if (complete) searchState.loading = false;
+  draw();
+  settlePreview();
+}
+
+function loadNextPage(): void {
+  const ctl = new AbortController();
+  inflight = ctl;
+  searchState.morePages = false;
+  draw();
+  const limit = searchState.hits.length + PAGE_SIZE;
+  void runChatSearch(searchPath(searchState.query.trim(), limit), ctl, fetchSeq, true, limit);
+}
+
+async function runResourceSearch(q: string, ctl: AbortController, seq: number): Promise<void> {
+  try {
+    const response = await api<ResourceSearchResponse>(`/api/resources/search?q=${encodeURIComponent(q)}`, {
+      signal: ctl.signal,
+    });
+    if (seq !== fetchSeq || !searchState.open) return;
+    const result = resourceResults(response, UI_BASE);
+    searchState.resources = result.hits;
+    searchState.resourcesLimited = Boolean(response.limited?.length);
+    searchState.resourceFailures = result.failed;
+  } catch (e) {
+    if (seq !== fetchSeq || ctl.signal.aborted) return;
+    swallow("web-ui: resource search", e);
+    searchState.resourceFailures = ["resources"];
+  }
+  searchState.resourcesLoading = false;
   draw();
 }
 
-/** Cluster hits by session (sessions ordered by their newest hit) so a
- * conversation never fragments into repeated group headers. */
-function groupHitsBySession(hits: ChatSearchHit[]): ChatSearchHit[] {
-  const order: string[] = [];
-  const bySession = new Map<string, ChatSearchHit[]>();
-  for (const hit of hits) {
-    const list = bySession.get(hit.sessionId);
-    if (list) list.push(hit);
-    else {
-      order.push(hit.sessionId);
-      bySession.set(hit.sessionId, [hit]);
-    }
-  }
-  const live = order.filter((id) => !bySession.get(id)![0]!.archived);
-  const archived = order.filter((id) => bySession.get(id)![0]!.archived);
-  return [...live, ...archived].flatMap((id) => bySession.get(id)!);
-}
-
 function onPaletteKeydown(e: KeyboardEvent): void {
+  if (imeComposing(e)) return;
   if (e.key === "Escape") {
     e.preventDefault();
     closeChatSearch();
-    return;
   }
+  if (e.key === "Tab" && e.target === e.currentTarget) {
+    e.preventDefault();
+    host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus();
+  }
+}
+
+function onPaletteFocus(): void {
+  render(paletteTpl(), ensureHost());
+  settlePreview();
+}
+
+function onInputKeydown(e: KeyboardEvent): void {
+  if (imeComposing(e)) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
-    const count = rowCount();
-    if (!count) return;
-    searchState.sel = (searchState.sel + (e.key === "ArrowDown" ? 1 : count - 1)) % count;
+    if (!rows.length) return;
+    select((selIndex() + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
     draw();
-    scrollSelectedIntoView();
+    host?.querySelector(".chat-search-row.selected")?.scrollIntoView({ block: "nearest" });
     return;
   }
   if (e.key === "Enter") {
     e.preventDefault();
-    if (e.metaKey || e.ctrlKey) return void askQm();
-    const hit = searchState.hits[searchState.sel];
-    if (hit) return void openHit(hit);
-    if (askRowShown() && searchState.sel === searchState.hits.length) return void askQm();
+    if (e.metaKey || e.ctrlKey) return askQm();
+    const row = rows[selIndex()];
+    if (row?.kind === "ask" && (searchState.loading || searchState.resourcesLoading)) return;
+    if (row) activate(row);
   }
 }
 
-function scrollSelectedIntoView(): void {
-  host?.querySelector(".chat-search-row.selected")?.scrollIntoView({ block: "nearest" });
+function matchedSeq(row: Row): number | null {
+  if (row.kind === "hit") return row.hit.seq;
+  if (row.kind !== "chat" || row.chat.ranges.length) return null;
+  return row.chat.hits[0]?.seq ?? null;
 }
 
-async function openHit(hit: ChatSearchHit): Promise<void> {
-  const find = (): CoreSession | undefined => sessionsState.list.find((s) => s.id === hit.sessionId);
-  let session = find();
-  if (!session) {
-    await refreshSessions({ silent: true });
-    session = find();
+function enterHint(row: Row | undefined): string {
+  if (row?.kind === "more" || row?.kind === "page") return "show more";
+  if (row?.kind === "ask") return "ask in a new chat";
+  return row && matchedSeq(row) !== null ? "open at message" : "open";
+}
+
+function activate(row: Row): void {
+  if (row.kind === "ask") return askQm();
+  if (row.kind === "page") return loadNextPage();
+  if (row.kind === "more") {
+    searchState.unfolded.add(row.chat.id);
+    rows = buildRows();
+    select(chatIndex(row.chat.id) + HITS_PER_CHAT + 1);
+    draw();
+    return host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus();
   }
-  if (!session) return;
+  if (row.kind === "resource") {
+    closeChatSearch();
+    return location.assign(row.hit.href);
+  }
+  const id = row.chat.id;
+  const previewed = takePeekedPage(id);
   closeChatSearch();
-  await openSession(session);
+  void openSessionAtMessage(
+    id,
+    matchedSeq(row),
+    () => fetchSessionRow({ id }).catch(swallowAs("web-ui: open search hit", null)),
+    "push",
+    previewed,
+  );
 }
 
 function askQm(): void {
   const q = searchState.query.trim();
   if (!q) return;
   closeChatSearch();
-  const conv = mainConversation();
-  conv.newChat();
-  void conv.state.agent?.prompt(
-    `Find my previous session based on the following search query, give me a link when you've identified it: ${q}`,
+  const conv = startNewChat();
+  void conv?.state.agent?.prompt(
+    userSendMessage(
+      `Find the chat, skill, cron, app, or other resource matching this search query and give me a link: ${q}`,
+    ),
   );
 }
 
-function highlight(text: string): TemplateResult {
-  const terms = searchState.query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
-  if (!terms.length) return html`${text}`;
-  const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "giu");
-  const parts = text.split(re);
-  return html`${parts.map((part, i) => (i % 2 ? html`<mark>${part}</mark>` : html`${part}`))}`;
+function hitSnippet(hit: ChatSearchHit): string {
+  return plainText(
+    hit.surface === "slack"
+      ? slackWireToPlain(stripSlackDirectives(hit.snippet))
+      : plainMentions(hit.snippet, mentionName),
+  );
 }
 
-function hitTitle(hit: ChatSearchHit): string {
-  if (hit.title?.trim()) return hit.title;
-  const session = sessionsState.list.find((s) => s.id === hit.sessionId);
-  return session ? sessionTitle(session) : (hit.channelName ?? "Untitled chat");
+function hitWho(hit: ChatSearchHit): string {
+  return hit.entryType === "user" ? (hit.author ?? "You") : brandName();
 }
 
-function resultRows(): TemplateResult[] {
-  const rows: TemplateResult[] = [];
-  let lastSession: string | null = null;
-  searchState.hits.forEach((hit, i) => {
-    if (hit.sessionId !== lastSession) {
-      lastSession = hit.sessionId;
-      rows.push(
-        html`<div class="chat-search-group ${hit.archived ? "archived" : ""}">
-          <b>${hitTitle(hit)}</b
-          >${hit.archived ? html`<em class="chat-search-archived-tag">Archived</em>` : nothing}<span
-            >${recencyGroup(hit.createdAt)}</span
-          >
-        </div>`,
-      );
-    }
-    rows.push(html`
-      <button
-        type="button"
-        class="chat-search-row ${i === searchState.sel ? "selected" : ""} ${hit.archived ? "archived" : ""}"
-        @click=${() => void openHit(hit)}
-        @pointermove=${() => {
-          if (searchState.sel !== i) {
-            searchState.sel = i;
-            draw();
-          }
-        }}
-      >
-        <span class="chat-search-who ${hit.entryType === "user" ? "user" : "agent"}"
-          >${(hit.entryType === "user" ? (hit.author ?? "You") : "QM").slice(0, 1).toUpperCase()}</span
-        >
-        <span class="chat-search-text">
-          <span class="chat-search-snippet">${highlight(hit.snippet)}</span>
-          <span class="chat-search-meta"
-            >${hit.entryType === "user" ? (hit.author ?? "you") : "agent"} ·
-            ${new Date(hit.createdAt).toLocaleDateString()}</span
-          >
-        </span>
-      </button>
-    `);
+function hover(i: number): void {
+  if (selIndex() === i || focusedRow()) return;
+  select(i);
+  draw();
+}
+
+function follow(i: number, from: EventTarget | null): void {
+  if (!host?.contains(from as Node | null)) return;
+  if (searchState.selectionMoved ? searchState.selKey !== rows[i]!.key : i > 0) select(i);
+}
+
+function rowButton(i: number, kind: string, body: TemplateResult): TemplateResult {
+  const row = rows[i]!;
+  return html`<button
+    type="button"
+    role="option"
+    aria-selected=${i === selIndex() ? "true" : "false"}
+    class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
+    data-key=${row.key}
+    @click=${() => activate(row)}
+    @pointermove=${() => hover(i)}
+    @focus=${(e: FocusEvent) => follow(i, e.relatedTarget)}
+  >
+    ${body}
+  </button>`;
+}
+
+function chatLead(chat: ChatEntry): TemplateResult {
+  const lead = chat.session ? rowLead(chat.session, rowIndicators(chat.session, null)) : nothing;
+  return lead === nothing ? icon(MessageSquare, 14) : lead;
+}
+
+function rowTpl(row: Row, i: number): TemplateResult {
+  if (row.kind === "chat") {
+    const { chat } = row;
+    return rowButton(
+      i,
+      chat.archived ? "chat archived" : "chat",
+      html`<span class="row-lead">${chatLead(chat)}</span>
+        <span class="chat-search-title" dir="auto">${markRanges(chat.title, chat.ranges)}</span>
+        ${chat.archived ? html`<em class="chat-search-tag">Archived</em>` : nothing}
+        ${chat.context ? html`<span class="row-context">${chat.context}</span>` : nothing}
+        <span class="row-when">${whenLabel(chat.at)}</span>`,
+    );
+  }
+  if (row.kind === "hit") {
+    const { hit } = row;
+    const snippet = hitSnippet(hit);
+    return rowButton(
+      i,
+      "hit",
+      html`<span class="chat-search-who ${hit.entryType === "user" ? "user" : "agent"}"><bdi>${hitWho(hit)}</bdi></span>
+        <span class="chat-search-snippet" dir="auto">${markedNear(snippet, searchState.query, HIT_LEAD_CHARS)}</span>`,
+    );
+  }
+  if (row.kind === "more")
+    return rowButton(
+      i,
+      "hit more",
+      html`<span class="chat-search-who"></span>${row.count} more ${row.count === 1 ? "match" : "matches"} in this chat
+        ${icon(ChevronDown, 12)}`,
+    );
+  if (row.kind === "page")
+    return rowButton(i, "hit more", html`<span class="chat-search-who"></span>More results ${icon(ChevronDown, 12)}`);
+  if (row.kind === "resource") {
+    const { hit } = row;
+    return rowButton(
+      i,
+      "resource",
+      html`<span class="row-lead">${icon(hit.glyph, 14)}</span>
+        <span class="chat-search-title">${markTerms(hit.title, searchTerms(searchState.query))}</span>
+        <span class="chat-search-desc">${hit.description}</span>`,
+    );
+  }
+  return rowButton(
+    i,
+    "chat-search-ask",
+    html`<span class="row-lead">${icon(Sparkles, 14)}</span>
+      <span class="chat-search-title">Ask ${brandName()} to find <b dir="auto">“${searchState.query.trim()}”</b></span>
+      <span class="chat-search-kbd">${modKey}↵</span>`,
+  );
+}
+
+function listTpl(): TemplateResult {
+  const q = searchState.query.trim();
+  const chatsLabel = q ? "Chats" : "Recent";
+  const parts: [string, TemplateResult][] = [];
+  let group = "";
+  rows.forEach((row, i) => {
+    if (row.kind === "ask") return;
+    const next = row.kind === "resource" ? row.hit.group : chatsLabel;
+    if (next !== group) parts.push([`group:${next}`, html`<div class="chat-search-group">${next}</div>`]);
+    group = next;
+    parts.push([row.key, rowTpl(row, i)]);
   });
-  return rows;
-}
-
-function askRow(): TemplateResult {
-  const i = searchState.hits.length;
+  const settled = !searchState.loading && !searchState.resourcesLoading && !searchState.failed;
+  const empty = settled && q.length >= MIN_SERVER_QUERY && rows.every((row) => row.kind === "ask");
   return html`
-    <button
-      type="button"
-      class="chat-search-row chat-search-ask ${searchState.sel === i ? "selected" : ""}"
-      @click=${() => askQm()}
-      @pointermove=${() => {
-        if (searchState.sel !== i) {
-          searchState.sel = i;
-          draw();
-        }
-      }}
-    >
-      <span class="chat-search-who ask">+</span>
-      <span class="chat-search-text">
-        <span class="chat-search-snippet">Ask QM to find it: <b>“${searchState.query.trim()}”</b></span>
-        <span class="chat-search-meta">starts a new chat where QM hunts down the matching session and links it</span>
-      </span>
-      <span class="chat-search-kbd">${isMac ? "⌘" : "Ctrl"}${icon(CornerDownLeft, 11)}</span>
-    </button>
+    ${repeat(
+      parts,
+      ([key]) => key,
+      ([, part]) => part,
+    )}
+    ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
+    ${searchState.failed ? html`<div class="chat-search-empty chat-search-failed">Search failed. Try again.</div>` : nothing}
+    ${empty ? html`<div class="chat-search-empty">No results match “${q}”.</div>` : nothing}
+    ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}
+    ${searchState.resourcesLimited || resourceHits().length < allResourceHits().length ? html`<div class="chat-search-empty">Refine your search to see more resource matches.</div>` : nothing}
   `;
 }
 
+function subjectOf(chat: ChatEntry): PeekSubject {
+  if (chat.session) return sessionPeek(chat.session);
+  return {
+    id: chat.id,
+    title: chat.title,
+    meta: [chat.context, whenLabel(chat.at)],
+    slack: chat.slack,
+    agent: brandName(),
+  };
+}
+
+function previewTpl(): TemplateResult | typeof nothing {
+  const row = rows.find((candidate) => candidate.key === searchState.previewKey);
+  if (!row) return nothing;
+  if (row.kind === "ask")
+    return html`<div class="peek-title">Ask ${brandName()} to find it</div>
+      <div class="peek-meta">
+        Starts a new chat where ${brandName()} looks for the matching chat, skill, cron or app and links it.
+      </div>`;
+  if (row.kind === "more" || row.kind === "page") return nothing;
+  if (row.kind === "resource")
+    return html`<div class="peek-title">${row.hit.title}</div>
+      <div class="peek-meta">${row.hit.group}</div>
+      <div class="peek-lines"><div class="peek-text">${row.hit.description}</div></div>`;
+  if (row.kind !== "hit") return peekTpl(subjectOf(row.chat), draw, true, { query: searchState.query });
+  const snippet = hitSnippet(row.hit);
+  return peekTpl(subjectOf(row.chat), draw, true, {
+    seq: row.hit.seq,
+    query: searchState.query,
+    fallback: html`<div class="peek-line match">
+      <div class="peek-who"><bdi>${hitWho(row.hit)}</bdi> · ${whenLabel(row.hit.createdAt)}</div>
+      <div class="peek-text" dir="auto">${markTerms(snippet, searchTerms(searchState.query))}</div>
+    </div>`,
+  });
+}
+
 function paletteTpl(): TemplateResult {
-  const q = searchState.query.trim();
-  let body: TemplateResult;
-  if (q.length < MIN_QUERY_LEN) {
-    body = html`<div class="chat-search-empty">Search every chat you can see — messages, not just titles.</div>`;
-  } else if (searchState.loading && !searchState.hits.length) {
-    body = html`<div class="chat-search-empty">Searching…</div>`;
-  } else if (searchState.failed) {
-    body = html`<div class="chat-search-empty chat-search-failed">
-      Search failed — check the connection and try again.
-    </div>`;
-  } else if (!searchState.hits.length) {
-    body = html`<div class="chat-search-empty">No messages match “${q}”.</div>`;
-  } else {
-    body = html`${resultRows()}`;
-  }
+  const ask = rows.findIndex((row) => row.kind === "ask");
   return html`
     <div
       class="chat-search-overlay"
@@ -318,26 +645,37 @@ function paletteTpl(): TemplateResult {
         if (e.target === e.currentTarget) closeChatSearch();
       }}
     >
-      <div class="chat-search-palette" role="dialog" aria-label="Search your chats" @keydown=${onPaletteKeydown}>
+      <div
+        class="chat-search-palette"
+        role="dialog"
+        aria-label="Search QM"
+        tabindex="-1"
+        @keydown=${onPaletteKeydown}
+        @focusin=${onPaletteFocus}
+      >
         <div class="chat-search-inputrow">
           ${icon(Search, 16)}
           <input
             class="chat-search-input"
             type="text"
-            placeholder="Search your chats…"
+            placeholder="Jump to a chat, or search everything…"
             autocomplete="off"
             spellcheck="false"
             .value=${searchState.query}
             @input=${onQueryInput}
+            @keydown=${onInputKeydown}
           />
           <span class="chat-search-kbd">esc</span>
+          <button class="chat-search-cancel" type="button" @click=${closeChatSearch}>Cancel</button>
         </div>
-        <div class="chat-search-results">${body}</div>
-        ${askRowShown() ? html`<div class="chat-search-askbar">${askRow()}</div>` : nothing}
+        <div class="chat-search-body">
+          <div class="chat-search-results" role="listbox" aria-label="Results">${listTpl()}</div>
+          <aside class="chat-search-preview">${previewTpl()}</aside>
+        </div>
         <div class="chat-search-foot">
           <span><span class="chat-search-kbd">↑↓</span> navigate</span>
-          <span><span class="chat-search-kbd">↵</span> open chat</span>
-          <span><span class="chat-search-kbd">${isMac ? "⌘↵" : "Ctrl+↵"}</span> ask QM in a new chat</span>
+          <span><span class="chat-search-kbd">↵</span> ${enterHint(rows[selIndex()])}</span>
+          ${ask >= 0 ? rowTpl(rows[ask]!, ask) : nothing}
         </div>
       </div>
     </div>

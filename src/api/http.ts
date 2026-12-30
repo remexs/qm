@@ -1,15 +1,50 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { verifySignature, type SourceAuth, SOURCE_AUTH_REPLAY_WINDOW_MS } from "../auth/source-auth.ts";
 
-export function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const data = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "access-control-allow-origin": "*",
-    "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
-    "access-control-allow-headers": "content-type,authorization,x-timestamp,x-signature,x-portal-identity,x-agent-capability,x-admin-actor,x-llm-scope",
-  });
-  res.end(data);
+import { json as sendJson, PayloadTooLargeError, readBody, sendBuffered } from "../../plugins/chassis/src/http.ts";
+
+export { PayloadTooLargeError, sendJson };
+
+export function refuseImpersonated(res: ServerResponse): void {
+  sendJson(res, 403, { error: "forbidden", message: "Unavailable while impersonating." });
+}
+
+const PERSON_REQUIRED =
+  "This step needs a person's own authority, and this turn carries none: it is a bot's work, it has an external audience, or it is a conversation's own task.";
+
+export function refuseWithoutPerson(res: ServerResponse): void {
+  sendJson(res, 403, { error: "authority_required", message: PERSON_REQUIRED });
+}
+
+export function sendProblem(res: ServerResponse, status: number, problem: Record<string, unknown>): void {
+  sendBuffered(res, status, { "content-type": "application/problem+json" }, JSON.stringify({ status, ...problem }));
+}
+
+const BODY_DEADLINE = Symbol.for("qm.bodyDeadline");
+type DeadlineCarrier = IncomingMessage & { [BODY_DEADLINE]?: { rearm: (ms: number) => void } };
+
+export function armBodyDeadline(req: IncomingMessage, ms: number): void {
+  let timer: NodeJS.Timeout | undefined;
+  const clear = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+  };
+  const arm = (deadlineMs: number) => {
+    clear();
+    timer = setTimeout(() => {
+      if (req.complete || req.readableEnded) return;
+      req.destroy(new Error(`request body not received within ${deadlineMs}ms`));
+    }, deadlineMs);
+    timer.unref();
+  };
+  req.once("end", clear);
+  req.once("close", clear);
+  (req as DeadlineCarrier)[BODY_DEADLINE] = { rearm: arm };
+  arm(ms);
+}
+
+export function extendBodyDeadline(req: IncomingMessage, ms: number): void {
+  (req as DeadlineCarrier)[BODY_DEADLINE]?.rearm(ms);
 }
 
 export function contentTypeWithUtf8Charset(contentType: string): string {
@@ -49,17 +84,11 @@ export function contentTypeWithUtf8Charset(contentType: string): string {
   return textual ? `${contentType}; charset=utf-8` : contentType;
 }
 
-export function pipeToResponse(
-  res: ServerResponse,
-  stream: NodeJS.ReadableStream & { destroy?: () => void },
-  errorMessage: string,
-): void {
-  stream.on("error", () => {
-    if (!res.headersSent) sendJson(res, 500, { error: "stream_error", message: errorMessage });
-    else res.destroy();
-  });
-  res.on("close", () => stream.destroy?.());
-  stream.pipe(res);
+export const UNTRUSTED_CONTENT_SANDBOX_CSP =
+  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+
+export function frameAncestorsDirective(ancestors: readonly string[]): string {
+  return ["frame-ancestors 'self'", ...ancestors].join(" ");
 }
 
 export function sendRedirect(res: ServerResponse, location: string): void {
@@ -72,34 +101,16 @@ export function headerValue(req: IncomingMessage, name: string): string | undefi
   return typeof v === "string" ? v : undefined;
 }
 
-export class PayloadTooLargeError extends Error {
-  constructor() {
-    super("request body too large");
-    this.name = "PayloadTooLargeError";
-  }
-}
-
 const MAX_BODY_BYTES = 1_000_000;
 
-export async function readRawBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new PayloadTooLargeError();
-    chunks.push(chunk as Buffer);
-  }
-  return chunks.length === 0 ? "" : Buffer.concat(chunks).toString("utf8");
-}
-
-export function canonicalPayload(method: string, pathWithQuery: string, tail: string): string {
-  return `${method}\n${pathWithQuery}\n${tail}`;
+export function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
+  return readBody(req, maxBytes);
 }
 
 export async function verifyOrReject(
   req: IncomingMessage,
   res: ServerResponse,
-  secret: string | undefined,
+  secret: string | string[] | undefined,
   auth: SourceAuth | null,
   payload: string,
   dedup: boolean,
@@ -121,10 +132,6 @@ export async function verifyOrReject(
     return false;
   }
   return true;
-}
-
-export function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
 export function contentDispositionAttachment(name: string, kind: "attachment" | "inline" = "attachment"): string {

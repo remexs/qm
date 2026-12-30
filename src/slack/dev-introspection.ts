@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from "node:crypto";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { json, readBody } from "../../plugins/chassis/src/http.ts";
-import { sleep } from "./lib.ts";
+import { sleep } from "../util/async.ts";
 
 const CANARY_PREFIX = "qm-canary:";
 
@@ -59,9 +59,9 @@ export function installDevIntrospection(app: any, opts: DevIntrospectionOptions 
   const canary = async (
     channel: string,
     timeoutMs = 15_000,
-  ): Promise<{ ok: boolean; rttMs?: number; reason?: string; nonce: string }> => {
+  ): Promise<{ ok: boolean; code?: "unconfigured"; rttMs?: number; reason?: string; nonce: string }> => {
     const nonce = randomUUID();
-    if (!channel) return { ok: false, reason: "no canary channel configured", nonce };
+    if (!channel) return { ok: false, code: "unconfigured", reason: "no canary channel configured", nonce };
     const arrival = new Promise<number>((resolve) => canaryWaiters.set(nonce, { postedAt: now(), resolve }));
     let postedTs: string | undefined;
     try {
@@ -96,6 +96,7 @@ export function installDevIntrospection(app: any, opts: DevIntrospectionOptions 
     state,
     markEvent: () => {
       state.lastEventAt = now();
+      state.lastActivityAt = state.lastEventAt;
     },
     ready: (info) => {
       state.connectedAs = info.connectedAs;
@@ -139,10 +140,12 @@ function attachRawFrameTap(
         return;
       }
       state.lastEventAtRaw = now();
-      const text = frame?.type === "events_api" ? frame.payload?.event?.text : undefined;
+      const event = frame?.type === "events_api" ? frame.payload?.event : undefined;
+      const text = event?.subtype === "message_deleted" ? event.previous_message?.text : event?.text;
       const isCanary = typeof text === "string" && text.includes(CANARY_PREFIX);
-      if (!isCanary) state.lastActivityAt = now();
-      if (frame?.type !== "events_api" || !isCanary) return;
+      const isActivity = ["interactive", "slash_commands"].includes(frame?.type);
+      if (isActivity && !isCanary) state.lastActivityAt = now();
+      if (frame?.type !== "events_api" || !isCanary || event?.subtype === "message_deleted") return;
       const nonce = text.slice(text.indexOf(CANARY_PREFIX) + CANARY_PREFIX.length).trim();
       const waiter = canaryWaiters.get(nonce);
       if (!waiter) return;

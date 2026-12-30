@@ -1,10 +1,13 @@
-import { isVirtualService, type DeclaredServiceName } from "./services.ts";
-import type { ModelProvider, QmConfig } from "./config.ts";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { serviceHost, type DeclaredServiceName } from "./services.ts";
+import { effectiveModelProvider, type ModelProvider, type QmConfig } from "./config.ts";
 import { TARGET_ENV_DEFAULTS } from "./target-env-defaults.ts";
+import { deploymentSecretValue, isInvalidSecret } from "./util.ts";
 
 type SecretCondition =
+  | { kind: "background-work-control" }
+  | { kind: "sandbox-backend"; backend: string }
   | { kind: "env-equals"; service: DeclaredServiceName; name: string; value: string }
-  | { kind: "env-in"; service: DeclaredServiceName; name: string; values: string[] }
   | { kind: "env-absent"; service: DeclaredServiceName; name: string }
   | { kind: "env-all-absent"; service: DeclaredServiceName; names: string[] }
   | { kind: "env-present"; service: DeclaredServiceName; name: string }
@@ -19,10 +22,18 @@ export interface SecretSpec {
   name: string;
   service: DeclaredServiceName;
   envName?: string;
-  required: boolean | { when: SecretCondition; optionalOtherwise?: true };
+  required: boolean | { when: SecretCondition; optional?: true; optionalOtherwise?: true };
   description: string;
   generate?: string;
-  managedBy?: "operator" | "terraform";
+  mint?: Mint;
+  managedBy?: ManagedBy | Partial<Record<QmConfig["target"] | "default", ManagedBy>>;
+}
+
+type ManagedBy = "operator" | "terraform" | "render";
+
+export function managedByFor(spec: SecretSpec, target: QmConfig["target"]): ManagedBy {
+  if (typeof spec.managedBy === "string") return spec.managedBy;
+  return spec.managedBy?.[target] ?? spec.managedBy?.default ?? "operator";
 }
 
 export interface ComputedSecret {
@@ -31,15 +42,54 @@ export interface ComputedSecret {
   description: string;
   required: boolean;
   generate?: string;
-  managedBy: "operator" | "terraform";
+  mint?: Mint;
+  managedBy: ManagedBy;
   aliases?: Array<{ service: DeclaredServiceName; name: string }>;
 }
 
-export const MINT_LOCALLY = "openssl rand -hex 32";
-export const MINT_JWK =
-  "node -e \"const {generateKeyPairSync}=require('node:crypto');process.stdout.write(JSON.stringify(generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'})))\"";
+export function missingRequiredSecrets(
+  secrets: readonly ComputedSecret[],
+  valueFor: (name: string) => string | undefined,
+): string[] {
+  return secrets
+    .filter((secret) => secret.required && isInvalidSecret(secret.name, valueFor(secret.name)))
+    .map((secret) => secret.name);
+}
+
+const MINTS = {
+  hex: { command: "openssl rand -hex 32", value: () => randomBytes(32).toString("hex") },
+  jwk: {
+    command:
+      "node -e \"const {generateKeyPairSync}=require('node:crypto');process.stdout.write(JSON.stringify(generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'})))\"",
+    value: () =>
+      JSON.stringify(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" })),
+  },
+};
+
+type Mint = keyof typeof MINTS;
+
+export const mintLocalSecret = (secret: { mint?: Mint }): string | undefined =>
+  secret.mint && MINTS[secret.mint].value();
+
+const generateHint = (secret: { generate?: string; mint?: Mint }): string | undefined =>
+  secret.mint ? MINTS[secret.mint].command : secret.generate;
 
 export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
+  {
+    name: "RENDER_API_KEY",
+    service: "core",
+    required: {
+      when: {
+        kind: "any",
+        conditions: [
+          { kind: "target", target: "render" },
+          { kind: "sandbox-backend", backend: "render" },
+          { kind: "env-equals", service: "core", name: "DEPLOY_PROVIDER", value: "render" },
+        ],
+      },
+    },
+    description: "Render API key for this deployment, sandboxes, and published apps.",
+  },
   {
     name: "ANTHROPIC_API_KEY",
     service: "core",
@@ -57,94 +107,183 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   {
     name: "OPENAI_API_KEY",
     service: "core",
-    required: {
-      when: {
-        kind: "any",
-        conditions: [
-          { kind: "env-equals", service: "core", name: "HARNESS", value: "codex" },
-          { kind: "model-provider", provider: "openai" },
-        ],
-      },
-    },
+    required: { when: { kind: "model-provider", provider: "openai" }, optionalOtherwise: true },
     description:
-      'OpenAI API key: the Codex harness needs it (its CLI cannot do browser OAuth in a container), and it bills the base model when modelProvider is "openai".',
+      'OpenAI API key: bills the base model when modelProvider is "openai", an optional deployment fallback otherwise.',
   },
   {
     name: "PUBLIC_API_URL",
     service: "core",
-    required: { when: { kind: "env-in", service: "core", name: "HARNESS", values: ["pi", "opencode", "codex"] } },
+    required: true,
     description: "Public core self-API URL reachable from agent sandboxes.",
+    managedBy: { render: "render" },
   },
-  {
+  ...(["core", "slack", "egress-proxy"] as const).map((service): SecretSpec => ({
     name: "CORE_SIGNING_SECRET",
-    service: "core",
+    service,
     required: true,
     description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
+    mint: "hex",
+  })),
   {
-    name: "CAPABILITY_SECRET",
+    name: "CORE_SIGNING_SECRET_PREVIOUS",
     service: "core",
+    required: false,
+    description:
+      "Replaced CORE_SIGNING_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
+  },
+  ...(["core", "egress-proxy"] as const).map((service): SecretSpec => ({
+    name: "CAPABILITY_SECRET_PREVIOUS",
+    service,
+    required: false,
+    description:
+      "Replaced CAPABILITY_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
+  })),
+  {
+    name: "DEPLOYMENT_CONTROL_SECRET",
+    service: "core",
+    required: { when: { kind: "background-work-control" } },
+    description: "Deployment control credential held only by core and the privileged deployment operator.",
+    mint: "hex",
+  },
+  ...(["core", "egress-proxy"] as const).map((service): SecretSpec => ({
+    name: "CAPABILITY_SECRET",
+    service,
     required: true,
     description: "Signing key for scoped agent capabilities and egress grants; must differ from every other key.",
-    generate: MINT_LOCALLY,
-  },
+    mint: "hex",
+  })),
   {
     name: "PORTAL_IDENTITY_SECRET",
     service: "core",
     required: true,
     description: "Signing key for portal-bound user identity; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "CONNECTOR_SECRET_KEY",
     service: "core",
     required: true,
     description: "Encryption key for durable connector credentials; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "SKILL_SIGNING_SECRET",
     service: "core",
     required: true,
     description: "Stable signing key for reviewed skills.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "FLY_SANDBOX_API_TOKEN",
-    service: "core",
-    envName: "FLY_API_TOKEN",
-    required: { when: { kind: "target", target: "fly" } },
-    description: "Fly deploy token scoped to the agent-computer app.",
-    generate: "fly tokens create deploy -a <sandbox-app> -x 8760h",
+    mint: "hex",
   },
   {
     name: "FLY_DEPLOY_API_TOKEN",
     service: "core",
     required: { when: { kind: "env-equals", service: "core", name: "DEPLOY_PROVIDER", value: "fly" } },
-    description: "Fly organization token used only by qm's opt-in per-deployment app publisher.",
-    generate: "fly tokens create org -o <fly-org> -x 8760h",
+    description: "Fly publisher token: app-scoped for FLY_DEPLOY_SHARED_APP_NAME, organization-scoped otherwise.",
+  },
+  {
+    name: "FLY_DEPLOY_WIREGUARD_PEERS",
+    service: "core",
+    required: {
+      when: {
+        kind: "all",
+        conditions: [
+          { kind: "env-equals", service: "core", name: "DEPLOY_PROVIDER", value: "fly" },
+          { kind: "env-present", service: "core", name: "FLY_DEPLOY_SHARED_APP_NAME" },
+        ],
+      },
+    },
+    description: "JSON array of distinct private ingress WireGuard peer configurations for shared Fly publishing.",
+  },
+  {
+    name: "PORTER_DEPLOY_API_TOKEN",
+    service: "core",
+    required: {
+      when: {
+        kind: "any",
+        conditions: [
+          { kind: "sandbox-backend", backend: "porter" },
+          { kind: "env-equals", service: "core", name: "DEPLOY_PROVIDER", value: "porter" },
+        ],
+      },
+    },
+    description:
+      "Admin-role Porter API token for the sandbox backend and the per-deployment app publisher — Developer-role tokens fail mid-deployment with PERMISSION_DENIED.",
+    generate:
+      "create an Admin-role API token in the Porter dashboard (https://dashboard.porter.run → Settings → API tokens)",
   },
   {
     name: "SPRITES_TOKEN",
     service: "core",
-    required: { when: { kind: "env-equals", service: "core", name: "SANDBOX_BACKEND", value: "sprites" } },
+    required: { when: { kind: "sandbox-backend", backend: "sprites" } },
     description: "Fly Sprites API token for the agent-computer substrate.",
     generate: "sprite login   # then copy the token from ~/.sprite/credentials",
   },
   {
+    name: "E2B_API_KEY",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "e2b" } },
+    description: "E2B API key used by the e2b sandbox backend (from e2b.dev dashboard).",
+  },
+  {
+    name: "DO_AGENTS_API_TOKEN",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "do-managed-agents" } },
+    description:
+      "DigitalOcean IAM token for the DigitalOcean Managed Agents sandbox backend. Carries the team identity that owns the sandbox sessions, and authenticates both the session REST calls and the port-forward tunnel that carries exec and file transfer.",
+    generate: "doctl auth init   # then create a personal access token at cloud.digitalocean.com/account/api/tokens",
+  },
+  {
+    name: "MODAL_TOKEN_ID",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "modal" } },
+    description: "Modal token id used by the modal sandbox backend.",
+    generate: "modal token new   # or create a token in the Modal dashboard",
+  },
+  {
+    name: "MODAL_TOKEN_SECRET",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "modal" } },
+    description: "Modal token secret paired with MODAL_TOKEN_ID.",
+  },
+  {
     name: "SMOLMACHINES_TOKEN",
     service: "core",
-    required: { when: { kind: "env-equals", service: "core", name: "SANDBOX_BACKEND", value: "smolmachines" } },
+    required: { when: { kind: "sandbox-backend", backend: "smolmachines" } },
     description: "smolmachines API key for the agent-computer substrate.",
     generate: "create an API key in the smolmachines console (https://smolmachines.com/console)",
+  },
+  {
+    name: "AGENT37_API_KEY",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "agent37" } },
+    description: "Agent37 API key for the agent-computer substrate.",
+    generate: "mint a key in the Agent37 dashboard (https://agent37.com/dashboard/cloud/api-keys)",
+  },
+  {
+    name: "SUPERSERVE_API_KEY",
+    service: "core",
+    required: { when: { kind: "sandbox-backend", backend: "superserve" } },
+    description: "API key for Superserve sandboxes.",
+    generate: "create an API key in the Superserve console (https://console.superserve.ai/api-keys)",
   },
   {
     name: "DATABASE_URL",
     service: "core",
     required: { when: { kind: "target", target: "aws" } },
     description: "Postgres connection string for durable state.",
-    managedBy: "terraform",
+    managedBy: { default: "terraform", render: "render" },
+  },
+  {
+    name: "DATABASE_POOL_URL",
+    service: "core",
+    required: false,
+    description: "Transaction-mode PgBouncer URL using the direct database's company credentials and database name.",
+  },
+  {
+    name: "DATABASE_POOL_CA_CERT",
+    service: "core",
+    required: false,
+    description: "PEM CA certificate used to verify the transaction pooler's TLS identity.",
   },
   {
     name: "DATABASE_CA_CERT",
@@ -156,9 +295,17 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   {
     name: "AWS_DEPLOY_GATE_SECRET",
     service: "core",
-    required: { when: { kind: "env-present", service: "core", name: "AWS_DEPLOY_APPS_DOMAIN" } },
-    description: "HMAC key protecting public AWS deployment-app URLs.",
-    generate: MINT_LOCALLY,
+    required: {
+      when: {
+        kind: "any",
+        conditions: [
+          { kind: "env-present", service: "core", name: "AWS_DEPLOY_APPS_DOMAIN" },
+          { kind: "env-present", service: "core", name: "DEPLOY_APPS_DOMAIN" },
+        ],
+      },
+    },
+    description: "HMAC key protecting public deployment-app URLs on the apps domain.",
+    mint: "hex",
   },
   {
     name: "GOOGLE_OAUTH_CLIENT_SECRET",
@@ -171,6 +318,12 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     service: "core",
     required: { when: { kind: "env-present", service: "core", name: "DROPBOX_OAUTH_CLIENT_ID" } },
     description: "Dropbox OAuth client secret.",
+  },
+  {
+    name: "MICROSOFT_OAUTH_CLIENT_SECRET",
+    service: "core",
+    required: { when: { kind: "env-present", service: "core", name: "MICROSOFT_OAUTH_CLIENT_ID" } },
+    description: "Microsoft Entra app client secret for the Microsoft 365 connector.",
   },
   {
     name: "LINEAR_OAUTH_CLIENT_SECRET",
@@ -197,35 +350,14 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     description: "Slack request-signing secret (from the Slack app's Basic Information page); HTTP events mode only.",
   },
   {
-    name: "CORE_SIGNING_SECRET",
-    service: "slack",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "web-ui",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "admin",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
-  {
     name: "OIDC_CLIENT_ID",
-    service: "portal",
+    service: "core",
     required: {
       when: {
         kind: "all",
         conditions: [
           { kind: "service-absent", service: "auth" },
-          { kind: "env-absent", service: "portal", name: "OIDC_CLIENT_ID" },
+          { kind: "env-absent", service: "core", name: "OIDC_CLIENT_ID" },
         ],
       },
     },
@@ -233,14 +365,14 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   },
   {
     name: "OIDC_CLIENT_SECRET",
-    service: "portal",
+    service: "core",
     required: { when: { kind: "service-absent", service: "auth" } },
     description:
       "Client secret issued by an external identity provider; the built-in auth broker mints its own instead.",
   },
   {
     name: "PORTAL_EXPECTED_TEAM_ID",
-    service: "portal",
+    service: "core",
     required: {
       when: {
         kind: "all",
@@ -248,7 +380,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
           { kind: "service-absent", service: "auth" },
           {
             kind: "env-all-absent",
-            service: "portal",
+            service: "core",
             names: ["OIDC_ALLOWED_EMAILS", "OIDC_ALLOWED_EMAIL_DOMAIN", "PORTAL_EXPECTED_TEAM_ID"],
           },
         ],
@@ -258,45 +390,10 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   },
   {
     name: "PORTAL_SESSION_SECRET",
-    service: "portal",
+    service: "core",
     required: true,
     description: "Cookie-signing secret for portal sessions.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "portal",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "PORTAL_IDENTITY_SECRET",
-    service: "portal",
-    required: true,
-    description: "Signing key shared with core for portal-bound user identity.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "PORTAL_IDENTITY_SECRET",
-    service: "web-ui",
-    required: true,
-    description: "Signing key shared with core for portal-bound user identity.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "PORTAL_IDENTITY_SECRET",
-    service: "admin",
-    required: true,
-    description: "Signing key shared with core for portal-bound user identity.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "auth",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "AUTH_SIGNING_JWK",
@@ -304,7 +401,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     required: true,
     description:
       "P-256 private JSON Web Key the broker signs id_tokens with; the portal verifies it through the broker's JWKS.",
-    generate: MINT_JWK,
+    mint: "jwk",
   },
   {
     name: "AUTH_TOKEN_SECRET",
@@ -312,18 +409,18 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     required: true,
     description:
       "Key the broker seals sign-in links, authorization codes, and access tokens with; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "AUTH_CLIENT_SECRET",
     service: "auth",
     required: true,
     description: "Client secret the portal presents to the built-in auth broker; the CLI generates it for both sides.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "AUTH_CLIENT_SECRET",
-    service: "portal",
+    service: "core",
     envName: "OIDC_CLIENT_SECRET",
     required: { when: { kind: "service-enabled", service: "auth" } },
     description: "Client secret the portal presents to the built-in auth broker.",
@@ -350,7 +447,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   },
   {
     name: "AUTH_ALLOWED_EMAILS",
-    service: "portal",
+    service: "core",
     envName: "OIDC_ALLOWED_EMAILS",
     required: {
       when: {
@@ -364,44 +461,86 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     description: "Email addresses allowed to sign in; the portal enforces the same list the broker does.",
   },
   {
+    name: "AUTH_PASSWORD_USERS",
+    service: "auth",
+    required: false,
+    description:
+      "Optional <email>:<scrypt-hash> entries that may sign in with a password while email or an identity provider is still being set up; each address must also be allowed to sign in.",
+  },
+  {
     name: "AUTH_EMAIL_FROM",
     service: "auth",
-    required: true,
-    description: 'Verified sender for sign-in links, e.g. "Acme <no-reply@acme.com>".',
+    required: false,
+    description: 'Verified sender for sign-in links and external-user invitations, e.g. "Acme <no-reply@acme.com>".',
+  },
+  {
+    name: "AUTH_EMAIL_FROM",
+    service: "core",
+    required: false,
+    description:
+      "Sender for external-user invitations sent from the Users settings page or by chatting with QM; the same verified sender the sign-in broker uses.",
   },
   {
     name: "RESEND_API_KEY",
     service: "auth",
-    required: { when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "resend" } },
-    description: "Resend API key used to deliver sign-in links.",
+    required: {
+      when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "resend" },
+      optional: true,
+    },
+    description: "Resend API key used to deliver sign-in links and external-user invitations.",
+  },
+  {
+    name: "RESEND_API_KEY",
+    service: "core",
+    required: false,
+    description:
+      "Lets core email invitations to external users, added from the Users settings page or by chatting with QM, through Resend.",
   },
   {
     name: "SMTP_HOST",
     service: "auth",
-    required: { when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" } },
+    required: {
+      when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" },
+      optional: true,
+    },
     description: "SMTP relay hostname used to deliver sign-in links.",
   },
   {
     name: "SMTP_USERNAME",
     service: "auth",
-    required: { when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" } },
+    required: {
+      when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" },
+      optional: true,
+    },
     description: "SMTP username for the sign-in-link relay.",
   },
   {
     name: "SMTP_PASSWORD",
     service: "auth",
-    required: { when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" } },
+    required: {
+      when: { kind: "env-equals", service: "auth", name: "AUTH_EMAIL_TRANSPORT", value: "smtp" },
+      optional: true,
+    },
     description: "SMTP password for the sign-in-link relay.",
   },
 ];
 
 function conditionMatches(config: QmConfig, condition: SecretCondition): boolean {
+  if (condition.kind === "background-work-control")
+    return config.target === "aws" && config.aws?.backgroundWorkControl === true;
+  if (condition.kind === "sandbox-backend") {
+    const backend =
+      config.env.core?.SANDBOX_BACKEND ??
+      config.sandbox?.backend ??
+      targetEnvDefault(config, "core", "SANDBOX_BACKEND");
+    return backend?.trim() === condition.backend;
+  }
   if (condition.kind === "service-enabled") return config.services.includes(condition.service);
   if (condition.kind === "service-absent") return !config.services.includes(condition.service);
   if (condition.kind === "all") return condition.conditions.every((nested) => conditionMatches(config, nested));
   if (condition.kind === "any") return condition.conditions.some((nested) => conditionMatches(config, nested));
   if (condition.kind === "target") return config.target === condition.target;
-  if (condition.kind === "model-provider") return config.modelProvider === condition.provider;
+  if (condition.kind === "model-provider") return effectiveModelProvider(config) === condition.provider;
   if (condition.kind === "env-all-absent") {
     return condition.names.every((name) => !config.env[condition.service]?.[name]?.trim());
   }
@@ -410,7 +549,6 @@ function conditionMatches(config: QmConfig, condition: SecretCondition): boolean
   )?.trim();
   if (condition.kind === "env-absent") return !value;
   if (condition.kind === "env-present") return Boolean(value);
-  if (condition.kind === "env-in") return value !== undefined && condition.values.includes(value);
   return value === condition.value;
 }
 
@@ -420,8 +558,18 @@ function targetEnvDefault(config: QmConfig, service: string, name: string): stri
 
 function requirementFor(config: QmConfig, spec: SecretSpec): boolean | null {
   if (typeof spec.required === "boolean") return spec.required;
-  if (conditionMatches(config, spec.required.when)) return true;
+  if (conditionMatches(config, spec.required.when)) return !spec.required.optional;
   return spec.required.optionalOtherwise ? false : null;
+}
+
+export function emailSecretNames(config: QmConfig): string[] {
+  if (!config.services.includes("auth")) return [];
+  return [
+    "AUTH_EMAIL_FROM",
+    ...(config.env.auth?.AUTH_EMAIL_TRANSPORT?.trim() === "smtp"
+      ? ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"]
+      : ["RESEND_API_KEY"]),
+  ];
 }
 
 export function computedSecrets(config: QmConfig): ComputedSecret[] {
@@ -446,13 +594,15 @@ export function computedSecrets(config: QmConfig): ComputedSecret[] {
       description: spec.description,
       required,
       ...(spec.generate ? { generate: spec.generate } : {}),
-      managedBy: spec.managedBy ?? "operator",
+      ...(spec.mint ? { mint: spec.mint } : {}),
+      managedBy: managedByFor(spec, config.target),
       ...(spec.envName ? { aliases: [{ service: spec.service, name: spec.envName }] } : {}),
     });
   }
   for (const plugin of config.plugins) {
     const signing = byName.get("CORE_SIGNING_SECRET");
-    if (signing && !signing.services.includes(plugin.name)) signing.services.push(plugin.name);
+    if (plugin.coreAccess !== false && signing && !signing.services.includes(plugin.name))
+      signing.services.push(plugin.name);
     for (const spec of plugin.secrets ?? []) {
       const required = spec.required !== false;
       const current = byName.get(spec.name);
@@ -507,7 +657,10 @@ export function computedSecrets(config: QmConfig): ComputedSecret[] {
       });
     }
   }
-  return [...byName.values()]
+  const control = byName.get("DEPLOYMENT_CONTROL_SECRET");
+  if (control && (control.services.some((service) => service !== "core") || control.aliases?.length))
+    throw new Error("DEPLOYMENT_CONTROL_SECRET must be delivered only to core under its original name");
+  const secrets = [...byName.values()]
     .map((secret) => ({
       ...secret,
       services: [...secret.services].sort(),
@@ -520,6 +673,25 @@ export function computedSecrets(config: QmConfig): ComputedSecret[] {
         : {}),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  return secrets;
+}
+
+export function validatedSecrets(config: QmConfig): ComputedSecret[] {
+  const secrets = computedSecrets(config);
+  const delivered = new Map<string, string>();
+  for (const secret of secrets) {
+    for (const [workload, names] of secretDestinations(secret)) {
+      for (const name of names) {
+        const key = `${workload}:${name}`;
+        const prior = delivered.get(key);
+        if (prior !== undefined && prior !== secret.name) {
+          throw new Error(`${workload} would receive env ${name} from both ${prior} and ${secret.name}`);
+        }
+        delivered.set(key, secret.name);
+      }
+    }
+  }
+  return secrets;
 }
 
 export function secretDestinations(
@@ -532,11 +704,10 @@ export function secretDestinations(
   };
   for (const service of secret.services) {
     if (service === "sandbox") add("core", `FLY_RESIDENT_ENV_${secret.name}`);
-    else if (isVirtualService(service)) add("core", secret.name);
-    else add(service, secret.name);
+    else add(serviceHost(service), secret.name);
   }
   for (const alias of secret.aliases ?? []) {
-    add(isVirtualService(alias.service) ? "core" : alias.service, alias.name);
+    add(serviceHost(alias.service), alias.name);
   }
   if (secret.name === "CORE_SIGNING_SECRET") {
     for (const plugin of pluginNames) add(plugin, secret.name);
@@ -549,7 +720,7 @@ export function runtimeSecretNames(
   secret: ComputedSecret,
   pluginNames: readonly string[] = [],
 ): string[] {
-  return [...(secretDestinations(secret, pluginNames).get(workload) ?? [])];
+  return [...(secretDestinations(secret, pluginNames).get(serviceHost(workload)) ?? [])];
 }
 
 export function secretsForService(
@@ -557,7 +728,24 @@ export function secretsForService(
   service: string,
   pluginNames: readonly string[] = [],
 ): ComputedSecret[] {
-  return computedSecrets(config).filter((secret) => secretDestinations(secret, pluginNames).has(service));
+  return computedSecrets(config).filter((secret) => secretDestinations(secret, pluginNames).has(serviceHost(service)));
+}
+
+export function serviceSecretLookup(
+  config: QmConfig,
+  service: DeclaredServiceName,
+  values: ReadonlyMap<string, string>,
+): (name: string) => string | undefined {
+  let secrets: ComputedSecret[] | undefined;
+  return (name) => {
+    let value = config.env[service]?.[name];
+    for (const secret of (secrets ??= validatedSecrets(config))) {
+      if (!runtimeSecretNames(service, secret).includes(name)) continue;
+      const supplied = deploymentSecretValue(secret.name, values.get(secret.name));
+      if (supplied !== undefined) value = supplied;
+    }
+    return value;
+  };
 }
 
 function requiresOtherEmailTransport(config: QmConfig, condition: SecretCondition): boolean {
@@ -572,6 +760,8 @@ function requiresOtherEmailTransport(config: QmConfig, condition: SecretConditio
 }
 
 function conditionClause(condition: SecretCondition): string {
+  if (condition.kind === "background-work-control") return "aws.backgroundWorkControl is enabled";
+  if (condition.kind === "sandbox-backend") return `SANDBOX_BACKEND selects ${condition.backend}`;
   if (condition.kind === "service-enabled") return `the ${condition.service} service is enabled`;
   if (condition.kind === "service-absent") return `the ${condition.service} service is not enabled`;
   if (condition.kind === "all") return condition.conditions.map(conditionClause).join(" and ");
@@ -581,19 +771,14 @@ function conditionClause(condition: SecretCondition): string {
     return `none of env.${condition.service}.{${condition.names.join(", ")}} are set`;
   if (condition.kind === "env-absent") return `env.${condition.service}.${condition.name} is not set`;
   if (condition.kind === "env-present") return `env.${condition.service}.${condition.name} is set`;
-  if (condition.kind === "env-in")
-    return `env.${condition.service}.${condition.name} is one of ${condition.values.map((value) => JSON.stringify(value)).join(", ")}`;
   if (condition.kind === "model-provider") return `modelProvider is ${JSON.stringify(condition.provider)}`;
   return `env.${condition.service}.${condition.name} is ${JSON.stringify(condition.value)}`;
 }
 
-export function renderEnvExample(config: QmConfig): string {
-  const generate = (command: string): string =>
-    command
-      .replace("<sandbox-app>", config.sandbox?.app ?? "<sandbox-app>")
-      .replace("<fly-org>", config.flyOrg ?? "<fly-org>");
+export function renderEnvExample(config: QmConfig, mint = false): string {
+  const generate = (command: string): string => command.replace("<fly-org>", config.flyOrg ?? "<fly-org>");
   const lines = [
-    "# Secret values for this deployment. This file holds names only; copy it to .env and fill in",
+    `# Secret values for this deployment. ${mint ? "Local signing keys were generated; fill in the blanks" : "This file holds names only; copy it to .env and fill in"}`,
     "# the values. .env is gitignored. `qm secrets push` transfers values without persisting",
     "# or printing them.",
     "",
@@ -604,9 +789,11 @@ export function renderEnvExample(config: QmConfig): string {
       ...new Set([...secret.services, ...(secret.aliases ?? []).map((alias) => alias.service)]),
     ].sort();
     lines.push(`# ${secret.description} (${consumers.join(", ")})`);
-    if (secret.generate) lines.push(`# Generate with: ${generate(secret.generate)}`);
-    if (secret.managedBy === "terraform") lines.push(`# ${secret.name}=  # populated by Terraform`);
-    else if (secret.required) lines.push(`${secret.name}=`);
+    const hint = generateHint(secret);
+    if (hint) lines.push(`# Generate with: ${generate(hint)}`);
+    if (secret.managedBy === "render") lines.push(`# ${secret.name}=  # supplied by qm up on Render`);
+    else if (secret.managedBy === "terraform") lines.push(`# ${secret.name}=  # populated by Terraform`);
+    else if (secret.required) lines.push(`${secret.name}=${(mint && mintLocalSecret(secret)) || ""}`);
     else lines.push(`# ${secret.name}=  # optional`);
     lines.push("");
   }
@@ -624,8 +811,13 @@ export function renderEnvExample(config: QmConfig): string {
     ];
     lines.push(`# ${spec.description} (${spec.service})`);
     lines.push(`# Needed when ${clauses.join(" and ")}${spec.required === false ? " (optional even then)" : ""}.`);
-    if (spec.generate) lines.push(`# Generate with: ${generate(spec.generate)}`);
-    lines.push(spec.managedBy === "terraform" ? `# ${spec.name}=  # populated by Terraform` : `# ${spec.name}=`);
+    const hint = generateHint(spec);
+    if (hint) lines.push(`# Generate with: ${generate(hint)}`);
+    lines.push(
+      managedByFor(spec, config.target) === "terraform"
+        ? `# ${spec.name}=  # populated by Terraform`
+        : `# ${spec.name}=`,
+    );
     lines.push("");
   }
   return `${lines.join("\n").trimEnd()}\n`;

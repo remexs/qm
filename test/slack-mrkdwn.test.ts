@@ -2,26 +2,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   decodeSlackEntities,
-  stripMention,
   toSlackMrkdwn,
   slackSectionBlocks,
-  resolveMentionsInText,
   neutralizeMassMentions,
+  neutralizeMentions,
+  wireMentionKeys,
   setMentionIndex,
   inlineCode,
 } from "../src/slack/lib.ts";
+import { mentionedUserIds, resolveMentions } from "../src/slack/mrkdwn.ts";
 
-test("inlineCode clamps long text and neutralizes backticks", () => {
-  const clamped = inlineCode("`echo hi`" + "y".repeat(60000));
-  assert.ok(clamped.length <= 2005, `clamped to ${clamped.length} chars`);
-  assert.match(clamped, /^`'echo hi'/);
-  assert.match(clamped, /\.\.\.`$/);
+test("inlineCode neutralizes backticks and keeps the text whole", () => {
+  assert.equal(inlineCode("`echo hi`" + "y".repeat(3)), "`'echo hi'yyy`");
 });
 
-test("decodeSlackEntities / stripMention", () => {
+test("decodeSlackEntities", () => {
   assert.equal(decodeSlackEntities("echo a &gt; b &amp;&amp; c"), "echo a > b && c");
-  assert.equal(stripMention("<@BOT> hello", "BOT"), "hello");
-  assert.equal(stripMention("<@BOT>", "BOT"), "");
 });
 
 test("toSlackMrkdwn: bold uses single * (the screenshot bug: **x** rendered literally)", () => {
@@ -44,6 +40,11 @@ test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("see [GitHub](https://github.com)"), "see <https://github.com|GitHub>");
   assert.equal(toSlackMrkdwn("[plain](https://x.io)"), "<https://x.io|plain>");
   assert.equal(toSlackMrkdwn("![alt](https://x.io/a.png)"), "<https://x.io/a.png|alt>");
+  assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
+  assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
+  assert.equal(toSlackMrkdwn("\\[not a link](https://x.io)"), "\\[not a link](<https://x.io>)");
+  assert.equal(toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1)"), "<https://x.io/1|[qm] fix>");
+  assert.equal(toSlackMrkdwn("[[qm] fix](https://x.io/2)"), "<https://x.io/2|[qm] fix>");
 });
 
 test("toSlackMrkdwn: bold-wrapped bare URL keeps the * outside the link (the device-code bug)", () => {
@@ -135,16 +136,6 @@ test("slackSectionBlocks splits long replies below Slack's section limit", () =>
   assert.ok(blocks.every((block) => (block.text as { text: string }).text.length <= 2_900));
 });
 
-test("resolveMentionsInText: plain, labeled, unknown, multiple", () => {
-  const lookup = (id: string): string | undefined => ({ U1: "jordan", U2: "avery" })[id];
-  assert.equal(resolveMentionsInText("hey <@U1>", lookup), "hey @jordan");
-  assert.equal(resolveMentionsInText("hey <@U1|Jordan Label>", lookup), "hey @Jordan Label");
-  assert.equal(resolveMentionsInText("ping <@U9>", lookup), "ping @U9");
-  assert.equal(resolveMentionsInText("ping <@U9|Nobody>", lookup), "ping @Nobody");
-  assert.equal(resolveMentionsInText("<@U1> and <@U2> and <@U3>", lookup), "@jordan and @avery and @U3");
-  assert.equal(resolveMentionsInText("no mentions", lookup), "no mentions");
-});
-
 test("toSlackMrkdwn disarms encoded mass mentions outside code, leaves real mentions alone", () => {
   assert.equal(
     toSlackMrkdwn("ping <!here> and <!channel|channel> and <!EVERYONE>"),
@@ -172,16 +163,16 @@ test("armUserMentions: plain @name arms to <@id> via toSlackMrkdwn", () => {
   setMentionIndex(
     new Map([
       ["ankit", "U111"],
-      ["regan", "U222"],
-      ["regan bell", "U222"],
+      ["alex", "U222"],
+      ["alex morgan", "U222"],
       ["ren", "U888"],
       ["renée", "U999"],
     ]),
   );
   try {
     assert.equal(toSlackMrkdwn("thanks @ankit!"), "thanks <@U111>!");
-    assert.equal(toSlackMrkdwn("@Regan Bell said so"), "<@U222> said so");
-    assert.equal(toSlackMrkdwn("cc @regan can you look"), "cc <@U222> can you look");
+    assert.equal(toSlackMrkdwn("@Alex Morgan said so"), "<@U222> said so");
+    assert.equal(toSlackMrkdwn("cc @alex can you look"), "cc <@U222> can you look");
     assert.equal(toSlackMrkdwn("ping @unknown-person"), "ping @unknown-person");
     assert.equal(toSlackMrkdwn("email me a@ankit.com"), "email me a@ankit.com");
     assert.equal(toSlackMrkdwn("`@ankit` and ```\n@ankit\n```"), "`@ankit` and ```\n@ankit\n```");
@@ -207,4 +198,118 @@ test("armUserMentions: reserved broadcast names never arm", () => {
   } finally {
     setMentionIndex(new Map());
   }
+});
+
+test("tilde fences are stashed like backtick fences, contents unconverted", () => {
+  assert.equal(toSlackMrkdwn("~~~\n**not bold** [x](y)\n~~~"), "```\n**not bold** [x](y)\n```");
+  assert.equal(toSlackMrkdwn("~~~python\nprint('hi')\n~~~"), "```python\nprint('hi')\n```");
+});
+
+test("a tilde fence quoting backtick fences is kept verbatim", () => {
+  const md = "~~~\nUse ```bash\nls\n``` to fence\n~~~";
+  assert.equal(toSlackMrkdwn(md), md);
+});
+
+test("strikethrough tildes are not mistaken for fences", () => {
+  assert.equal(toSlackMrkdwn("~~gone~~ stays strike"), "~gone~ stays strike");
+});
+
+test("a reformatted table too big for one section is chunked without splitting the fence open", () => {
+  const rows = Array.from({ length: 200 }, (_, i) => `| cell ${i} | ${"x".repeat(30)} |`).join("\n");
+  const md = "| head | data |\n|---|---|\n" + rows;
+  const blocks = slackSectionBlocks(toSlackMrkdwn(md));
+  assert.ok(blocks.length > 1, "the table spans several sections");
+  for (const b of blocks) {
+    const t = (b as { text: { text: string } }).text.text;
+    assert.ok(t.length <= 2_900);
+    assert.equal(
+      (t.match(/```/g) ?? []).length % 2,
+      0,
+      `section leaves a fence dangling: ${JSON.stringify(t.slice(0, 60))}`,
+    );
+  }
+});
+
+test("pathological tilde inputs stay linear-time and unmangled", () => {
+  const unclosed = "~~~x\n".repeat(8_000);
+  const t0 = performance.now();
+  const out = toSlackMrkdwn(unclosed);
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 1_000, `pathological input took ${Math.round(elapsed)}ms`);
+  assert.equal(out, unclosed, "openers with no closer anywhere stay verbatim");
+
+  const many = Array.from({ length: 500 }, (_, i) => `~~~\nblock ${i} **kept**\n~~~`).join("\n\n");
+  const converted = toSlackMrkdwn(many);
+  assert.ok(!converted.includes("~~~"), "every closed tilde fence converts");
+  assert.ok(converted.includes("block 499 **kept**"), "fence bodies are untouched");
+});
+
+test("an unclosed backtick fence after a tilde fence leaves the tail verbatim", () => {
+  assert.equal(toSlackMrkdwn("~~~\na\n~~~\nthen ``` dangling"), "```\na\n```\nthen ``` dangling");
+});
+
+test("wire mentions can be disarmed wholesale or only for the identities another author wrote", () => {
+  const text = "hey <@U1|ada> and <@U2>, <!here> <!channel|channel> <!subteam^S9|@eng> <!subteam^S8>";
+  assert.equal(neutralizeMentions(text), "hey @ada and @U2, @\u200bhere @\u200bchannel @eng @S8");
+  assert.deepEqual([...wireMentionKeys("<@U1|ada> <!HERE> <!subteam^S9|@eng> <@U1>")], ["@u1", "!here", "!subteam^s9"]);
+  assert.deepEqual(mentionedUserIds("<@U1> <@W2|x> <@B3> <@u4_x> <!here>"), ["U1", "W2", "B3", "u4_x"]);
+  assert.equal(
+    neutralizeMentions(text, wireMentionKeys("<@U2> <!here>")),
+    "hey <@U1|ada> and @U2, @\u200bhere <!channel|channel> <!subteam^S9|@eng> <!subteam^S8>",
+  );
+});
+
+test("a label-less wire mention is disarmed to the person's name when the directory knows it", () => {
+  setMentionIndex(new Map([["ada", "U1"]]));
+  try {
+    assert.equal(neutralizeMentions("hi <@U1> and <@U2>"), "hi @ada and @U2");
+  } finally {
+    setMentionIndex(new Map());
+  }
+});
+
+test("pathological inline markdown and mention floods stay linear-time", () => {
+  const brackets = ["[".repeat(60_000), "\\[".repeat(60_000), "[\\]".repeat(60_000), "[a]".repeat(60_000)];
+  const untouched = [...brackets, "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
+  const heading = "#\tx" + "\t".repeat(60_000) + "\tx\n";
+  const started = performance.now();
+  for (const text of untouched) assert.equal(toSlackMrkdwn(text), text);
+  const forged = Array.from({ length: 40 }, (_, i) => "`" + `\u0000${i}\u0000`.repeat(2) + "`").join(" ");
+  assert.equal(toSlackMrkdwn(forged), forged.replaceAll("\u0000", ""));
+  assert.equal(toSlackMrkdwn(heading), `*${heading.slice(2, -1)}*\n`);
+  assert.equal(neutralizeMentions("<@UU|".repeat(12_000)), `${"@UU".repeat(11_999)}<@UU|`);
+  assert.equal(neutralizeMassMentions("<!here|".repeat(8_000)), `${"@\u200bhere".repeat(7_999)}<!here|`);
+  assert.equal(resolveMentions("<@U1|".repeat(12_000), new Map([["U1", "ann"]])), `${"@ann".repeat(11_999)}<@U1|`);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `pathological inline markdown took ${Math.round(elapsed)}ms`);
+});
+
+test("a mention token nested inside another token's label cannot re-form a live mention", () => {
+  assert.equal(toSlackMrkdwn("<!here|<!channel>>"), "@\u200bhere@\u200bchannel>");
+  assert.equal(neutralizeMassMentions("<!channel|<!here|x>>"), "@\u200bchannel@\u200bhere>");
+  assert.equal(neutralizeMentions("<@U123|<@U456>>"), "@U123@U456>");
+  assert.equal(neutralizeMentions("<<@U123>> <<@U4|x>>"), "@U123> @x>");
+  assert.equal(toSlackMrkdwn("<<!channel>>"), "@\u200bchannel>");
+  assert.equal(neutralizeMentions("<<<<<".repeat(5_000) + "<@U9>"), "@U9", "an opener run is consumed whole");
+  assert.equal(
+    neutralizeMassMentions("<!heresy> <!here|label <!date^1^{date}|then>"),
+    "<!heresy> @\u200bhere<!date^1^{date}|then>",
+  );
+});
+
+test("toSlackMrkdwn: a link label never swallows an earlier bracket, and closing hashes leave headings", () => {
+  assert.equal(toSlackMrkdwn("see [[x](http://a)"), "see [<http://a|x>");
+  assert.equal(toSlackMrkdwn("# Title ##"), "*Title*");
+  assert.equal(toSlackMrkdwn("## Sub ## "), "*Sub*");
+  assert.equal(toSlackMrkdwn("# C#"), "*C#*");
+});
+
+test("bare URL tail trimming stays linear-time on a flood of closing brackets", () => {
+  const flood = `see http://x.y/a${")".repeat(20_000)}`;
+  const started = performance.now();
+  const out = toSlackMrkdwn(flood);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `bracket flood took ${Math.round(elapsed)}ms`);
+  assert.equal(out, `see <http://x.y/a>${")".repeat(20_000)}`);
+  assert.equal(toSlackMrkdwn("(see http://x.y/a(b)) ok"), "(see <http://x.y/a(b)>) ok");
 });

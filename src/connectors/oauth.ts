@@ -1,11 +1,16 @@
 import type { OAuthToken, OAuthRefresh } from "../credentials/keychain.ts";
 import { createEnvSecretSource, type SecretSource } from "../credentials/secret-source.ts";
-import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { decodeJwt } from "jose";
-import { mintSignedPayload, verifySignedPayload } from "../auth/signed-token.ts";
-import { swallow } from "../util/errors.ts";
+import { reportFailureAs, swallow } from "../util/errors.ts";
+import { isObj } from "../util/objects.ts";
+import { perTenant } from "../tenants/cache.ts";
+import { publicFetch } from "../util/network.ts";
 
-export type AccountType = "default" | "personal" | "company";
+export const ACCOUNT_TYPES = ["default", "personal", "company"] as const;
+export type AccountType = (typeof ACCOUNT_TYPES)[number];
+export const isAccountType = (value: unknown): value is AccountType =>
+  typeof value === "string" && (ACCOUNT_TYPES as readonly string[]).includes(value);
 
 export function generateCodeVerifier(): string {
   return randomBytes(32).toString("base64url");
@@ -38,6 +43,7 @@ type OAuthExchangeAdapter = (
 type OAuthRefreshAdapter = (args: OAuthAdapterArgs & { token: OAuthToken }) => Promise<OAuthToken>;
 
 export interface OAuthProviderConfig {
+  label: string;
   hosts: string[];
   authUrl: string;
   tokenUrl: string;
@@ -46,13 +52,14 @@ export interface OAuthProviderConfig {
   clientSecretEnv: string;
   redirectPath: string;
   consentMode: ConsentMode;
-  egressRule: string[];
+  hostedDomainEnv?: string;
   setupGuide: OAuthSetupGuide;
   scopeParam?: string;
   authParams?: Record<string, string>;
   exchange?: OAuthExchangeAdapter;
   refresh?: OAuthRefreshAdapter | null;
   pkce?: boolean;
+  mcpLabel?: string;
 }
 
 export type FetchLike = (
@@ -64,9 +71,9 @@ export type FetchLike = (
   json(): Promise<unknown>;
 }>;
 
-const realFetch: FetchLike = (url, init) => fetch(url, init);
+const realFetch: FetchLike = (url, init) => publicFetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
 
-function parseScopes(raw: unknown): string[] | undefined {
+function grantedScopesOf(raw: unknown): string[] | undefined {
   if (Array.isArray(raw)) return raw.map(String);
   if (typeof raw === "string" && raw.trim()) return raw.trim().split(/\s+/);
   return undefined;
@@ -81,7 +88,7 @@ function toToken(
   const access = String(raw.access_token ?? "");
   const refresh = raw.refresh_token ? String(raw.refresh_token) : fallbackRefresh;
   const expiresIn = typeof raw.expires_in === "number" ? raw.expires_in : undefined;
-  const scopes = grantedScopes ?? parseScopes(raw.scope);
+  const scopes = grantedScopes ?? grantedScopesOf(raw.scope);
   return {
     accessToken: access,
     ...(refresh ? { refreshToken: refresh } : {}),
@@ -89,6 +96,22 @@ function toToken(
     ...(scopes ? { grantedScopes: scopes } : {}),
   };
 }
+
+function oauthErrorDetail(body: unknown): string {
+  if (!isObj(body)) return "";
+  const nested = isObj(body.error) ? body.error : undefined;
+  const code = nested ? (nested.code ?? nested.type) : body.error;
+  const description = nested ? nested.message : (body.error_description ?? body.reason);
+  return [code, description].filter((part): part is string => typeof part === "string" && part.length > 0).join(": ");
+}
+
+export async function oauthFailure(action: string, res: { status: number; json(): Promise<unknown> }): Promise<Error> {
+  const detail = oauthErrorDetail(await res.json().catch(() => undefined));
+  return new Error(`${action} failed (${res.status})${detail ? `: ${detail}` : ""}`);
+}
+
+const resourceBody = (p: OAuthProviderConfig): Record<string, string> =>
+  p.authParams?.resource ? { resource: p.authParams.resource } : {};
 
 function makeTokenAdapters(opts: {
   acceptJson?: boolean;
@@ -109,10 +132,10 @@ function makeTokenAdapters(opts: {
     ...(basic ? { authorization: `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString("base64")}` } : {}),
   });
   const clientBody = (client: ResolvedClient): Record<string, string> =>
-    basic ? { client_id: client.id } : { client_id: client.id, client_secret: client.secret };
+    basic || !client.secret ? { client_id: client.id } : { client_id: client.id, client_secret: client.secret };
   const checkErrorBody = (raw: Record<string, unknown>): void => {
     if (opts.rejectErrorBody && raw.error)
-      throw new Error(`${prefix}oauth error: ${String(raw.error_description ?? raw.error)}`);
+      throw new Error(`${prefix}oauth error: ${oauthErrorDetail(raw) || String(raw.error)}`);
   };
   return {
     async exchange({ provider, client, code, redirectUri, fetchImpl, now, codeVerifier }) {
@@ -125,9 +148,10 @@ function makeTokenAdapters(opts: {
           redirect_uri: redirectUri,
           ...clientBody(client),
           ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+          ...resourceBody(provider),
         }).toString(),
       });
-      if (!res.ok) throw new Error(`${prefix}token exchange failed (${res.status})`);
+      if (!res.ok) throw await oauthFailure(`${prefix}token exchange`, res);
       const raw = (await res.json()) as Record<string, unknown>;
       checkErrorBody(raw);
       return { hosts: provider.hosts, token: toToken(raw, undefined, now), raw };
@@ -140,9 +164,10 @@ function makeTokenAdapters(opts: {
           grant_type: "refresh_token",
           refresh_token: token.refreshToken ?? "",
           ...clientBody(client),
+          ...resourceBody(provider),
         }).toString(),
       });
-      if (!res.ok) throw new Error(`${prefix}token refresh failed (${res.status})`);
+      if (!res.ok) throw await oauthFailure(`${prefix}token refresh`, res);
       const raw = (await res.json()) as Record<string, unknown>;
       checkErrorBody(raw);
       return toToken(raw, token.refreshToken, now, token.grantedScopes);
@@ -177,6 +202,8 @@ const github = makeTokenAdapters({ acceptJson: true, rejectErrorBody: true, labe
 
 const x = makeTokenAdapters({ acceptJson: true, rejectErrorBody: true, label: "x", clientAuth: "basic" });
 
+const zoom = makeTokenAdapters({ acceptJson: true, rejectErrorBody: true, label: "zoom", clientAuth: "basic" });
+
 const slackExchange: OAuthExchangeAdapter = async ({ provider, client, code, redirectUri, fetchImpl }) => {
   const res = await fetchImpl(provider.tokenUrl, {
     method: "POST",
@@ -188,13 +215,13 @@ const slackExchange: OAuthExchangeAdapter = async ({ provider, client, code, red
       client_secret: client.secret,
     }).toString(),
   });
-  if (!res.ok) throw new Error(`slack token exchange failed (${res.status})`);
+  if (!res.ok) throw await oauthFailure("slack token exchange", res);
   const raw = (await res.json()) as Record<string, unknown>;
   if (raw.ok !== true) throw new Error(`slack oauth error: ${String(raw.error ?? "unknown")}`);
   const authedUser = (raw.authed_user ?? {}) as Record<string, unknown>;
   const access = String(authedUser.access_token ?? raw.access_token ?? "");
   if (!access) throw new Error("slack oauth returned no usable token (no user or bot token granted)");
-  const grantedScopes = parseScopes(authedUser.scope) ?? parseScopes(raw.scope);
+  const grantedScopes = grantedScopesOf(authedUser.scope) ?? grantedScopesOf(raw.scope);
   return { hosts: provider.hosts, token: { accessToken: access, ...(grantedScopes ? { grantedScopes } : {}) } };
 };
 
@@ -205,7 +232,7 @@ const notionExchange: OAuthExchangeAdapter = async ({ provider, client, code, re
     headers: { "content-type": "application/json", authorization: `Basic ${basic}` },
     body: JSON.stringify({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
   });
-  if (!res.ok) throw new Error(`notion token exchange failed (${res.status})`);
+  if (!res.ok) throw await oauthFailure("notion token exchange", res);
   const raw = (await res.json()) as Record<string, unknown>;
   const access = String(raw.access_token ?? "");
   if (!access) throw new Error("notion token exchange returned no access_token");
@@ -214,6 +241,7 @@ const notionExchange: OAuthExchangeAdapter = async ({ provider, client, code, re
 
 export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   google: {
+    label: "Google",
     hosts: [
       "gmail.googleapis.com",
       "www.googleapis.com",
@@ -234,17 +262,9 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     ],
     clientIdEnv: "GOOGLE_OAUTH_CLIENT_ID",
     clientSecretEnv: "GOOGLE_OAUTH_CLIENT_SECRET",
+    hostedDomainEnv: "GOOGLE_WORKSPACE_DOMAIN",
     redirectPath: "google/callback",
     consentMode: "standard",
-    egressRule: [
-      "gmail.googleapis.com",
-      "www.googleapis.com",
-      "sheets.googleapis.com",
-      "docs.googleapis.com",
-      "slides.googleapis.com",
-      "oauth2.googleapis.com",
-      "accounts.google.com",
-    ],
     authParams: { access_type: "offline", prompt: "consent" },
     exchange: googleExchange,
     setupGuide: {
@@ -255,22 +275,50 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
         "Add the redirect URI shown below to 'Authorized redirect URIs' on YOUR client.",
         "Enable the Gmail, Calendar, Drive, Sheets, Docs, Slides, and Tasks APIs for the project.",
         "Choose admin-consent (domain-wide) vs per-user consent on the OAuth consent screen.",
-        "Paste the Client ID + Client secret below; we validate by dry-running the consent URL.",
+        "Paste the Client ID + Client secret below.",
       ],
       scopesRationale:
         "gmail.modify/calendar/drive/spreadsheets/tasks back the Google Workspace skills; openid+email identify the account.",
     },
   },
 
+  microsoft: {
+    label: "Microsoft 365",
+    hosts: ["graph.microsoft.com"],
+    authUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    scopes: ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Files.ReadWrite.All"],
+    clientIdEnv: "MICROSOFT_OAUTH_CLIENT_ID",
+    clientSecretEnv: "MICROSOFT_OAUTH_CLIENT_SECRET",
+    redirectPath: "microsoft/callback",
+    consentMode: "standard",
+    setupGuide: {
+      console: "Microsoft Entra admin center → App registrations",
+      url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+      steps: [
+        "Open the app registration people sign in with (or create a Web app registration).",
+        "Under Authentication, add the redirect URI shown below as a Web redirect URI.",
+        "Under API permissions, add the Microsoft Graph delegated permissions offline_access, User.Read, Mail.ReadWrite, Mail.Send and Files.ReadWrite.All.",
+        "Choose Grant admin consent so people connect at sign-in without a consent prompt.",
+        "Under Certificates & secrets, create a client secret, then paste the Application (client) ID + secret below.",
+      ],
+      scopesRationale:
+        "Mail.ReadWrite/Mail.Send back Outlook mail, Files.ReadWrite.All backs OneDrive and SharePoint files, offline_access keeps the connection after the session ends.",
+    },
+  },
+
   slack: {
+    label: "Slack",
     hosts: ["slack.com"],
     authUrl: "https://slack.com/oauth/v2/authorize",
     tokenUrl: "https://slack.com/api/oauth.v2.access",
     scopes: [
       "users:read",
       "channels:read",
+      "channels:write",
       "channels:history",
       "groups:read",
+      "groups:write",
       "groups:history",
       "im:read",
       "im:write",
@@ -279,6 +327,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
       "mpim:write",
       "mpim:history",
       "chat:write",
+      "files:write",
       "canvases:read",
       "canvases:write",
       "search:read",
@@ -289,7 +338,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "SLACK_OAUTH_CLIENT_SECRET",
     redirectPath: "slack/callback",
     consentMode: "standard",
-    egressRule: ["slack.com"],
     scopeParam: "user_scope",
     exchange: slackExchange,
     refresh: null,
@@ -304,11 +352,12 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
         "Paste the Client ID + Client secret below.",
       ],
       scopesRationale:
-        "User-token scopes let the agent read/post, search, and edit canvases as the connecting user, not a bot.",
+        "As the connecting user, the agent can read, post, search, edit canvases, and create and manage public and private channels.",
     },
   },
 
   notion: {
+    label: "Notion",
     hosts: ["api.notion.com"],
     authUrl: "https://api.notion.com/v1/oauth/authorize",
     tokenUrl: "https://api.notion.com/v1/oauth/token",
@@ -317,7 +366,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "NOTION_OAUTH_CLIENT_SECRET",
     redirectPath: "notion/callback",
     consentMode: "standard",
-    egressRule: ["api.notion.com"],
     authParams: { owner: "user" },
     exchange: notionExchange,
     refresh: null,
@@ -335,6 +383,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 
   linear: {
+    label: "Linear",
     hosts: ["api.linear.app"],
     authUrl: "https://linear.app/oauth/authorize",
     tokenUrl: "https://api.linear.app/oauth/token",
@@ -343,8 +392,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "LINEAR_OAUTH_CLIENT_SECRET",
     redirectPath: "linear/callback",
     consentMode: "standard",
-    egressRule: ["api.linear.app"],
-    refresh: null,
     setupGuide: {
       console: "Linear → Settings → API → OAuth applications",
       url: "https://linear.app/settings/api/applications",
@@ -359,6 +406,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 
   dropbox: {
+    label: "Dropbox",
     hosts: ["api.dropboxapi.com", "content.dropboxapi.com"],
     authUrl: "https://www.dropbox.com/oauth2/authorize",
     tokenUrl: "https://api.dropboxapi.com/oauth2/token",
@@ -374,7 +422,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "DROPBOX_OAUTH_CLIENT_SECRET",
     redirectPath: "dropbox/callback",
     consentMode: "standard",
-    egressRule: ["api.dropboxapi.com", "content.dropboxapi.com", "www.dropbox.com"],
     authParams: { token_access_type: "offline" },
     setupGuide: {
       console: "Dropbox App Console → Create app",
@@ -391,6 +438,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 
   github: {
+    label: "GitHub",
     hosts: ["api.github.com"],
     authUrl: "https://github.com/login/oauth/authorize",
     tokenUrl: "https://github.com/login/oauth/access_token",
@@ -399,7 +447,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "GITHUB_OAUTH_CLIENT_SECRET",
     redirectPath: "github/callback",
     consentMode: "github_app",
-    egressRule: ["api.github.com", "github.com"],
     exchange: github.exchange,
     refresh: github.refresh,
     setupGuide: {
@@ -416,6 +463,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
   },
 
   x: {
+    label: "X",
     hosts: ["api.x.com"],
     authUrl: "https://x.com/i/oauth2/authorize",
     tokenUrl: "https://api.x.com/2/oauth2/token",
@@ -424,7 +472,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "X_OAUTH_CLIENT_SECRET",
     redirectPath: "x/callback",
     consentMode: "standard",
-    egressRule: ["api.x.com"],
     pkce: true,
     exchange: x.exchange,
     refresh: x.refresh,
@@ -441,7 +488,122 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
         "tweet.read/users.read back reads; tweet.write lets the connecting user post as themselves; offline.access issues a refresh token so the 2-hour access token renews.",
     },
   },
+
+  zoom: {
+    label: "Zoom",
+    hosts: ["api.zoom.us"],
+    authUrl: "https://zoom.us/oauth/authorize",
+    tokenUrl: "https://zoom.us/oauth/token",
+    scopes: [],
+    clientIdEnv: "ZOOM_OAUTH_CLIENT_ID",
+    clientSecretEnv: "ZOOM_OAUTH_CLIENT_SECRET",
+    redirectPath: "zoom/callback",
+    consentMode: "standard",
+    exchange: zoom.exchange,
+    refresh: zoom.refresh,
+    setupGuide: {
+      console: "Zoom App Marketplace → Develop → Build App → General app",
+      url: "https://marketplace.zoom.us/",
+      steps: [
+        "Create a General app and choose User-managed. Until it is published, only users in your Zoom account can connect it.",
+        "Add the redirect URI shown below as the OAuth redirect URL and to the OAuth allow list, with strict mode on.",
+        "Under Scopes, add meeting:read:meeting, meeting:read:list_meetings, meeting:write:meeting, meeting:update:meeting, meeting:delete:meeting, and user:read:user.",
+        "Paste the Client ID + Client secret below — the Development credentials unless the app is published.",
+      ],
+      scopesRationale:
+        "Zoom grants the scopes configured on the app rather than a requested list; the meeting scopes let the agent find, create, reschedule, and cancel meetings the connecting user hosts or schedules, and user:read:user reads their Zoom profile and timezone.",
+    },
+  },
 };
+
+export function keychainRowPath(provider: string): string {
+  return `/keychain/${encodeURIComponent(provider)}`;
+}
+
+export function oauthCallbackUrl(base: string, provider: string): string {
+  return `${base.replace(/\/$/, "")}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`;
+}
+
+export const CONNECTOR_HOSTS: readonly string[] = Object.values(PROVIDERS).flatMap((p) => p.hosts);
+
+export interface PublicOAuthClient {
+  name: string;
+  host: string;
+  authUrl: string;
+  tokenUrl: string;
+  scopes: string[];
+  clientId: string;
+  resource?: string;
+  label: string;
+}
+
+const PUBLIC_CLIENTS_TTL_MS = 5 * 60_000;
+let publicClientSource: (() => Promise<PublicOAuthClient[]>) | undefined;
+const publicOAuth = perTenant<{
+  clients: Map<string, PublicOAuthClient>;
+  providers: Map<string, OAuthProviderConfig>;
+  loadedAt: number;
+  loading?: Promise<void>;
+}>(() => ({ clients: new Map(), providers: new Map(), loadedAt: -Infinity }));
+
+export function setPublicOAuthClientSource(source: () => Promise<PublicOAuthClient[]>): void {
+  publicClientSource = source;
+}
+
+export async function publicOAuthClientsReady(): Promise<void> {
+  const state = publicOAuth();
+  const source = publicClientSource;
+  if (!source || Date.now() - state.loadedAt < PUBLIC_CLIENTS_TTL_MS) return;
+  state.loading ??= source()
+    .then(setPublicOAuthClients, reportFailureAs("oauth: load public clients", undefined))
+    .finally(() => {
+      state.loading = undefined;
+    });
+  await state.loading;
+}
+
+export function setPublicOAuthClients(clients: PublicOAuthClient[]): void {
+  const state = publicOAuth();
+  const { clients: publicClients, providers: publicProviders } = state;
+  state.loadedAt = Date.now();
+  publicClients.clear();
+  publicProviders.clear();
+  for (const c of clients) {
+    if (PROVIDERS[c.name]) continue;
+    publicClients.set(c.name, c);
+    publicProviders.set(c.name, {
+      label: c.label,
+      hosts: [c.host],
+      authUrl: c.authUrl,
+      tokenUrl: c.tokenUrl,
+      scopes: c.scopes,
+      clientIdEnv: "",
+      clientSecretEnv: "",
+      redirectPath: `${c.name}/callback`,
+      consentMode: "standard",
+      pkce: true,
+      mcpLabel: c.label,
+      ...(c.resource ? { authParams: { resource: c.resource } } : {}),
+      setupGuide: { console: "Admin → MCP servers", url: "", steps: [] },
+    });
+  }
+}
+
+export function oauthProviderEntries(): Array<[string, OAuthProviderConfig]> {
+  return [...Object.entries(PROVIDERS), ...publicOAuth().providers.entries()];
+}
+
+export function oauthProvider(name: string): OAuthProviderConfig | undefined {
+  return PROVIDERS[name] ?? publicOAuth().providers.get(name);
+}
+
+export function withPublicOAuthClients(resolve: OAuthClientResolver): OAuthClientResolver {
+  return async (provider, ctx) => {
+    await publicOAuthClientsReady();
+    const c = publicOAuth().clients.get(provider);
+    return c ? { id: c.clientId, secret: "", clientRef: `public:${provider}` } : resolve(provider, ctx);
+  };
+}
 
 export interface ResolvedClient {
   id: string;
@@ -458,10 +620,12 @@ export function createSecretClientResolver(secrets: SecretSource = createEnvSecr
   return async (providerName) => {
     const p = PROVIDERS[providerName];
     if (!p) throw new Error(`unknown OAuth provider: ${providerName}`);
-    const id = await secrets.get(p.clientIdEnv);
-    const secret = await secrets.get(p.clientSecretEnv);
+    const [id, secret, hostedDomain] = await Promise.all([
+      secrets.get(p.clientIdEnv),
+      secrets.get(p.clientSecretEnv),
+      p.hostedDomainEnv ? secrets.get(p.hostedDomainEnv) : undefined,
+    ]);
     if (!id || !secret) throw new Error(`provider not configured — set ${p.clientIdEnv} and ${p.clientSecretEnv}`);
-    const hostedDomain = await secrets.get("GOOGLE_WORKSPACE_DOMAIN");
     return { id, secret, clientRef: `env:${providerName}`, ...(hostedDomain ? { hostedDomain } : {}) };
   };
 }
@@ -480,56 +644,6 @@ export interface OAuthState {
   consentLinkId?: string;
 }
 
-const ACCOUNT_TYPES: readonly AccountType[] = ["default", "personal", "company"];
-
-function isOAuthState(v: unknown): v is OAuthState {
-  if (typeof v !== "object" || v === null) return false;
-  const s = v as OAuthState;
-  return (
-    typeof s.provider === "string" &&
-    typeof s.principalId === "string" &&
-    typeof s.redirectUri === "string" &&
-    typeof s.issuedAt === "number" &&
-    typeof s.nonce === "string" &&
-    (s.returnTo === undefined || typeof s.returnTo === "string") &&
-    (s.orgId === undefined || typeof s.orgId === "string") &&
-    (s.accountType === undefined || (typeof s.accountType === "string" && ACCOUNT_TYPES.includes(s.accountType))) &&
-    (s.clientRef === undefined || typeof s.clientRef === "string") &&
-    (s.codeVerifier === undefined || typeof s.codeVerifier === "string") &&
-    (s.consentLinkId === undefined || typeof s.consentLinkId === "string")
-  );
-}
-
-export function sealOAuthState(
-  state: Omit<OAuthState, "issuedAt" | "nonce"> & { issuedAt?: number; nonce?: string },
-  opts: { secret: string; now?: () => number } = { secret: "" },
-): Promise<string> {
-  if (!opts.secret) throw new Error("OAuth state secret required");
-  return mintSignedPayload(
-    {
-      ...state,
-      issuedAt: state.issuedAt ?? (opts.now ?? Date.now)(),
-      nonce: state.nonce ?? randomUUID(),
-    },
-    opts.secret,
-  );
-}
-
-export async function openOAuthState(
-  sealed: string,
-  opts: { secret: string; now?: () => number; maxAgeMs?: number },
-): Promise<OAuthState> {
-  if (!opts.secret) throw new Error("OAuth state secret required");
-  const parsed = await verifySignedPayload(sealed, opts.secret);
-  if (!isOAuthState(parsed)) throw new Error("invalid OAuth state");
-  const now = (opts.now ?? Date.now)();
-  const maxAgeMs = opts.maxAgeMs ?? 10 * 60_000;
-  if (parsed.issuedAt > now + 60_000 || now - parsed.issuedAt > maxAgeMs) {
-    throw new Error("expired OAuth state");
-  }
-  return parsed;
-}
-
 export function scopesFor(p: OAuthProviderConfig, client: ResolvedClient): string[] {
   return client.scopes ?? p.scopes;
 }
@@ -544,7 +658,7 @@ export function authorizeUrl(
     codeChallenge?: string;
   },
 ): string {
-  const p = PROVIDERS[provider];
+  const p = oauthProvider(provider);
   if (!p) throw new Error(`unknown OAuth provider: ${provider}`);
   const accountType = opts.accountType ?? "default";
   const scopes = scopesFor(p, opts.client);
@@ -576,7 +690,8 @@ export async function exchangeCode(
     codeVerifier?: string;
   },
 ): Promise<{ hosts: string[]; token: OAuthToken }> {
-  const p = PROVIDERS[provider];
+  await publicOAuthClientsReady();
+  const p = oauthProvider(provider);
   if (!p) throw new Error(`unknown OAuth provider: ${provider}`);
   const adapter = p.exchange ?? defaultExchange;
   return adapter({
@@ -592,10 +707,14 @@ export async function exchangeCode(
 }
 
 function providerForHost(host: string): { name: string; config: OAuthProviderConfig } | null {
-  for (const [name, config] of Object.entries(PROVIDERS)) {
-    if (config.hosts.some((h) => host === h || host.endsWith(`.${h}`))) return { name, config };
+  for (const [name, config] of [...Object.entries(PROVIDERS), ...publicOAuth().providers]) {
+    if (config.hosts.includes(host)) return { name, config };
   }
   return null;
+}
+
+export function connectorHostLabel(host: string): string {
+  return providerForHost(host)?.config.label ?? host;
 }
 
 export function makeRefresh(opts: {
@@ -604,6 +723,7 @@ export function makeRefresh(opts: {
   now?: () => number;
 }): OAuthRefresh {
   return async (host, token, ctx) => {
+    await publicOAuthClientsReady();
     const match = providerForHost(host);
     if (!match) throw new Error(`cannot refresh ${host} (unknown provider)`);
     if (match.config.refresh === null) throw new Error(`${match.name} tokens do not refresh — reconnect`);

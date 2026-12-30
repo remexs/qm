@@ -1,277 +1,323 @@
-import type { ScopeId, Session, SessionEntry } from "../../types.ts";
+import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId } from "../../types.ts";
-import type { Lease } from "../../sessions/session-store.ts";
+import type { EnvironmentLabels, SessionWriter } from "../../sessions/session-store.ts";
+import { contextSummary } from "../../sessions/session-store.ts";
+import { compactionScreeningCarry } from "./prompt-blocks.ts";
 import {
   COMPACT_HARD_FRACTION,
+  COMPACT_KEEP_PERCENT,
   COMPACT_SOFT_FRACTION,
-  compactedScopeLabel,
+  validateCompactSummary,
   compactionThroughSeq,
-  contextSummaryPayload,
-  createContextSummaryPayload,
-  estimateEntryTokens,
+  estimateItemTokens,
+  estimateHistoryTokens,
   forModelContext,
   overBudgetFraction,
   planCompaction,
-  recentEntryCountWithinBudget,
-} from "../../harness/context-compaction.ts";
+  recentItemCountWithinBudget,
+} from "../../agent/context-compaction.ts";
 import { estimateCostUsd } from "../../ratelimit/budget.ts";
-import { errMessage, swallow } from "../../util/errors.ts";
-import { createKeyedQueue, sleep } from "../../util/async.ts";
+import { errMessage } from "../../util/errors.ts";
+import { createKeyedQueue } from "../../util/async.ts";
+import { waitForNoRunningRun } from "../../runs/run-store.ts";
 import type { OrchestratorDeps } from "./types.ts";
+import type { CompactionSettings } from "../../resolution/config-store.ts";
+import type { Item } from "../../sessions/items.ts";
+import { countTokens } from "../../util/tokens.ts";
+import type { SessionRoute } from "../../agent/agent.ts";
+import type { Tenant } from "../../tenants/context.ts";
 
-const MAX_CONTEXT_ENTRIES = 400;
 const MAX_CONTEXT_TOKENS = 120_000;
-const KEEP_RECENT_TOKEN_FRACTION = 0.6;
+const DOCUMENT_TOKEN_FRACTION = 0.5;
+const RECENT_NOTICE =
+  "[Context reduced without a new summary. Earlier entries are excluded, not deleted. Use history to reopen missing requests and tool calls; history does not return tool results. Check actual state before repeating actions whose outcomes are missing.]";
+const SAVED_SUMMARY = "\n\nLast saved summary (not updated):\n";
 
 interface Summarized {
   text: string;
-  summaryLabel: ScopeId;
   throughSeq: number;
-  securityTainted: boolean;
+  mode?: "recent";
+  savedSummary?: string;
+  environmentLabels?: EnvironmentLabels;
+  lastUserAt?: number;
+}
+
+interface CompactionInput {
+  tenant: Tenant;
+  session: Session;
+  writer: SessionWriter;
+  visibleHistory: Item[];
+  scopeId: string;
+  actorId: string;
+  route?: SessionRoute;
+  cancel?: AbortSignal;
+  reservedTokens?: number;
+  settings?: CompactionSettings;
 }
 
 export interface CompactionContext {
-  compactContextIfNeeded(input: {
-    session: Session;
-    lease: Lease;
-    visibleHistory: SessionEntry[];
-    scopeId: string;
-    orgScopeId: string;
-    actorId: string;
-    model?: string;
-  }): Promise<{ history: SessionEntry[]; compactionMirrorFailed: boolean }>;
+  compactContextIfNeeded(input: CompactionInput): Promise<Item[]>;
+  compactRecent(input: CompactionInput): Promise<Item[]>;
   scheduleBackgroundCompaction(input: {
+    tenant: Tenant;
     sessionId: string;
+    runLeaseToken?: string;
     scopeId: string;
-    orgScopeId: string;
     actorId: string;
-    includeSecurityTainted?: boolean;
+    route?: SessionRoute;
   }): void;
+  compactionSettings(): Promise<CompactionSettings>;
+  documentTokenBudget(model: string | undefined, settings: CompactionSettings): number;
 }
 
 export function createCompaction(deps: OrchestratorDeps): CompactionContext {
-  const maxContextEntries = deps.maxContextEntries ?? MAX_CONTEXT_ENTRIES;
-  const tokenBudgetFor = (scopeLabel?: string, model?: string): number =>
-    deps.maxContextTokens ?? deps.harness.models.contextTokenBudget?.(scopeLabel, model) ?? MAX_CONTEXT_TOKENS;
+  const compactionSettings = (): Promise<CompactionSettings> => deps.config.getCompactionSettingsDurable();
+  const tokenBudgetFor = (model: string | undefined, settings: CompactionSettings): number => {
+    const cap = settings.historyBudgetTokens ?? undefined;
+    return deps.agent.contextTokenBudget?.(model, cap) ?? Math.min(cap ?? MAX_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS);
+  };
+  const documentShare = (total: number): number => Math.floor(total * DOCUMENT_TOKEN_FRACTION);
+  const documentTokenBudget = (model: string | undefined, settings: CompactionSettings): number =>
+    documentShare(tokenBudgetFor(model, settings));
+  const historyBudgetFor = (
+    input: { route?: SessionRoute; reservedTokens?: number },
+    settings: CompactionSettings,
+  ): number => {
+    const total = tokenBudgetFor(input.route?.runtime?.modelId, settings);
+    return Math.max(1, total - Math.min(Math.max(0, input.reservedTokens ?? 0), documentShare(total)));
+  };
+  const keepRecentTokenFraction = (settings: CompactionSettings): number =>
+    (settings.keepPercent ?? COMPACT_KEEP_PERCENT.default) / 100;
 
-  const boundRecent = (entries: SessionEntry[], maxContextTokens: number): SessionEntry[] => {
-    const summary = entries.find((e) => contextSummaryPayload(e));
-    const rest = summary ? entries.filter((e) => e !== summary) : entries;
+  const boundRecent = (items: Item[], maxContextTokens: number): Item[] => {
+    const summary = items.find((e) => contextSummary(e));
+    const rest = summary ? items.filter((e) => e !== summary) : items;
     const kept = rest.slice(
-      rest.length -
-        recentEntryCountWithinBudget(
-          rest,
-          maxContextEntries - (summary ? 1 : 0),
-          maxContextTokens - (summary ? estimateEntryTokens(summary) : 0),
-        ),
+      rest.length - recentItemCountWithinBudget(rest, maxContextTokens - (summary ? estimateItemTokens(summary) : 0)),
     );
     return summary ? [summary, ...kept] : kept;
   };
-  const isManagedGroupScope = (scope: string): boolean => {
+  const summarizerFor = (scope: string) => {
     const parsed = parseScopeId(scope);
-    return parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref) === true;
+    if (parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref)) return undefined;
+    return deps.agent.compactHistory?.bind(deps.agent);
   };
 
-  const keepRecentEntries = Math.max(1, Math.floor(maxContextEntries * COMPACT_SOFT_FRACTION) - 1);
-  const keepRecentTokenFraction = Math.min(KEEP_RECENT_TOKEN_FRACTION, COMPACT_SOFT_FRACTION - 0.1);
-
-  async function summarizeForCompaction(input: {
-    session: Session;
-    visibleHistory: SessionEntry[];
-    scopeId: string;
-    orgScopeId: string;
-    actorId: string;
-    model?: string;
-  }): Promise<Summarized | null> {
-    if (isManagedGroupScope(input.scopeId)) return null;
-    if (!deps.harness.models.compactHistory) return null;
-    const maxContextTokens = tokenBudgetFor(input.scopeId, input.model);
-    const reuseBudget = {
-      entries: keepRecentEntries + 1,
-      tokens: Math.floor(maxContextTokens * keepRecentTokenFraction),
-    };
-    const plan = planCompaction(
-      input.visibleHistory,
-      maxContextEntries,
-      maxContextTokens,
-      keepRecentTokenFraction,
-      keepRecentEntries,
-      reuseBudget,
-    );
+  async function summarizeForCompaction(
+    input: Omit<CompactionInput, "writer">,
+    settings: CompactionSettings,
+    onFailure?: (reason: string) => void,
+  ): Promise<Summarized | null> {
+    const compactHistory = summarizerFor(input.scopeId);
+    if (!compactHistory) return null;
+    const maxContextTokens = historyBudgetFor(input, settings);
+    const keepFraction = keepRecentTokenFraction(settings);
+    const reuseBudgetTokens = Math.floor(maxContextTokens * keepFraction);
+    const plan = planCompaction(input.visibleHistory, maxContextTokens, keepFraction, reuseBudgetTokens);
     if (!plan || !plan.toSummarize.length) return null;
 
-    const summaryLabel = compactedScopeLabel(plan.toSummarize, input.scopeId, input.orgScopeId);
-    if (!summaryLabel) return null;
-
-    const text = await deps.harness.models.compactHistory({
-      session: input.session,
-      history: plan.toSummarize,
-      recordModelCall: (rec) => {
-        deps.modelGateway.recordCall({ at: Date.now(), scopeLabel: summaryLabel, ...rec });
-        void deps.budget?.record(input.actorId, estimateCostUsd(rec.inputTokens));
-      },
-    });
+    input.cancel?.throwIfAborted();
+    let text: string;
+    try {
+      const raw = await compactHistory({
+        ...input.route,
+        scopeLabel: input.scopeId as ScopeId,
+        session: input.session,
+        history: plan.toSummarize,
+        recordModelCall: (rec) => {
+          void deps.budget?.record(input.tenant, input.actorId, estimateCostUsd(rec.inputTokens));
+        },
+      });
+      text = validateCompactSummary(raw);
+    } catch (error) {
+      input.cancel?.throwIfAborted();
+      if (!onFailure || (error instanceof Error && error.name === "AbortError")) throw error;
+      deps.errors.record(
+        input.tenant,
+        {
+          category: "turn",
+          code: "compaction_summary_failed",
+          message: errMessage(error),
+          scopeLabel: input.scopeId as ScopeId,
+          sessionId: input.session.id,
+        },
+        error,
+      );
+      onFailure(errMessage(error));
+      return null;
+    }
+    input.cancel?.throwIfAborted();
     return {
       text,
-      summaryLabel,
       throughSeq: compactionThroughSeq(plan.toSummarize),
-      securityTainted: plan.toSummarize.some(
-        (entry) => (entry.payload as { securityTainted?: unknown } | null)?.securityTainted === true,
-      ),
+      ...compactionScreeningCarry(plan.toSummarize),
     };
   }
 
   async function writeCompaction(input: {
     session: Session;
-    lease: Lease;
+    writer: SessionWriter;
     summarized: Summarized;
-  }): Promise<{ summary: SessionEntry; mirrored: boolean }> {
-    const { text, summaryLabel, throughSeq, securityTainted } = input.summarized;
-    const summary = await deps.sessions.append(input.lease, {
-      type: "system",
-      payload: {
-        ...createContextSummaryPayload(throughSeq, text),
-        ...(securityTainted ? { securityTainted: true } : {}),
+  }): Promise<Item> {
+    const { text, throughSeq, mode, savedSummary, environmentLabels, lastUserAt } = input.summarized;
+    const summary = await deps.sessions.append(input.writer, {
+      kind: "ContextCompaction",
+      text,
+      throughSeq,
+      body: {
+        ...(mode ? { mode } : {}),
+        ...(savedSummary ? { savedSummary } : {}),
+        ...(environmentLabels ? { environmentLabels } : {}),
+        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
       },
-      scopeLabel: summaryLabel,
     });
-    let mirrored = true;
-    try {
-      await deps.sessions.appendTape(input.lease, {
-        kind: "context_event",
-        payload: { event: "compaction", text },
-        scopeLabel: summaryLabel as ScopeId,
-        entrySeq: summary.seq,
-        coversEntrySeq: throughSeq,
-      });
-    } catch (e) {
-      mirrored = false;
-      swallow("tape: compaction event", e);
+    return summary;
+  }
+
+  async function compactContextIfNeeded(input: CompactionInput): Promise<Item[]> {
+    const settings = input.settings ?? (await compactionSettings());
+    const maxContextTokens = historyBudgetFor(input, settings);
+    if (!overBudgetFraction(input.visibleHistory, maxContextTokens, COMPACT_HARD_FRACTION)) {
+      return input.visibleHistory;
     }
-    try {
-      if (mirrored && (await deps.sessions.tapeCoverage(input.session.id)) === summary.seq - 1) {
-        await deps.sessions.appendTape(input.lease, {
-          kind: "annotation",
-          payload: { turnEnd: true },
-          scopeLabel: summaryLabel as ScopeId,
-          entrySeq: summary.seq,
-        });
+    if (!summarizerFor(input.scopeId)) return boundRecent(input.visibleHistory, maxContextTokens);
+    let failure: string | undefined;
+    const summarized = await summarizeForCompaction(input, settings, (reason) => {
+      failure = reason;
+    });
+    if (summarized) {
+      const summary = await writeCompaction({ ...input, summarized });
+      return boundRecent(forModelContext([...input.visibleHistory, summary]), maxContextTokens);
+    }
+    return compactRecent({ ...input, settings }, failure);
+  }
+
+  async function compactRecent(input: CompactionInput, failure?: string): Promise<Item[]> {
+    input.cancel?.throwIfAborted();
+    const settings = input.settings ?? (await compactionSettings());
+    const budget = Math.floor(historyBudgetFor(input, settings) * keepRecentTokenFraction(settings));
+    const prior = input.visibleHistory.findLast((entry) => contextSummary(entry));
+    const rest = input.visibleHistory.filter((entry) => !contextSummary(entry));
+    const header = failure ? `${RECENT_NOTICE}\nThe summary call failed: ${failure}` : RECENT_NOTICE;
+    const markerTokens = countTokens(`${header}${SAVED_SUMMARY}`);
+    let remaining = Math.max(0, budget - markerTokens);
+    let start = rest.length;
+    while (start > 0) {
+      const cost = estimateItemTokens(rest[start - 1]!);
+      if (cost > remaining) break;
+      remaining -= cost;
+      start--;
+    }
+    const retainedCalls = new Set<string | null>();
+    for (let i = start; i < rest.length; i++) {
+      const item = rest[i]!;
+      if (item.kind === "ToolCall" && item.callId) retainedCalls.add(item.callId);
+      if (item.kind === "ToolResult" && !retainedCalls.has(item.callId)) {
+        start = i + 1;
+        retainedCalls.clear();
       }
-    } catch (e) {
-      swallow("tape: compaction watermark", e);
     }
-    await deps.harness.turns.resetSession?.(input.session.id);
-    return { summary, mirrored };
-  }
-
-  async function applyCompaction(input: {
-    session: Session;
-    lease: Lease;
-    visibleHistory: SessionEntry[];
-    scopeId: string;
-    orgScopeId: string;
-    actorId: string;
-    model?: string;
-  }): Promise<{ history: SessionEntry[]; mirrored: boolean } | null> {
-    const summarized = await summarizeForCompaction(input);
-    if (!summarized) return null;
-    const { summary, mirrored } = await writeCompaction({ ...input, summarized });
-    const recent = input.visibleHistory.filter(
-      (entry) => entry.seq > summarized.throughSeq && !contextSummaryPayload(entry),
+    const recent = rest.slice(start);
+    remaining = budget - markerTokens - estimateHistoryTokens(recent);
+    const includedPrior = prior && estimateItemTokens(prior) <= remaining ? prior : undefined;
+    const savedSummary =
+      includedPrior?.body.mode === "recent"
+        ? (includedPrior.body.savedSummary as string | undefined)
+        : includedPrior && contextSummary(includedPrior)!.text;
+    const text = savedSummary ? `${header}${SAVED_SUMMARY}${savedSummary}` : header;
+    const window = await deps.sessions.getContextWindow(input.session.id);
+    const boundary = window.items.reduce(
+      (seq, item) => Math.max(seq, item.kind === "ContextCompaction" ? (item.throughSeq ?? -1) : -1),
+      -1,
     );
-    return { history: [summary, ...recent.slice(Math.max(0, recent.length - (maxContextEntries - 1)))], mirrored };
+    const dropped = [...(prior ? [prior] : []), ...rest.slice(0, start)];
+    const throughSeq = Math.max(boundary, compactionThroughSeq(dropped));
+    const carriedItems = [
+      ...dropped,
+      ...window.items.filter((item) => item.kind === "ContextCompaction" || item.seq <= throughSeq),
+    ];
+    input.cancel?.throwIfAborted();
+    const summary = await writeCompaction({
+      ...input,
+      summarized: {
+        text,
+        throughSeq,
+        mode: "recent",
+        ...(savedSummary ? { savedSummary } : {}),
+        ...compactionScreeningCarry(carriedItems),
+      },
+    });
+    return forModelContext([summary, ...recent]);
   }
 
-  async function compactContextIfNeeded(input: {
-    session: Session;
-    lease: Lease;
-    visibleHistory: SessionEntry[];
-    scopeId: string;
-    orgScopeId: string;
-    actorId: string;
-    model?: string;
-  }): Promise<{ history: SessionEntry[]; compactionMirrorFailed: boolean }> {
-    const maxContextTokens = tokenBudgetFor(input.scopeId, input.model);
-    if (!overBudgetFraction(input.visibleHistory, maxContextEntries, maxContextTokens, COMPACT_HARD_FRACTION)) {
-      return { history: input.visibleHistory, compactionMirrorFailed: false };
-    }
-    const rebuilt = await applyCompaction(input);
-    return rebuilt
-      ? { history: rebuilt.history, compactionMirrorFailed: !rebuilt.mirrored }
-      : { history: boundRecent(input.visibleHistory, maxContextTokens), compactionMirrorFailed: false };
-  }
-
-  const WRITE_LEASE_WAIT_MS = 60_000;
-  const WRITE_LEASE_POLL_MS = 500;
-
-  async function acquireLeaseWithin(sessionId: string, budgetMs: number): Promise<Lease | null> {
-    const deadline = Date.now() + budgetMs;
-    for (;;) {
-      const { lease } = await deps.sessions.acquireLease(sessionId, "compaction");
-      if (lease) return lease;
-      if (Date.now() + WRITE_LEASE_POLL_MS > deadline) return null;
-      await sleep(WRITE_LEASE_POLL_MS);
-    }
-  }
+  const WRITE_WAIT_MS = 60_000;
 
   const backgroundCompaction = createKeyedQueue<string>();
   const compactionPending = new Set<string>();
 
   function scheduleBackgroundCompaction(input: {
+    tenant: Tenant;
     sessionId: string;
+    runLeaseToken?: string;
     scopeId: string;
-    orgScopeId: string;
     actorId: string;
-    includeSecurityTainted?: boolean;
+    route?: SessionRoute;
   }): void {
     if (compactionPending.has(input.sessionId)) return;
     compactionPending.add(input.sessionId);
-    void backgroundCompaction(input.sessionId, async () => {
-      compactionPending.delete(input.sessionId);
-      let lease: Lease | null = null;
-      try {
-        const session = await deps.sessions.get(input.sessionId);
-        if (!session) return;
-        const maxContextTokens = tokenBudgetFor(input.scopeId);
-        const entries = await deps.sessions.getEntries(input.sessionId);
-        const history = forModelContext(entries, { includeSecurityTainted: input.includeSecurityTainted });
-        if (!overBudgetFraction(history, maxContextEntries, maxContextTokens, COMPACT_SOFT_FRACTION)) return;
-        const snapshotSeq = entries.at(-1)?.seq ?? -1;
-        const summarized = await summarizeForCompaction({
-          session,
-          visibleHistory: history,
-          scopeId: input.scopeId,
-          orgScopeId: input.orgScopeId,
-          actorId: input.actorId,
-        });
-        if (!summarized) return;
-        lease = await acquireLeaseWithin(input.sessionId, WRITE_LEASE_WAIT_MS);
-        if (!lease) return;
-        const since = await deps.sessions.getEntries(input.sessionId, { sinceSeq: snapshotSeq + 1 });
-        if (!since.some((entry) => !!contextSummaryPayload(entry))) {
-          await writeCompaction({ session, lease, summarized });
-        }
-      } catch (e) {
-        deps.errors?.record({
+    const recordFailure = (e: unknown) =>
+      deps.errors.record(
+        input.tenant,
+        {
           category: "turn",
           code: "background_compaction_failed",
           message: errMessage(e),
           scopeLabel: input.scopeId as ScopeId,
           sessionId: input.sessionId,
-        });
-      } finally {
-        if (lease) await deps.sessions.releaseLease(lease);
+        },
+        e,
+      );
+    void backgroundCompaction(input.sessionId, async () => {
+      compactionPending.delete(input.sessionId);
+      try {
+        const session = await deps.sessions.get(input.sessionId);
+        if (!session) return;
+        const settings = await compactionSettings();
+        const maxContextTokens = tokenBudgetFor(input.route?.runtime?.modelId, settings);
+        const items = (await deps.sessions.getContextWindow(input.sessionId)).items;
+        const history = forModelContext(items);
+        if (!overBudgetFraction(history, maxContextTokens, COMPACT_SOFT_FRACTION)) return;
+        const snapshotSeq = items.at(-1)?.seq ?? -1;
+        const summarized = await summarizeForCompaction(
+          {
+            tenant: input.tenant,
+            session,
+            visibleHistory: history,
+            scopeId: input.scopeId,
+            actorId: input.actorId,
+            ...(input.route ? { route: input.route } : {}),
+          },
+          settings,
+        );
+        if (!summarized) return;
+        if (!(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken))) return;
+        const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
+        if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
+          await writeCompaction({ session, writer: { sessionId: input.sessionId }, summarized });
+        }
+      } catch (e) {
+        recordFailure(e);
       }
     }).catch((e) => {
-      deps.errors?.record({
-        category: "turn",
-        code: "background_compaction_failed",
-        message: errMessage(e),
-        scopeLabel: input.scopeId as ScopeId,
-        sessionId: input.sessionId,
-      });
+      recordFailure(e);
     });
   }
 
-  return { compactContextIfNeeded, scheduleBackgroundCompaction };
+  return {
+    compactContextIfNeeded,
+    compactRecent,
+    scheduleBackgroundCompaction,
+    compactionSettings,
+    documentTokenBudget,
+  };
 }

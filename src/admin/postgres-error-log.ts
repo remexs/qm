@@ -15,11 +15,7 @@ export function createPostgresErrorLog(connectionString: string): ErrorLog {
     connectionString,
     table: "error_events",
     columns: COLUMNS,
-    extraSchemaStatements: [
-      "CREATE INDEX IF NOT EXISTS error_events_by_ts ON error_events(ts DESC)",
-      "CREATE INDEX IF NOT EXISTS error_events_by_scope_ts ON error_events(scope_label, ts DESC)",
-      "CREATE INDEX IF NOT EXISTS error_events_by_session_ts ON error_events(session_id, ts DESC)",
-    ],
+
     defaultLimit: 200,
     equalityFilters: { scopeId: "scope_label", sessionId: "session_id" },
     persistErrorMessage: "[errors] failed to persist error event:",

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Computer access</title>
+    <link rel="stylesheet" href="permissions.css" />
+    <script src="permissions.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img class="app-icon" data-icon alt="" draggable="false" />
+        <h1>Let <span data-name>QM</span> use your Mac</h1>
+        <p class="intro">Three permissions so it can see, click, and type when you ask.</p>
+      </header>
+      <div id="location" class="banner" role="alert" hidden>
+        <div>
+          <h2>Move <span data-name>QM</span> to Applications first</h2>
+          <p>macOS won't keep permissions for apps run from Downloads.</p>
+        </div>
+        <button id="move" class="primary">Move</button>
+      </div>
+      <ol class="steps" aria-label="Required permissions">
+        <li class="step" data-permission="accessibility">
+          <div class="step-head">
+            <span class="mark" aria-hidden="true"><span>1</span></span>
+            <div class="text">
+              <h2>Accessibility</h2>
+              <p>Read controls, click, and type.</p>
+            </div>
+            <span id="accessibility-status" class="status">Checking…</span>
+            <button data-settings="accessibility">Open Settings</button>
+          </div>
+        </li>
+        <li class="step" data-permission="screen_recording">
+          <div class="step-head">
+            <span class="mark" aria-hidden="true"><span>2</span></span>
+            <div class="text">
+              <h2>Screen Recording</h2>
+              <p>See the window you're working in.</p>
+            </div>
+            <span id="screen_recording-status" class="status">Checking…</span>
+            <button data-settings="screen_recording">Open Settings</button>
+          </div>
+        </li>
+        <li class="step" data-permission="input_monitoring">
+          <div class="step-head">
+            <span class="mark" aria-hidden="true"><span>3</span></span>
+            <div class="text">
+              <h2>Input Monitoring</h2>
+              <p>Keep your typing from colliding with its own.</p>
+            </div>
+            <span id="input_monitoring-status" class="status">Checking…</span>
+            <button data-settings="input_monitoring">Open Settings</button>
+          </div>
+        </li>
+      </ol>
+      <div id="guide" class="guide" hidden>
+        <div
+          id="drag"
+          draggable="true"
+          role="img"
+          aria-label="Drag this app into the permission list in System Settings"
+        >
+          <img data-icon alt="" draggable="false" />
+        </div>
+        <div class="guide-text">
+          <p id="destination">Turn on <strong data-name>QM</strong> in the Accessibility list.</p>
+          <p class="hint">
+            Not listed? Drag this icon into it, or
+            <button id="finder" class="link">show the app in Finder</button>.
+          </p>
+        </div>
+      </div>
+      <div class="verification">
+        <p id="message" role="status" aria-live="polite">Checking automatically…</p>
+        <button id="check" class="link">Check again</button>
+      </div>
+      <details class="help">
+        <summary>Switch is on but not detected?</summary>
+        <p>
+          After an update macOS can keep a stale entry. Select <span data-name>QM</span> in the list, click
+          <strong>−</strong>, drag the app back in and turn it on. Reopen the app if macOS asks.
+        </p>
+      </details>
+      <footer>
+        <button id="later" class="link">Not now</button><button id="enable">Ask macOS for access</button
+        ><button id="continue" class="primary" hidden>Done</button>
+      </footer>
+    </main>
+  </body>
+</html>

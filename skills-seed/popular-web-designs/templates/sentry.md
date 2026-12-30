@@ -14,9 +14,6 @@
 >   rel="stylesheet"
 > />
 > ```
->
-> Use `write` to create the HTML, then serve it with the `publish` skill.
-> Verify visual accuracy with `browse` after generating.
 
 ## 1. Visual Theme & Atmosphere
 

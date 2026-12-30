@@ -1,7 +1,7 @@
 import { t } from "../util/i18n.ts";
 import type { BackgroundWakeTrigger } from "../types.ts";
 
-const WAKE_TRIGGERS = new Set(["cron", "webhook", "monitor"]);
+export const WAKE_TRIGGERS = new Set(["cron", "webhook", "monitor"]);
 
 export interface ParsedWakeFireKey {
   trigger: BackgroundWakeTrigger;

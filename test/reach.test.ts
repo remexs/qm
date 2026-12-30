@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   resolveReachTarget,
-  attributeRelay,
   reachEnqueue,
   withReact,
   withDelete,
@@ -11,16 +10,27 @@ import {
   type ReachDirectory,
 } from "../src/reach/reach.ts";
 import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { scopeId, type Destination, type Principal, type TurnRequest, type TurnResult } from "../src/types.ts";
+import {
+  scopeId,
+  type Destination,
+  type Principal,
+  type TurnRequest,
+  type TurnResult,
+  personalScope,
+} from "../src/types.ts";
+import { testMap } from "./support/test-database.ts";
 
 function fakeDirectory(): ReachDirectory & {
   get(id: string): Promise<{ displayName: string } | null>;
   listChannelsFor(principalId: string): Promise<{ channelId: string; name: string; isPrivate?: boolean }[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
+  conversationMembers(
+    kind: "channel" | "group",
+    id: string,
+  ): Promise<Array<{ principalId: string; displayName: string; type: "internal" }> | undefined>;
 } {
   const members = [
     { principalId: "U-bob", displayName: "Bob", type: "internal" as const },
@@ -57,8 +67,18 @@ function fakeDirectory(): ReachDirectory & {
     async channelMember(channelId, principalId) {
       return privateMembers[channelId]?.has(principalId) ?? false;
     },
+    rosterCoversAudience: async () => true,
     async channelPrivacy(channelId) {
       return channels.find((c) => c.channelId === channelId)?.isPrivate ?? false;
+    },
+    async conversationMembers(kind, id) {
+      if (kind === "group") {
+        const ids = groupMembers[id];
+        return ids ? members.filter((m) => ids.has(m.principalId)) : undefined;
+      }
+      const ch = channels.find((c) => c.channelId === id);
+      if (!ch) return undefined;
+      return ch.isPrivate ? members.filter((m) => privateMembers[id]?.has(m.principalId)) : members;
     },
     async resolveGroup(participants) {
       const key = setKey(participants);
@@ -92,7 +112,7 @@ describe("Reach: resolveReachTarget (addressing + reachability gate)", () => {
     assert.equal((r as any).destination.type, "principal");
     assert.equal((r as any).destination.target, "U-alice");
     assert.equal((r as any).destination.onBehalfOf, "U-carol");
-    assert.equal((r as any).destination.audienceScopeId, "personal:U-alice");
+    assert.equal((r as any).destination.audienceScopeId, personalScope("U-alice"));
     assert.equal((r as any).recipient.displayName, "Alice");
   });
 
@@ -167,7 +187,7 @@ describe("Reach: resolveReachTarget (addressing + reachability gate)", () => {
 
 describe("Reach: person-keyed parity (delivery never re-derives it from scope labels)", () => {
   it("a run composed in one room delivers verbatim into ANOTHER room its authority may post to (forwarding, §10)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toOtherChannel: Destination = {
       type: "slack",
       target: "C-win",
@@ -184,13 +204,8 @@ describe("Reach: person-keyed parity (delivery never re-derives it from scope la
 });
 
 describe("Reach: verbatim relay attribution", () => {
-  it("prefixes a third-party relay with the sender's name; passes through when no name", () => {
-    assert.equal(attributeRelay("ship it", "Carol"), "Carol asked me to pass on:\nship it");
-    assert.equal(attributeRelay("ship it", undefined), "ship it");
-  });
-
   it("reachEnqueue attributes a third-party DM but not a self-reminder or a channel post", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toAlice: Destination = {
       type: "principal",
       target: "U-alice",
@@ -225,13 +240,16 @@ describe("Reach: verbatim relay attribution", () => {
       idempotencyKey: "k4",
       attributeAs: "Carol",
     });
-    assert.equal(d1.text, "Carol asked me to pass on:\nping");
+    assert.equal(d1.text, "ping");
+    assert.equal(d1.destination.relaySender, "Carol");
+    assert.equal(d2.destination.relaySender, undefined);
+    assert.equal(d3.destination.relaySender, undefined);
     assert.equal(d2.text, "remember milk");
     assert.equal(d3.text, "heads up team");
   });
 
   it("reachEnqueue carries attachments onto the SAME delivery (text + files, one placement)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toChannelThread: Destination = {
       type: "slack",
       target: "C-eng:1783.1",
@@ -252,7 +270,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("composed task output (no attributeAs) is never prefixed", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const toAlice: Destination = {
       type: "principal",
       target: "U-alice",
@@ -269,7 +287,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("a reaction enqueues an empty-text delivery carrying the react, bypassing attribution", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const reactDest = withReact(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       { messageTs: "1782340476.7", emoji: "white_check_mark" },
@@ -286,7 +304,7 @@ describe("Reach: verbatim relay attribution", () => {
   });
 
   it("a deletion enqueues an empty-text delivery carrying the delete, bypassing attribution", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const delDest = withDelete(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       { messageTs: "1782340476.7" },
@@ -302,8 +320,8 @@ describe("Reach: verbatim relay attribution", () => {
     assert.deepEqual(d.destination.delete, { messageTs: "1782340476.7" });
   });
 
-  it("an edit carries new text via editRef, delivered verbatim", async () => {
-    const deliveries = createDeliveryStore();
+  it("an edit carries the target message and its new text, delivered verbatim", async () => {
+    const deliveries = createMemoryDeliveryStore();
     const editDest = withEdit(
       { type: "slack", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
       "1782340476.7",
@@ -314,16 +332,16 @@ describe("Reach: verbatim relay attribution", () => {
       text: "the corrected summary",
       idempotencyKey: "ke1",
     });
-    assert.equal(ok.destination.editRef, "1782340476.7");
+    assert.deepEqual(ok.destination.edit, { messageTs: "1782340476.7" });
     assert.equal(ok.text, "the corrected summary");
   });
 });
 
 function triggerDeps(run: (req: TurnRequest) => Promise<TurnResult>): TriggerDeps {
   return {
-    deliveries: createDeliveryStore(),
-    idempotency: createIdempotencyStore(createMemoryMap()),
-    identity: createIdentityService(),
+    deliveries: createMemoryDeliveryStore(),
+    idempotency: createIdempotencyStore(testMap()),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
     directory: fakeDirectory(),
   };
@@ -353,7 +371,7 @@ describe("runTrigger: cron produces deliveries, Reach gates them", () => {
     assert.equal(pending[0]!.destination.target, "U-alice");
   });
 
-  it("team cron (scopeFloor) → an individual's DM including a NON-member of the channel — gate passes, no withhold", async () => {
+  it("conversation-owned cron → an individual's DM including a NON-member of the channel — gate passes, no withhold", async () => {
     const deps = triggerDeps(async () => ({ status: "ok", reply: "team digest" }));
     const destination: Destination = {
       type: "principal",
@@ -365,15 +383,14 @@ describe("runTrigger: cron produces deliveries, Reach gates them", () => {
       { id: "U-carol", type: "internal" },
       { id: "U-alice", type: "internal" },
     ];
+    deps.currentScopeMembers = async () => members;
     const out = await runTrigger(deps, {
-      owner: "U-carol",
+      owner: "system:channel:C-secret",
       ownerScopeId: scopeId("channel", "C-secret"),
       input: "digest",
       fireKey: "cron:team1:slot",
       surface: "cron",
       destination,
-      runAs: "scopeFloor",
-      members,
     });
     assert.equal(out.authzFailed, false);
     const pending = await deps.deliveries.pending("principal");
@@ -403,10 +420,11 @@ describe("runTrigger: cron produces deliveries, Reach gates them", () => {
     assert.equal(out.authzFailed, false);
     const pending = await deps.deliveries.pending("principal");
     assert.equal(pending.length, 1);
-    assert.equal(pending[0]!.text, "Carol asked me to pass on:\nthe deploy is done 🚀");
+    assert.equal(pending[0]!.text, "the deploy is done 🚀");
+    assert.equal(pending[0]!.destination.relaySender, "Carol");
   });
 
-  it("a fire's outbox attachments ride the delivery with the reply (the tweet-digest regression)", async () => {
+  it("a fire's attachments ride the delivery with the reply (the tweet-digest regression)", async () => {
     const files = [
       {
         name: "1_tweet.png",

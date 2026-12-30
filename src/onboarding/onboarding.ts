@@ -1,10 +1,10 @@
-import type { SkillResolution } from "../skills/skill-store.ts";
+import type { ScopeId, TurnRequest } from "../types.ts";
+import type { MemoryAuthority, MemoryService } from "../memory/memory-service.ts";
 
-const ONBOARDING_SKILL_NAME = "onboarding";
 const ONBOARDING_VERSION = "v2";
 
 export const PROACTIVE_OPENER_PROMPT =
-  "The user just opened the app for the first time and hasn't typed anything yet. You already know who they are from their sign-in (see \"Who you're talking to\") — open the conversation yourself: greet them by name as their AI teammate, briefly say what you can do, and start onboarding by walking them through connecting their accounts. Don't ask their name or role, and don't research them in this opening turn — the hello is just a hello; you'll learn their role from connected tools and the people directory later, once their accounts are connecting.";
+  "The user just opened the app for the first time and has not typed yet. Greet them by their sign-in name as their AI teammate in a sentence or two, say the first step is connecting their tools, and ask whether to start. Do not ask their name, role, preferred voice, or what they are working on, and do not research their work yet. Follow the onboarding skill. Do not mention Slack bot setup in this automatic greeting; wait for their reply before reading admin-only status. On that human-started turn, handle connections first as the onboarding skill describes. Offer Slack bot setup only to a verified org admin with a confirmed missing bot; silently skip existing, disabled, deferred, or unknown setup. For personal connections, discover authorized access using its existing skill and reuse connected accounts. An empty direct OAuth list does not rule out Composio. Never ask regular users to create OAuth apps or supply project keys; if no source is available to them or setup is deferred, skip connections and continue onboarding.";
 
 export type OnboardingStatus = "completed" | "dismissed" | "pending" | "not_started";
 
@@ -26,50 +26,37 @@ export function detectOnboardingStatus(memory: string, version = ONBOARDING_VERS
   return "not_started";
 }
 
-function markerLineRe(version: string): RegExp {
-  return new RegExp(
-    `^[ \\t]*[-*]?[ \\t]*(?:\\(\\d{4}-\\d\\d-\\d\\d\\)\\s*)?Onboarding:\\s*(?:completed|dismissed|pending)\\s+${escapeRegExp(version)}\\b.*$`,
-    "gim",
-  );
-}
-
-export function setOnboardingStatus(
-  memory: string,
+export async function setOnboardingStatus(
+  memory: MemoryService,
+  scope: ScopeId,
   status: OnboardingStatus,
   today: string,
+  by: MemoryAuthority,
   version = ONBOARDING_VERSION,
-): string {
-  const base = memory
-    .replace(markerLineRe(version), "")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/\s+$/, "");
-  if (status === "not_started") return base ? base + "\n" : "";
+): Promise<void> {
+  const stale = ((await memory.facts?.(scope)) ?? [])
+    .filter((fact) =>
+      (["completed", "dismissed", "pending"] as const).some((s) => markerRe(s, version).test(fact.text)),
+    )
+    .map((fact) => fact.id);
+  if (stale.length) await memory.delete?.(scope, stale, by);
+  if (status === "not_started") return;
   const line =
     status === "pending"
-      ? `- Onboarding: pending ${version} since ${today}.`
-      : `- Onboarding: ${status} ${version} on ${today}.`;
-  return (base ? `${base}\n${line}` : line) + "\n";
+      ? `Onboarding: pending ${version} since ${today}.`
+      : `Onboarding: ${status} ${version} on ${today}.`;
+  await memory.capture(scope, [line], Date.now(), by, { mode: "explicit" });
 }
 
-export function onboardingSkillVisible(skills: SkillResolution[]): boolean {
-  return skills.some((r) => r.skill?.manifest.name === ONBOARDING_SKILL_NAME);
-}
-
-export function renderPendingOnboardingPrompt(status: OnboardingStatus, version = ONBOARDING_VERSION): string {
-  if (status === "completed" || status === "dismissed") return "";
-  const marker =
-    status === "pending"
-      ? `Memory says onboarding is pending for ${version}.`
-      : `Memory has no onboarding completion marker for ${version}.`;
-  return [
-    "## Pending Onboarding",
-    marker,
-    "",
-    "Onboarding is a high-priority setup task; already knowing who they are is no reason to skip it.",
-    "",
-    "Before ordinary work in this personal DM, read `skills/onboarding/SKILL.md` and follow its complete ordered flow. Keep each turn light, but do not confuse a greeting or existing profile data with completion.",
-    "",
-    `Use the \`memory\` tool as the source of truth. On completion or an explicit stop, preserve the notebook and add \`- Onboarding: completed ${version} on YYYY-MM-DD.\` so onboarding does not recur.`,
-  ].join("\n");
+export function isIdeasConversation(input: {
+  surface?: string;
+  conversation: Pick<TurnRequest["conversation"], "kind" | "threadRef">;
+}): boolean {
+  return (
+    input.surface === "web" &&
+    input.conversation.kind === "dm" &&
+    /^web:.+:ideas:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      input.conversation.threadRef,
+    )
+  );
 }

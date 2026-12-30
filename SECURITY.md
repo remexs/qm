@@ -24,8 +24,9 @@ that planned controls will ship.
 ### Scope
 
 QM's interactive agent surfaces currently assume one organization of authenticated
-internal users. Guests and external users are outside that interaction boundary,
-apart from a deployment's explicit, admin-controlled exception for internal users in
+internal users. Guests and external users are outside that interaction boundary
+unless an org admin has invited their address, and then only until that invitation
+expires, apart from a deployment's explicit, admin-controlled exception for internal users in
 Slack rooms that include external participants. Published apps are a separate,
 deliberate exception: an owner can distribute a capability link to visitors outside
 the organization. Holding that link authorizes reach to that app only; it does not
@@ -83,16 +84,55 @@ plaintext credentials while a process is using them. An approval means a human
 accepted the displayed action under the information available at that time, not that
 the resulting behavior is safe.
 
+Sharing posture defaults to Isolated. Open is a deliberate disclosure tradeoff for
+authenticated internal turns that carry a person's authority: core may expose the speaker's opted-in personal files,
+artifacts, and skills to an opted-in shared conversation, but not their personal memory.
+Core may expose files and skills from up to 25 recent shared contexts in that speaker's DM after rechecking current
+membership. For these resources, candidate discovery
+is limited to 100 recent sessions and 200 files, and binary files require explicit sharing
+before being copied into a different conversation's computer. Organization, personal, room, and source-room policy compose fail-closed, with
+Isolated winning. These reads are labelled and audited, but model output is not a disclosure
+control. In an Open shared conversation, the authenticated internal speaker can use their
+own keychain without creating a room grant. In any shared conversation, commands that name
+a credential other than a brokered org service run on the turn's scratch computer, which
+only that turn's commands use and which is destroyed at turn end, never on the shared
+workspace. A background job naming them runs on its own job-only computer that no command,
+file operation or input can reach, which the reaper destroys after the job ends. Each use of the
+speaker's own credential rechecks composed sharing policy and current membership. Other people's credentials and ambient turns still require grants.
+The raw keychain-use endpoint remains personal-or-grant-only. Command approvals remain in
+force; code can still disclose secrets while using them, so this is not an output filter.
+Open does not change transcript audience filtering, writes or memory capture,
+automation or ambient turns, tenant boundaries, another
+person's entitlement, command approvals, content screening, or egress. In Auto, carried
+skills and their bundled files must pass screening before prompt inclusion or materialization;
+flagged, oversized, or unavailable screening leaves the carried skill inaccessible.
+
+An internal person's own DM can recall built-in notes from current member rooms and projects,
+and stored, non-deleted Slack messages from member channels and group DMs. It does not consult
+outside memory providers for those rooms, read one-to-one DM containers, or add the rooms
+to sandbox API tokens. The deployment default does not veto these reads; saving Isolated
+for the organization, person or room does. Membership is checked again on the next DM turn
+and in-process memory tool read; revocation does not erase earlier conversation history.
+Captures and edits, including signed API writes, inherit room sources shown on that
+turn. The server records these sources alongside the input and tool results so a
+resumed turn keeps its restrictions. It does not infer sources from earlier
+DM replies or compacted summaries. Those remain subject to the retained-context rule;
+personal memory is not carried into shared rooms.
+An audited developer unlock of a person's DM shows its transcript and captured model requests, including recalled room content; the durable recall record identifies the rooms shown to each turn.
+
 ### Deliberately portal-only actions
 
-Three actions are intentionally excluded from the agent self-API, even though the
+These actions are intentionally excluded from the agent self-API, even though the
 web portal offers them. They look like capability-parity gaps in an audit; they are
 walls, not gaps, and should not be "fixed" without revisiting the reasoning here.
 
-- **Admin grant changes.** Granting or revoking org-admin rights happens only in the
-  portal, on an authenticated admin's own turn. If the agent could change grants, a
-  prompt-injected or compromised agent process could escalate its own operator's
-  privileges — or demote everyone else's.
+- **Keeping another person's authority on a cron task edit.** An org admin can
+  do this through the signed portal. Agent capabilities use ordinary write access:
+  a shared task or message rewrite transfers ownership to the editor and clears
+  the old script. Only owners may change scripts, and trial output is confined
+  to the cron's home audience. For a system-owned persona cron, a persona owner
+  or writer can try a script from their own DM or an internal room using that
+  persona. Neither conversation receives the persona's trial output.
 - **Impersonation.** The agent always acts as the principal resolved for the turn.
   There is no self-API route to act as a different principal, because every
   authorization decision downstream keys off that identity; a switchable identity
@@ -106,12 +146,24 @@ The common shape: each is a decision that authorizes _future_ agent behavior, so
 decision itself must come from outside the agent. Parity work should route around
 these, not through them.
 
+Admin grant changes keep that shape without a wall. The agent can request a grant or
+a revoke, but the request only raises an approval card naming the person and the role
+for the admin whose authority the turn carries. Nothing changes until that admin
+approves the card. The approval covers that exact request once, and the admin's own
+standing is checked again when it runs. A prompt-injected or compromised agent process
+can ask for a grant. It cannot give one.
+
 ### Known limitations
 
-- **Command policy is bypassable.** It classifies shell text and catches configured or
-  common dangerous forms, but obfuscation, encoding, or writing and then executing a
-  script can evade it. It is a speed bump against mistakes and injection, not a
-  sandbox boundary.
+- **Command policy is bypassable.** It classifies shell text against the rules an
+  administrator configures, and none ship by default. Obfuscation, encoding, or writing
+  and then executing a script can evade a configured rule. It is a speed bump against
+  mistakes and injection, not a sandbox boundary.
+- **Open sharing relies on model discretion after authorization.** Server-side policy,
+  identity, membership, source bounds, and read-only capability checks determine which
+  resources can enter a turn, but they cannot ensure the model keeps relevant private data
+  out of a shared reply. Audit supports investigation after access; it does not prevent
+  disclosure.
 - **Browser actions sit outside some core gates.** Actions inside the browser runner
   do not re-enter command policy or human-in-the-loop approval. They rely on
   task-level consent and the runner's spend checks. Browser traffic exits through the
@@ -154,12 +206,26 @@ these, not through them.
   to an intended recipient. The gateway removes the token from the address bar and
   places it in a one-day browser cookie, but copied links remain usable and app ACL
   changes do not revoke individual link holders.
+- **The spend export token is bearer authorization for org-wide spend and app lists.** When
+  `SPEND_EXPORT_TOKEN` is set, anyone holding it can read every scope's daily model-call
+  spend: per-person totals, channel and group names, the model mix, and each billed
+  cron's title, owner, scope, schedule and state. It can also list, for any person it
+  names, the apps that person can open: name, title, address, creator and permission.
+  It reads no conversation content, cron task or app contents and changes nothing, and
+  each export is audited, but the token is
+  not bound to a caller. Rotating it means replacing the secret in core and in every
+  consumer; core accepts only the current value after it restarts with the new one.
+- **Everyone sees the spend of the spaces they can see.** The My spend tab in Settings shows each
+  signed-in person their own model-call spend plus the spend of every channel, group DM
+  and project their Projects page lists, which for internal users includes every public
+  channel the bot is in. It splits that spend by the crons that ran there, naming only
+  crons their Crons page lists and showing the rest only by id. It shows no
+  conversation content.
 - **Portal sessions have residual risk.** A signed portal session defaults to eight
   hours and renews on use. Logout clears the browser cookie but cannot revoke an
   already copied session token before its expiration.
 - **Some model-provider paths bypass the intended gateway.** The ambient Slack judge's
-  model call does not yet use the ModelGateway, and the OpenCode adapter currently
-  supplies its provider key to the supervised sidecar.
+  model call does not yet use the ModelGateway.
 - **Some governance and data-loss controls are absent.** Standing-instruction edits
   are not uniformly bounded by an org floor or human approval, governance changes are
   not uniformly versioned or revertible, provider-side token revocation and an org
@@ -174,6 +240,13 @@ age for **7 days** before they can enter a lockfile. This is enforced by
 The cooldown gates `npm install`/`npm update`; CI installs with `npm ci` from the
 committed lockfiles and is unaffected. Urgent security fixes can be pulled in ahead of
 the window by installing the exact version explicitly.
+
+## Production dependency audit
+
+The required `Core` check needs a fresh `npm run audit:prod` result even when the
+merge queue reuses a tested image. New advisories can block an unchanged lockfile,
+including transitive dependencies such as [`cron-parser` through `pg-boss`](https://github.com/advisories/GHSA-r9w7-75q6-r884).
+Update the affected dependency to a patched release and rerun the audit.
 
 ## Supported versions
 

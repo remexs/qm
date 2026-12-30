@@ -1,0 +1,78 @@
+import { channelPair, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
+import "./support/auto-fake-sprites.ts";
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp } from "./support/build-app.ts";
+import { createControlService } from "../src/api/control-service.ts";
+import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
+import { scopeId } from "../src/types.ts";
+import { testConfig } from "./support/test-config.ts";
+
+test(
+  "pg: a linked identity manages its own cron in a private channel whose roster lists the linked email",
+  { timeout: 60_000 },
+  async () => {
+    const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "pg-linked-")) }));
+    try {
+      const control = createControlService(built.app, built.scheduler);
+      const email = "person@example.com";
+      const canonical = "oidc|person";
+      const room = scopeId("channel", "C-room");
+      const channel = { channelId: "C-room", name: "room", isPrivate: true };
+      const destination = { type: "slack", target: "C-room", audienceScopeId: room } as const;
+      const claims = (actorId: string): CapabilityClaims => ({
+        actorId,
+        scopeId: room,
+        audienceScopeId: room,
+        internalAudience: true,
+        destination,
+        destinations: [{ key: "k-room", label: "#room", ...destination }],
+        defaultDestinationKey: "k-room",
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      });
+      const makeCron = () =>
+        built.app.createCron({
+          title: "Room digest",
+          action: "summarize the channel",
+          schedule: { everyMs: 3_600_000 },
+          owner: canonical,
+          createdBy: canonical,
+          ownerScopeId: room,
+        });
+
+      await seedMembers(built.app, [testMember(email, "Person")]);
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
+      await built.principalLinks.link({
+        principalId: email,
+        canonicalId: canonical,
+        evidence: "test: verified sign-in",
+        linkedBy: canonical,
+      });
+      assert.equal(await built.directory.get(canonical), null, "the directory row stays keyed by the linked email");
+
+      const cron = await makeCron();
+      const disabled = await control.setCronEnabled(cron.id, false, claims(canonical));
+      assert.ok(disabled.ok, JSON.stringify(disabled));
+      assert.equal((await built.app.getCron(cron.id))?.enabled, false);
+      assert.equal((await control.deleteCron(cron.id, claims("someone-else"))).ok, false);
+      const deleted = await control.deleteCron(cron.id, claims(canonical));
+      assert.ok(deleted.ok, JSON.stringify(deleted));
+      assert.equal(await built.app.getCron(cron.id), null);
+
+      const kept = await makeCron();
+      await seedChannels(built.app, [channel], []);
+      assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "removed from the room");
+
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
+      await built.principalLinks.unlink(email);
+      assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "no longer the same person");
+      assert.ok(await built.app.getCron(kept.id));
+    } finally {
+      await built.runtime.stop();
+    }
+  },
+);

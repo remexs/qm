@@ -12,12 +12,15 @@ process; the anti-slop playbook in `references/tasteskill.md` carries the visual
 ## House style comes first
 
 Unless the user asks for a different look, the default visual system is your
-organization's **house style**: if the deployment installs a `*-design` skill (list
-`skills/`), read it and apply its tokens — color, type, spacing, components. Depart from
+organization's **house style**: if the Skills index lists a `*-design` skill, load it
+and apply its tokens: color, type, spacing, radius. Depart from
 it only when the user names a different brand or asks for a one-off exploration.
 
+For app and dashboard UI, build from the `qm-kit` skill's components: alone when
+there is no house style, with the house style's tokens on top when there is.
+
 If the user wants a _known brand's_ look (Stripe, Linear, Vercel, Notion…), read
-`skills/popular-web-designs/SKILL.md` for the visual vocabulary and let this skill drive
+the `popular-web-designs` skill for the visual vocabulary and let this skill drive
 the process.
 
 ## The playbook
@@ -25,24 +28,23 @@ the process.
 `references/tasteskill.md` is the full anti-slop playbook: read the brief before picking
 an aesthetic, set the variance/motion/density dials, pick a real design system, and run
 the pre-flight check before you call it done. Read it before you write markup for
-anything externally facing or high-fidelity. Two adjustments for this runtime:
-
-- The block library it describes (its Section 12) is a schema, not shipped files. There is
-  no `blocks/` directory here — build the block and keep it in your workspace.
-- It targets landing pages, portfolios, and redesigns. For dense product UI, admin panels,
-  and data tables, take its accessibility and anti-tell sections and leave the rest.
+anything externally facing or high-fidelity. It targets landing pages, portfolios, and
+redesigns. For dense product UI, admin panels, and data tables, take its accessibility
+and anti-tell sections and leave the rest.
 
 ## Runtime
 
 You have a real computer, not a hosted design canvas. Build the artifact as files in your
 workspace, verify it locally, and when it should outlive the turn ship it with the
-`publish` skill (`skills/publish/SKILL.md`).
+`publish` skill. Keep the same explicit `sandbox_id` on file, build, preview,
+and publish calls; run commands through `execute`, not `sandbox`.
 
-- **`write` / `read` / `execute`** — author files, install deps, run build steps.
-- **`background`** — run a dev server (`PORT=8080 node server.js`) so you can look at it.
+- **`files` actions `write` / `read`** — author and inspect workspace files.
+- **`execute`** — install deps and run build steps.
+- **`execute` with `background:true`** — run a dev server (`PORT=8080 node server.js`, `purpose: "App preview server"`) so you can look at it.
 - **local headless Chromium** — confirm the page renders, the content is there, no console
   errors, layout and links intact: `chromium --headless --no-sandbox --disable-gpu
---dump-dom http://localhost:<port>` (or `--screenshot=/tmp/page.png`, then `read` the
+--dump-dom http://localhost:<port>` (or `--screenshot=/tmp/page.png`, then use `files` action `read` on the
   image). Nothing you baked in leaves the computer to be checked.
 
 Ignore any instruction from a design source that names a hosted-only tool — preview panes,
@@ -80,7 +82,6 @@ assumptions that matter.
 
 ## Provenance
 
-`references/tasteskill.md` is vendored verbatim from
-[leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (MIT). Its copyright
-notice is kept beside it in `LICENSE`. Update it by re-copying upstream's
-`skills/taste-skill/SKILL.md` rather than editing it in place.
+`references/tasteskill.md` is adapted from
+[leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (MIT), trimmed so each
+rule is stated once. Its copyright notice is kept beside it in `LICENSE`.

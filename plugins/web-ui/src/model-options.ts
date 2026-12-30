@@ -1,84 +1,25 @@
-import { t } from "../../chassis/src/i18n.ts";
+import { getRuntimeConfig, type ModelAccount, type RuntimeConfig } from "./runtime-config-cache.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getBaseModel } from "./pi-models.ts";
+import { getBaseModel, type ModelMetadata } from "./pi-models.ts";
 
 export type ModelOptionValue = string;
+
 export interface ModelOption {
   value: ModelOptionValue;
-  harnessId: string;
-  harnessLabel: string;
   model: Model<Api>;
   label: string;
   buttonLabel: string;
   groupLabel: string;
+  displayProvider?: string;
+  source?: string;
+  account?: ModelAccount;
 }
-
-interface ModelMeta {
-  label: string;
-  buttonLabel: string;
-}
-
-const MODEL_CATALOG: Record<string, ModelMeta> = {
-  "claude-opus-5": {
-    label: t("Opus 5"),
-    buttonLabel: "Opus 5",
-  },
-  "claude-opus-4-8": {
-    label: t("Opus 4.8"),
-    buttonLabel: "Opus 4.8",
-  },
-  "claude-sonnet-5": {
-    label: t("Sonnet 5"),
-    buttonLabel: "Sonnet 5",
-  },
-  "claude-haiku-4-5": {
-    label: t("Haiku 4.5"),
-    buttonLabel: "Haiku 4.5",
-  },
-  "claude-fable-5": {
-    label: t("Fable 5"),
-    buttonLabel: "Fable 5",
-  },
-  "gpt-5.6-sol": {
-    label: t("GPT-5.6 Sol"),
-    buttonLabel: "5.6 Sol",
-  },
-  "gpt-5.6-terra": {
-    label: t("GPT-5.6 Terra"),
-    buttonLabel: "5.6 Terra",
-  },
-  "gpt-5.6-luna": {
-    label: t("GPT-5.6 Luna"),
-    buttonLabel: "5.6 Luna",
-  },
-};
-
-const DEFAULT_PICKER_MODEL_IDS: readonly string[] = [
-  "claude-fable-5",
-  "claude-opus-5",
-  "claude-opus-4-8",
-  "claude-sonnet-5",
-  "claude-haiku-4-5",
-];
-const DEFAULT_CODEX_MODEL_IDS: readonly string[] = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"];
-
-function defaultModelIdsForHarness(harnessId: string): readonly string[] {
-  if (harnessId === "codex") return DEFAULT_CODEX_MODEL_IDS;
-  if (harnessId === "claude") return DEFAULT_PICKER_MODEL_IDS;
-  return [...DEFAULT_PICKER_MODEL_IDS, ...DEFAULT_CODEX_MODEL_IDS];
-}
-
-const HARNESS_LABELS: Record<string, string> = {
-  pi: "Pi",
-  opencode: "OpenCode",
-  codex: "Codex",
-  claude: "Claude Code",
-  mock: "Mock",
-};
 
 const PROVIDER_LABELS: Record<string, string> = {
+  "qm:gateway": "Gateway",
   anthropic: "Anthropic",
   openai: "OpenAI",
+  "openai-codex": "OpenAI Codex",
   openrouter: "OpenRouter",
   google: "Google",
   "arcee-ai": "Arcee AI",
@@ -91,10 +32,13 @@ function providerLabel(id: string, name: string, provider: string): string {
     const namedProvider = /^([^:]{2,40}):\s/.exec(name)?.[1]?.trim();
     if (namedProvider) return namedProvider;
   }
-  const key = provider === "openrouter" ? (id.split("/", 1)[0] ?? provider) : provider;
+  return providerName(provider === "openrouter" ? (id.split("/", 1)[0] ?? provider) : provider);
+}
+
+export function providerName(provider: string): string {
   return (
-    PROVIDER_LABELS[key] ??
-    key
+    PROVIDER_LABELS[provider] ??
+    provider
       .split(/[-_]/)
       .filter(Boolean)
       .map((part) => part[0]!.toUpperCase() + part.slice(1))
@@ -102,46 +46,69 @@ function providerLabel(id: string, name: string, provider: string): string {
   );
 }
 
-function buildOption(
-  id: string,
-  harnessId = "pi",
-  qualified = false,
-  catalog: Readonly<Record<string, { name: string; provider: string }>> = {},
-): ModelOption | null {
+function gatewayPresentation(id: string, provider: string): { label: string; provider: string } | null {
+  if (provider !== "qm:gateway" || !id.startsWith("gateway/")) return null;
+  const name = id.split("/").at(-1)!;
+  const family = /^(claude|gpt|gemini)-(.+)$/.exec(name);
+  if (!family) return null;
+  const words = family[2]!.replace(/^((?:[a-z]+-)*)(\d+)-(\d+)(?=-|$)/, "$1$2.$3").split("-");
+  const title = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+  const brand = {
+    claude: { prefix: "", provider: "anthropic" },
+    gpt: { prefix: "GPT-", provider: "openai" },
+    gemini: { prefix: "Gemini ", provider: "google" },
+  }[family[1] as "claude" | "gpt" | "gemini"];
+  return {
+    label: brand.prefix + title,
+    provider: brand.provider,
+  };
+}
+
+function buildOption(id: string, catalog: Readonly<Record<string, ModelMetadata>> = {}): ModelOption | null {
   try {
     const dynamic = catalog[id];
-    const meta = MODEL_CATALOG[id] ?? (dynamic ? { label: dynamic.name, buttonLabel: dynamic.name } : null);
+    const meta = dynamic ? { label: dynamic.label, buttonLabel: dynamic.buttonLabel } : null;
     if (!meta) return null;
     const model = getBaseModel(id, dynamic);
+    const presentation = gatewayPresentation(id, String(model.provider));
     return {
-      value: qualified ? `${harnessId}:${id}` : id,
-      harnessId,
-      harnessLabel: HARNESS_LABELS[harnessId] ?? harnessId,
+      value: id,
       model,
       ...meta,
-      groupLabel: providerLabel(id, meta.label, dynamic?.provider ?? String(model.provider ?? model.api ?? "other")),
+      ...(dynamic?.source ? { source: dynamic.source } : {}),
+      ...(presentation
+        ? {
+            label: [id, id.slice("gateway/".length)].includes(meta.label) ? presentation.label : meta.label,
+            buttonLabel: [id, id.slice("gateway/".length)].includes(meta.buttonLabel)
+              ? presentation.label
+              : meta.buttonLabel,
+            displayProvider: presentation.provider,
+          }
+        : {}),
+      groupLabel: providerLabel(
+        id,
+        meta.label,
+        presentation?.provider ?? dynamic?.provider ?? String(model?.provider ?? model?.api ?? "other"),
+      ),
     };
   } catch {
     return null;
   }
 }
 
-function buildOptions(
+export function runtimeModelOptions(
   ids: readonly string[],
-  harnessId = "pi",
-  qualified = false,
-  catalog: Readonly<Record<string, { name: string; provider: string }>> = {},
+  catalog: Readonly<Record<string, ModelMetadata>> = {},
 ): ModelOption[] {
   const seen = new Set<string>();
   const out: ModelOption[] = [];
   for (const id of ids) {
     if (seen.has(id)) continue;
     seen.add(id);
-    const opt = buildOption(id, harnessId, qualified, catalog);
+    const opt = buildOption(id, catalog);
     if (opt) out.push(opt);
   }
-  if (out.length) return out;
-  return harnessId === "pi" ? buildOptions(DEFAULT_PICKER_MODEL_IDS, "pi", qualified, catalog) : [];
+  return out;
 }
 
 interface RuntimeOptions {
@@ -149,103 +116,62 @@ interface RuntimeOptions {
   defaultValue: string | null;
 }
 
-const FALLBACK: RuntimeOptions = { options: buildOptions(DEFAULT_PICKER_MODEL_IDS), defaultValue: null };
-const byScope = new Map<string, RuntimeOptions>();
-let lastApplied: RuntimeOptions = FALLBACK;
+const FALLBACK: RuntimeOptions = { options: [], defaultValue: null };
+const derived = new WeakMap<RuntimeConfig, RuntimeOptions>();
 
 function runtimeFor(scopeKey?: string | null): RuntimeOptions {
-  if (scopeKey === undefined) return lastApplied;
-  return (scopeKey !== null ? byScope.get(scopeKey) : undefined) ?? lastApplied;
+  const config = getRuntimeConfig(scopeKey);
+  if (!config) return FALLBACK;
+  let options = derived.get(config);
+  if (!options) {
+    options = {
+      options: [
+        ...runtimeModelOptions(config.models, config.modelCatalog),
+        ...(config.otherAccounts ?? []).flatMap(({ account, models, modelCatalog }) =>
+          runtimeModelOptions(models, modelCatalog).map((option) => ({
+            ...option,
+            value: `${account}:${option.value}`,
+            account,
+          })),
+        ),
+      ],
+      defaultValue: config.effective.modelId,
+    };
+    derived.set(config, options);
+  }
+  return options;
 }
 
 export function getModelOptions(scopeKey?: string | null): ModelOption[] {
   return runtimeFor(scopeKey).options;
 }
 
-export function getHarnessOptions(scopeKey?: string | null): Array<{ value: string; label: string }> {
-  const options = runtimeFor(scopeKey).options;
-  return [...new Map(options.map((option) => [option.harnessId, option.harnessLabel])).entries()].map(
-    ([value, label]) => ({ value, label }),
-  );
+export function modelOptionFor(value: ModelOptionValue, scopeKey?: string | null): ModelOption | undefined {
+  const options = getModelOptions(scopeKey);
+  const account = getRuntimeConfig(scopeKey)?.account;
+  const covered = account === "personal" ? ["anthropic", "openai"] : [account];
+  const prefix = covered.map((name) => `${name}:`).find((name) => value.startsWith(name));
+  const current = prefix ? value.slice(prefix.length) : value;
+  return options.find((option) => option.value === current);
 }
 
-export function getModelOptionsForHarness(harnessId: string, scopeKey?: string | null): ModelOption[] {
-  return runtimeFor(scopeKey).options.filter((option) => option.harnessId === harnessId);
+export function modelOptionAccount(option: ModelOption, scopeKey?: string | null): ModelAccount | undefined {
+  const account = option.account ?? getRuntimeConfig(scopeKey)?.account;
+  return account === "personal" ? undefined : account;
 }
 
-export function applyPickerModelIds(ids: readonly string[] | null | undefined, baseModelId?: string | null): void {
-  lastApplied = {
-    options: buildOptions(ids && ids.length ? ids : DEFAULT_PICKER_MODEL_IDS),
-    defaultValue: baseModelId ?? null,
-  };
-}
-
-export function runtimeModelOptions(
-  approvedHarnesses: readonly string[],
-  modelsByHarness: Readonly<Record<string, readonly string[]>>,
-  catalog: Readonly<Record<string, { name: string; provider: string }>> = {},
-): ModelOption[] {
-  const options = approvedHarnesses.flatMap((harnessId) => {
-    const configured = buildOptions(modelsByHarness[harnessId] ?? [], harnessId, true, catalog);
-    return configured.length
-      ? configured
-      : buildOptions(defaultModelIdsForHarness(harnessId), harnessId, true, catalog);
-  });
-  return options.length ? options : buildOptions(DEFAULT_PICKER_MODEL_IDS);
-}
-
-export function applyRuntimeOptions(
-  scopeKey: string | null,
-  approvedHarnesses: readonly string[],
-  modelsByHarness: Readonly<Record<string, readonly string[]>>,
-  effective: { harnessId: string; modelId: string },
-  catalog: Readonly<Record<string, { name: string; provider: string }>> = {},
-): void {
-  const options = runtimeModelOptions(approvedHarnesses, modelsByHarness, catalog);
-  const applied = { options, defaultValue: `${effective.harnessId}:${effective.modelId}` };
-  lastApplied = applied;
-  if (scopeKey !== null) byScope.set(scopeKey, applied);
+export function modelPickValue(option: ModelOption, scopeKey?: string | null): ModelOptionValue {
+  const account = option.account ? undefined : modelOptionAccount(option, scopeKey);
+  return account ? `${account}:${option.value}` : option.value;
 }
 
 export function defaultModelValue(scopeKey?: string | null): ModelOptionValue {
+  return runtimeFor(scopeKey).defaultValue ?? "";
+}
+
+export function transcriptModel(scopeKey?: string | null): Model<Api> | undefined {
   const { options, defaultValue } = runtimeFor(scopeKey);
-  return options.find((o) => o.value === defaultValue)?.value ?? options[0]!.value;
+  return options.find((o) => o.value === defaultValue)?.model;
 }
 
-export function transcriptModel(scopeKey?: string | null): Model<Api> {
-  const { options, defaultValue } = runtimeFor(scopeKey);
-  return (options.find((o) => o.value === defaultValue) ?? options[0]!).model;
-}
-
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultracode" | "auto";
-
-export const EFFORT_LEVELS: Array<{ value: EffortLevel; label: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-  { value: "max", label: "Max" },
-  { value: "ultracode", label: "Ultracode" },
-];
-
-export function effortLabel(level: EffortLevel): string {
-  return t(EFFORT_LEVELS.find((option) => option.value === level)?.label ?? level);
-}
-
-export function harnessSupportsEffort(harnessId: string): boolean {
-  return harnessId === "pi" || harnessId === "codex" || harnessId === "claude";
-}
-
-export function harnessSupportsFastMode(harnessId: string): boolean {
-  return harnessId === "pi" || harnessId === "claude";
-}
-
-export function harnessSupportsSteer(harnessId: string): boolean {
-  return harnessId === "pi" || harnessId === "claude" || harnessId === "codex" || harnessId === "opencode";
-}
-
-export function defaultEffortForModel(model: Model<Api>): EffortLevel {
-  const provider = String(model.provider ?? model.api ?? "").toLowerCase();
-  return provider.includes("anthropic") ? "low" : "auto";
-}
+export { EFFORT_LEVELS, defaultEffortForModel, effortLabel, type EffortLevel } from "./runtime-capabilities.ts";

@@ -6,6 +6,9 @@ import { createPostgresLeaderLease, createNoopLeaderLease } from "../src/persist
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the leader-lease tests";
 
+const warnings: string[] = [];
+process.on("warning", (warning) => warnings.push(warning.message));
+
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => (resolve = r));
@@ -24,7 +27,7 @@ test("no-op lease: hold runs fn and returns its value (single-instance dev/test 
 });
 
 test("pg lease: while the leader's fn is running, a SECOND instance on the same key is skipped", { skip }, async () => {
-  const pg = createPgPool(URL!, []);
+  const pg = createPgPool(URL!);
   try {
     const leader = createPostgresLeaderLease(pg);
     const other = createPostgresLeaderLease(pg);
@@ -57,7 +60,7 @@ test(
   "pg lease: a second in-process hold on the same instance's held key is skipped (no reentrant win)",
   { skip },
   async () => {
-    const pg = createPgPool(URL!, []);
+    const pg = createPgPool(URL!);
     try {
       const lease = createPostgresLeaderLease(pg);
       const started = deferred();
@@ -82,7 +85,7 @@ test(
 );
 
 test("pg lease: a separate key is independent (each loop has its own leader gate)", { skip }, async () => {
-  const pg = createPgPool(URL!, []);
+  const pg = createPgPool(URL!);
   try {
     const a = createPostgresLeaderLease(pg);
     const b = createPostgresLeaderLease(pg);
@@ -108,7 +111,7 @@ test("pg lease: a separate key is independent (each loop has its own leader gate
 });
 
 test("pg lease: fn throwing still releases the lock (and the error propagates)", { skip }, async () => {
-  const pg = createPgPool(URL!, []);
+  const pg = createPgPool(URL!);
   try {
     const a = createPostgresLeaderLease(pg);
     const b = createPostgresLeaderLease(pg);
@@ -128,8 +131,8 @@ test(
   "pg lease: a dead holder's lock auto-releases with its connection (no TTL wait), and the holder recovers",
   { skip },
   async () => {
-    const holderPool = createPgPool(URL!, []);
-    const standbyPool = createPgPool(URL!, []);
+    const holderPool = createPgPool(URL!);
+    const standbyPool = createPgPool(URL!);
     try {
       const holder = createPostgresLeaderLease(holderPool);
       const standby = createPostgresLeaderLease(standbyPool);
@@ -147,12 +150,13 @@ test(
 
       const killed = await standbyPool.q(
         `WITH k AS (SELECT hashtextextended('leader-lease:failover:key', 0) AS v)
-       SELECT pg_terminate_backend(l.pid) AS ok
+       SELECT pg_terminate_backend(l.pid, 5000) AS ok
          FROM pg_locks l, k
         WHERE l.locktype = 'advisory' AND l.granted
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND l.classid::bigint = ((k.v >> 32) & 4294967295) AND l.objid::bigint = (k.v & 4294967295)`,
       );
-      assert.equal(killed.length, 1, "found and terminated the holder's lock connection");
+      assert.deepEqual(killed, [{ ok: true }], "the holder's lock connection has terminated");
 
       assert.equal(
         await standby.hold("failover:key", async () => "second"),
@@ -175,6 +179,27 @@ test(
     } finally {
       await holderPool.close();
       await standbyPool.close();
+    }
+  },
+);
+
+test(
+  "pg lease: concurrent holds on one lease share its connection without pg's concurrent-query deprecation",
+  { skip },
+  async () => {
+    const pg = createPgPool(URL!);
+    try {
+      const lease = createPostgresLeaderLease(pg);
+      const keys = ["concurrent:a", "concurrent:b", "concurrent:c"];
+      const out = await Promise.all(keys.map((key) => lease.hold(key, async () => key)));
+      assert.deepEqual(out, keys);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(
+        warnings.filter((message) => message.includes("already executing a query")),
+        [],
+      );
+    } finally {
+      await pg.close();
     }
   },
 );

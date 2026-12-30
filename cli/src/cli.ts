@@ -20,14 +20,17 @@ import { runInit } from "./commands/init.ts";
 import { runSetup } from "./commands/setup.ts";
 import { runSandboxBuild } from "./commands/sandbox.ts";
 import { runChecks, runCheckCommand } from "./commands/check.ts";
-import { assertNodeEngine } from "./preflight.ts";
+import { sandboxProvidersLeftOut } from "./sandbox-providers.ts";
 import { devCiDown, devCiUp } from "./backends/dev-ci.ts";
-import { hostingProvider, hostingProviderUpFlags, type DeployContext } from "./backends/registry.ts";
+import { hostingProvider, hostingProviderUpFlags, stringFlag, type DeployContext } from "./backends/registry.ts";
 import { runConformance } from "./commands/conformance.ts";
 import { renderSlackFiles, runOutputs } from "./commands/outputs.ts";
 import { cliVersion } from "./manifest.ts";
 import { gitTopLevel, promptHidden, writeEnvValue } from "./util.ts";
 import { scopeStorageKey } from "./scope-storage-key.ts";
+import { runAdminLogin } from "./commands/admin-login.ts";
+import { runUiPublish } from "./commands/ui.ts";
+import { syncDeploymentLayer } from "./deployment-layer.ts";
 
 interface Parsed {
   positionals: string[];
@@ -36,7 +39,19 @@ interface Parsed {
 
 type Flags = Parsed["flags"];
 
-const BOOLEAN_FLAGS = new Set(["build-only", "ci", "dry-run", "f", "follow", "json", "live", "purge", "static", "yes"]);
+const BOOLEAN_FLAGS = new Set([
+  "build-only",
+  "ci",
+  "dry-run",
+  "f",
+  "follow",
+  "json",
+  "live",
+  "purge",
+  "static",
+  "upgrade-minio",
+  "yes",
+]);
 
 function parse(args: string[]): Parsed {
   const positionals: string[] = [];
@@ -66,23 +81,16 @@ function parse(args: string[]): Parsed {
   return { positionals, flags };
 }
 
-function strFlag(flags: Flags, name: string): string | undefined {
-  const v = flags[name];
-  if (v === undefined) return undefined;
-  if (typeof v !== "string") throw new CliError(`--${name} needs a value`, { clause: "cli.invocation" });
-  return v;
-}
-
 const boolFlag = (flags: Flags, name: string): boolean => flags[name] === true;
 
 function targetFlag(flags: Flags): Target | undefined {
-  const target = strFlag(flags, "target");
+  const target = stringFlag(flags, "target");
   if (target !== undefined && !isTarget(target)) throw new CliError(`--target must be ${hostingProviderChoices()}`);
   return target;
 }
 
 function modelProviderFlag(flags: Flags): ModelProvider | undefined {
-  const provider = strFlag(flags, "model-provider");
+  const provider = stringFlag(flags, "model-provider");
   if (provider !== undefined && !isModelProvider(provider)) {
     throw new CliError(`--model-provider must be ${MODEL_PROVIDERS.join(" | ")}`, { clause: "cli.invocation" });
   }
@@ -90,7 +98,7 @@ function modelProviderFlag(flags: Flags): ModelProvider | undefined {
 }
 
 function emailTransportFlag(flags: Flags): EmailTransport | undefined {
-  const transport = strFlag(flags, "email-transport");
+  const transport = stringFlag(flags, "email-transport");
   if (transport !== undefined && !isEmailTransport(transport)) {
     throw new CliError(`--email-transport must be ${EMAIL_TRANSPORTS.join(" | ")}`, { clause: "cli.invocation" });
   }
@@ -113,16 +121,26 @@ ${bold("DEPLOY (operator)")} ${dim("— runs in the deployment directory")}
   init [path] [--org <id>] [--target ${HOSTING_PROVIDER_IDS.join("|")}]
        [--model-provider ${MODEL_PROVIDERS.join("|")}]
        [--email-transport ${EMAIL_TRANSPORTS.join("|")}]
+       [--repo <HTTPS-GitHub-URL> --branch <name>]
                                            scaffold a deployment directory (the base model
                                            provider defaults to anthropic; its API key is a
                                            required secret; sign-in emails default to resend,
                                            and only the chosen transport's keys are scaffolded)
+                                           repo and branch select Render Git builds (Render only)
   setup [path]                             interactive wizard: scaffold if needed, then walk the
                                            missing secrets with per-provider instructions
   up                                       build images and bring the deployment up
      --build-from[=<qm-repo>]              build from local Dockerfiles instead of pulling
+     --build-only --image-label <label>
+       --candidate-out <file>               build immutable AWS images and write their manifest
+     --candidate <file>                    snapshot, migrate, and deploy exact AWS candidate images
+     --inactive                            deploy that candidate before this stack owns public DNS (AWS only)
+     --build-concurrency <n>                concurrent AWS candidate image builds (default: 1)
+     --restart <workloads>                  replace selected AWS tasks even when their definition is unchanged
+     --upgrade-minio                       upgrade MinIO to the source commit (Render only)
      --dry-run                             resolve the config + report the plan, change nothing
   plan                                     an alias for up --dry-run
+  migrate --candidate <file> --yes         run only an AWS candidate's DB migrations in its target network
   check                                    validate config + sandbox/ (skills & tools); no build; verifies
                                            provider credentials whose values are present locally
     --json                                 machine-readable results keyed by contract clause
@@ -131,53 +149,66 @@ ${bold("DEPLOY (operator)")} ${dim("— runs in the deployment directory")}
   config get <dot.path>                    print one config value (raw scalar, JSON otherwise)
   slack render                             render the bot manifest (+ SSO manifest for Slack OIDC)
   outputs [--json]                         print the Web UI, health, and Slack app creation links
+  admin-login [--email <admin-email>]      print a single-use admin login link, valid for five minutes
+  ui publish --dir <dist-web>              upload a built web UI and make it live without restarting core
+  ui publish --release <id>                make an earlier web UI release live again (roll back)
   proof scope-key <scope-id>               derive the provider snapshot key for an exact scope
   infra render                             re-derive infra/terraform.tfvars from config
   infra build-image                        build the AWS deploy MicroVM image and record its pin
   infra delete-image --yes                 terminate its MicroVMs and delete the AWS deploy image
   infra delete-task-definitions --yes      delete the stack's AWS ECS task definition revisions
   conformance [dir] [--static]             run static gates and compare the live resolved layer
+  layer sync                               reconcile the configured deployment layer
   secrets push [--from <env-file>]         upload the computed secret set to the target store
   secrets set <KEY> [<value>]              write one .env value in place (dedupes the key, keeps
      [--from-file <path>]                  order and file mode); reads stdin or prompts when no
                                            value is given, so the secret never hits shell history
   status                                   show what's running
   logs [<service>] [-f] [--tail <n>]       tail service logs (omit <service> for all, interleaved)
-  down [--purge]                           stop the deployment (--purge drops docker volumes)
+  down [--purge]                           stop the deployment (--purge deletes Docker or Render data)
   rollback [--to <target>]                 roll back workloads (AWS: prior deployment manifest,
-                                           or manifest id/release label; Fly: sandbox image/tag)
+                                           or manifest id/release label; Render: previous release,
+                                           or a release label from qm status, a commit, or a deploy ID)
   sandbox build [--from <img>] [--tag <t>] [--dry-run]
                                            build and validate the sandbox image locally
-  sandbox publish [--from <img>] [--app <registry/repo>] [--tag <t>] [--dry-run]
-                                           build, push, resolve digest, and record the immutable pin
 
   ${dim("Options (apply to all deploy commands):")}
     --config <path>                        path to deploy config (default: qm.config.jsonc in deploy dir)
     --env-file <path>                      path to .env (default: .env in the deploy dir)
     --sandbox-dir <path>                   path to the sandbox layer dir (default: sandbox/ in the deploy dir)
 
+${bold("TENANTS (operator)")} ${dim("— runs in the QM repo with DATABASE_URL set to the database owner login")}
+  tenant create [--brand-name <name>]      create a tenant
+  tenant list                              list tenants
+  tenant settings set <tenant> <key> <json>
+                                           set one tenant setting (null removes it)
+  tenant members add <tenant> <email> [--admin]
+                                           add a member to the tenant's directory, optionally as org admin
+  db grant <role>                          grant the app login <role> access to the public and pgboss schemas;
+                                           run as the database owner after migrations
+
 ${bold("DEVELOP (contributor)")} ${dim("— runs in the QM repo")}
-  dev up [--org <id>] · dev down · dev status · dev restart · dev canary · dev logs · dev doctor [options]
+  dev up [--surface web|slack|both] [--org <id>] · dev down · dev status · dev restart · dev canary · dev logs · dev doctor [options]
                                            run the supervised contributor engine in scripts/dev/
   dev --ci [up|down]                       CI mode: core only (Slack in-process), no pool lease (live-e2e)
 
   help · version
 
-${dim("target is set in the config: docker runs local containers, fly deploys Fly apps, and aws deploys ECS.")}
-${dim("status/logs/down act on the configured target. Fly uses Fly Machines; AWS uses Lambda MicroVMs.")}
+${dim("target is set in the config: docker runs local containers, fly deploys Fly apps, aws deploys ECS, and render deploys Render services.")}
+${dim("status/logs/down act on the configured target. Fly uses Fly Machines; AWS uses Lambda MicroVMs; Render uses Render Sandboxes.")}
 `;
 
 const deploymentBackend = (ctx: DeployContext) => hostingProvider(ctx.target).createBackend(ctx);
 
 function deployContext(flags: Flags, dir?: string): DeployContext {
-  const explicit = strFlag(flags, "config");
+  const explicit = stringFlag(flags, "config");
   const target = targetFlag(flags);
   const loaded = explicit
     ? loadConfigAt(explicit, target ? { target } : undefined)
     : loadConfigInDir(resolve(dir ?? process.cwd()), target ? { target } : undefined);
   const configDir = dirname(loaded.path);
-  const sandboxDir = resolve(strFlag(flags, "sandbox-dir") ?? join(configDir, "sandbox"));
-  const envFile = strFlag(flags, "env-file");
+  const sandboxDir = resolve(stringFlag(flags, "sandbox-dir") ?? join(configDir, "sandbox"));
+  const envFile = stringFlag(flags, "env-file");
   return {
     config: loaded.config,
     configPath: loaded.path,
@@ -209,7 +240,7 @@ function rejectExtraPositionals(positionals: readonly string[], maximum: number)
 }
 
 function intFlag(flags: Flags, name: string): number | undefined {
-  const s = strFlag(flags, name);
+  const s = stringFlag(flags, name);
   if (s === undefined) return undefined;
   if (!/^\d+$/.test(s)) throw new CliError(`--${name} must be a non-negative integer`, { clause: "cli.invocation" });
   return Number(s);
@@ -252,12 +283,14 @@ async function dispatch(argv: string[]): Promise<void> {
     }
 
     case "init": {
-      rejectUnknownFlags(flags, ["org", "target", "model-provider", "email-transport"]);
+      rejectUnknownFlags(flags, ["org", "target", "model-provider", "email-transport", "repo", "branch"]);
       rejectExtraPositionals(positionals, 1);
       const target = targetFlag(flags);
       const modelProvider = modelProviderFlag(flags);
       const emailTransport = emailTransportFlag(flags);
-      const org = strFlag(flags, "org");
+      const org = stringFlag(flags, "org");
+      const repo = stringFlag(flags, "repo");
+      const branch = stringFlag(flags, "branch");
       const dir = positionals[0] !== undefined ? resolve(positionals[0]) : resolve(process.cwd());
       runInit({
         dir,
@@ -265,6 +298,8 @@ async function dispatch(argv: string[]): Promise<void> {
         ...(target ? { target } : {}),
         ...(modelProvider ? { modelProvider } : {}),
         ...(emailTransport ? { emailTransport } : {}),
+        ...(repo !== undefined ? { repo } : {}),
+        ...(branch !== undefined ? { branch } : {}),
       });
       return;
     }
@@ -295,6 +330,7 @@ async function dispatch(argv: string[]): Promise<void> {
         "follow",
         "fix",
         "sandbox",
+        "surface",
         "no-watch",
         "org",
       ]);
@@ -302,11 +338,23 @@ async function dispatch(argv: string[]): Promise<void> {
         rejectExtraPositionals(positionals, 1);
       const root = gitTopLevel();
       const configPath = findConfigPath(root);
-      const orgId = strFlag(flags, "org") ?? (configPath && readConfigOrgId(configPath)) ?? "acme";
+      const orgId = stringFlag(flags, "org") ?? (configPath && readConfigOrgId(configPath)) ?? "acme";
       const result = spawnSync(process.execPath, [join(root, "scripts/dev/cli.ts"), ...argv.slice(1)], {
         cwd: root,
         stdio: "inherit",
         env: { ...process.env, DEV_INSTANCE_ORG_ID: orgId },
+      });
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+      return;
+    }
+
+    case "tenant":
+    case "db": {
+      const root = gitTopLevel();
+      const result = spawnSync(process.execPath, [join(root, `scripts/${cmd}.ts`), ...argv.slice(1)], {
+        cwd: root,
+        stdio: "inherit",
       });
       if (result.error) throw result.error;
       process.exitCode = result.status ?? 1;
@@ -319,8 +367,7 @@ async function dispatch(argv: string[]): Promise<void> {
           rejectUnknownFlags(flags, ["json", "live", "config", "env-file", "sandbox-dir", "target"]);
           rejectExtraPositionals(positionals, 0);
           const ctx = deployContext(flags);
-          assertNodeEngine(ctx.configDir);
-          const result = runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
+          const result = await runCheckCommand(ctx.config, ctx.configDir, ctx.sandboxDir, ctx.envFile, false);
           if (boolFlag(flags, "live")) {
             const checkLive = deploymentBackend(ctx).checkLive;
             if (!checkLive)
@@ -425,6 +472,29 @@ async function dispatch(argv: string[]): Promise<void> {
       return;
     }
 
+    case "ui": {
+      rejectUnknownFlags(flags, ["dir", "release", "config", "env-file", "sandbox-dir", "target"]);
+      rejectExtraPositionals(positionals, 1);
+      if (positionals[0] !== "publish")
+        throw new CliError(`usage: ${CLI_NAME} ui publish --dir <built web UI> | --release <id>`, {
+          clause: "cli.invocation",
+        });
+      const ctx = deployContext(flags);
+      runUiPublish(ctx.config, { dir: stringFlag(flags, "dir"), release: stringFlag(flags, "release") });
+      return;
+    }
+
+    case "admin-login": {
+      rejectUnknownFlags(flags, ["config", "env-file", "email"]);
+      rejectExtraPositionals(positionals, 0);
+      runAdminLogin({
+        configPath: stringFlag(flags, "config"),
+        envFile: stringFlag(flags, "env-file"),
+        email: stringFlag(flags, "email"),
+      });
+      return;
+    }
+
     case "conformance": {
       rejectUnknownFlags(flags, ["static", "config", "env-file", "sandbox-dir", "target"]);
       rejectExtraPositionals(positionals, 1);
@@ -457,6 +527,15 @@ async function dispatch(argv: string[]): Promise<void> {
       return;
     }
 
+    case "layer": {
+      rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target"]);
+      rejectExtraPositionals(positionals, 1);
+      if (positionals[0] !== "sync") throw new CliError(`usage: ${CLI_NAME} layer sync`);
+      const ctx = deployContext(flags);
+      await syncDeploymentLayer({ ...ctx, transport: hostingProvider(ctx.target).deploymentLayerTransport });
+      return;
+    }
+
     case "up":
     case "plan": {
       const common = ["config", "env-file", "sandbox-dir", "target", "dry-run"];
@@ -467,50 +546,48 @@ async function dispatch(argv: string[]): Promise<void> {
       const provider = hostingProvider(ctx.target);
       rejectUnknownFlags(flags, [...common, ...provider.upFlags]);
       const upOptions = provider.upOptions(ctx, flags, dryRun);
-      runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
+      const { sandboxProviders } = runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
+      const leftOut = sandboxProvidersLeftOut(sandboxProviders, ctx.target, upOptions);
+      if (leftOut) throw new CliError(leftOut, { clause: "sandbox-providers.delivery" });
       await provider.createBackend(ctx).up(upOptions);
+      return;
+    }
+
+    case "migrate": {
+      rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "candidate", "yes"]);
+      rejectExtraPositionals(positionals, 0);
+      const ctx = deployContext(flags);
+      const candidate = stringFlag(flags, "candidate");
+      if (!candidate) throw new CliError("migrate requires --candidate <file>", { clause: "cli.invocation" });
+      if (!boolFlag(flags, "yes")) throw new CliError("migrate requires --yes", { clause: "cli.invocation" });
+      const backend = deploymentBackend(ctx);
+      if (!backend.migrateCandidate) {
+        throw new CliError("migrate is only available for target aws", { clause: "cli.invocation" });
+      }
+      await backend.migrateCandidate(candidate);
       return;
     }
 
     case "sandbox": {
       const sub = positionals[0];
-      if (sub !== "build" && sub !== "publish") {
-        throw new CliError(
-          `usage: ${CLI_NAME} sandbox build|publish [--from <image>] [--app <registry/repo>] [--tag <label>] [--dry-run]`,
-        );
+      if (sub !== "build") {
+        throw new CliError(`usage: ${CLI_NAME} sandbox build [--from <image>] [--tag <label>] [--dry-run]`);
       }
       rejectExtraPositionals(positionals, 1);
-      rejectUnknownFlags(flags, [
-        "config",
-        "env-file",
-        "sandbox-dir",
-        "target",
-        "from",
-        "tag",
-        "dry-run",
-        ...(sub === "publish" ? ["app"] : []),
-      ]);
+      rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "from", "tag", "dry-run"]);
       const ctx = deployContext(flags);
       runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
-      const from = strFlag(flags, "from");
-      const app = strFlag(flags, "app");
-      const tag = strFlag(flags, "tag");
-      const common = {
+      if (ctx.target === "render")
+        throw new CliError("Render Sandboxes use the native Render base image; sandbox build is not supported");
+      const from = stringFlag(flags, "from");
+      const tag = stringFlag(flags, "tag");
+      runSandboxBuild({
         sandboxDir: ctx.sandboxDir,
         config: ctx.config,
         ...(from ? { from } : {}),
         ...(tag ? { tag } : {}),
         dryRun: boolFlag(flags, "dry-run"),
-      };
-      if (sub === "build") runSandboxBuild(common);
-      else {
-        await hostingProvider(ctx.target).publishSandbox(ctx, {
-          ...common,
-          configPath: ctx.configPath,
-          ...(app ? { app } : {}),
-          ...(ctx.envFile ? { envFile: ctx.envFile } : {}),
-        });
-      }
+      });
       return;
     }
 
@@ -541,7 +618,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "to"]);
       rejectExtraPositionals(positionals, 0);
       const ctx = deployContext(flags);
-      return deploymentBackend(ctx).rollback(strFlag(flags, "to"));
+      return deploymentBackend(ctx).rollback(stringFlag(flags, "to"));
     }
 
     case "doctor": {
@@ -574,7 +651,7 @@ async function dispatch(argv: string[]): Promise<void> {
             clause: "cli.invocation",
           });
         }
-        const fromFile = strFlag(flags, "from-file");
+        const fromFile = stringFlag(flags, "from-file");
         if (positionals[2] !== undefined && fromFile !== undefined) {
           throw new CliError(`secrets set takes a value argument or --from-file, not both`, {
             clause: "cli.invocation",
@@ -599,7 +676,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectExtraPositionals(positionals, 1);
       rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "from"]);
       const ctx = deployContext(flags);
-      const from = strFlag(flags, "from") ?? ctx.envFile;
+      const from = stringFlag(flags, "from") ?? ctx.envFile;
       return deploymentBackend(ctx).secretsPush(from);
     }
 

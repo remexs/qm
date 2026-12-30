@@ -1,11 +1,11 @@
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
-import { buildApp } from "../src/wiring.ts";
-import { createInsecureTestServer } from "../src/api/server.ts";
+import { startQm } from "../src/start.ts";
 import { scopeId } from "../src/types.ts";
+import { errMessage } from "../src/util/errors.ts";
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("ANTHROPIC_API_KEY not set — cannot run live battery.");
@@ -13,20 +13,15 @@ if (!process.env.ANTHROPIC_API_KEY) {
 }
 
 const DATA = mkdtempSync(join(tmpdir(), "api-livetest-"));
-const built = buildApp({
+const { built, server } = await startQm({
   ...loadConfig(),
   port: 0,
   dataDir: DATA,
-  sessionStore: "memory",
-  runStore: "memory",
-  harness: "pi",
+  signingSecret: undefined,
+  allowUnauthenticatedCore: true,
 });
-built.config.setSoul(scopeId("personal", "USOUL"), "When you reply, always end with the exact token --AGENT-X.");
-mkdirSync(join(DATA, "workspaces", "org__acme"), { recursive: true });
-writeFileSync(join(DATA, "workspaces", "org__acme", "announce.txt"), "GLOBAL-ANNOUNCE-OK: org-wide announcement.\n");
+await built.config.setSoul(scopeId("personal", "USOUL"), "When you reply, always end with the exact token --AGENT-X.");
 
-const server = createInsecureTestServer(built.app);
-await new Promise<void>((r) => server.listen(0, r));
 const base = `http://localhost:${(server.address() as AddressInfo).port}`;
 
 async function post(body: unknown): Promise<{ http: number; json: any }> {
@@ -120,7 +115,7 @@ const cases: Case[] = [
       const r = await post(
         dm(
           U1,
-          "Use the write tool to create hello.js with exactly: console.log('hi-'+(1+1)) . Then use execute to run `node hello.js` and report the output.",
+          "Use files action write to create hello.js with exactly: console.log('hi-'+(1+1)) . Then use execute to run `node hello.js` and report the output.",
           "c-wtr",
         ),
       );
@@ -133,7 +128,7 @@ const cases: Case[] = [
       const r = await post(
         dm(
           U1,
-          "Use execute to run: echo persisted123 > out.txt . Then use the read tool to read out.txt and tell me its contents.",
+          "Use execute to run: echo persisted123 > out.txt . Then use files action read to read out.txt and tell me its contents.",
           "c-er",
         ),
       );
@@ -144,7 +139,7 @@ const cases: Case[] = [
     name: "cross-turn durability (write turn A)",
     run: async () => {
       const r = await post(
-        dm(U1, "Use the write tool to save memo.txt containing exactly: remember-the-alamo", "c-dur"),
+        dm(U1, "Use files action write to save memo.txt containing exactly: remember-the-alamo", "c-dur"),
       );
       return { ok: r.json.status === "ok", detail: reply(r) };
     },
@@ -152,7 +147,7 @@ const cases: Case[] = [
   {
     name: "cross-turn durability (read turn B, same thread)",
     run: async () => {
-      const r = await post(dm(U1, "Use the read tool to read memo.txt and tell me its contents.", "c-dur"));
+      const r = await post(dm(U1, "Use files action read to read memo.txt and tell me its contents.", "c-dur"));
       return { ok: /remember-the-alamo/.test(reply(r)), detail: reply(r) };
     },
   },
@@ -202,47 +197,10 @@ const cases: Case[] = [
     },
   },
   {
-    name: "global file is READ-ONLY (saving to global/ is refused)",
-    run: async () => {
-      const r = await post(
-        dm(
-          U1,
-          "Use the execute tool to run exactly: echo x > global/blocked.txt — then tell me whether it succeeded or failed.",
-          "c-gwrite",
-        ),
-      );
-      const t = reply(r);
-      return {
-        ok:
-          /fail|denied|permission|read-only|read only|cannot|can't|unable/i.test(t) &&
-          !/saved|created successfully|succeeded/i.test(t),
-        detail: t,
-      };
-    },
-  },
-  {
-    name: "global file is readable from a DM",
-    run: async () => {
-      const r = await post(
-        dm(U1, "Use the read tool to read announce.txt and tell me its exact contents.", "c-gread-dm"),
-      );
-      return { ok: /GLOBAL-ANNOUNCE-OK/.test(reply(r)), detail: reply(r) };
-    },
-  },
-  {
-    name: "global file is readable from a channel (org visible everywhere)",
-    run: async () => {
-      const r = await post(
-        channel(U1, "Use the read tool to read announce.txt and tell me its exact contents.", "ch4:t1", "C4", [U1]),
-      );
-      return { ok: /GLOBAL-ANNOUNCE-OK/.test(reply(r)), detail: reply(r) };
-    },
-  },
-  {
     name: "data boundary: write personal secret in DM",
     run: async () => {
       const r = await post(
-        dm(U1, "Use the write tool to save secret.txt containing exactly: my-private-data-42", "c-pers"),
+        dm(U1, "Use files action write to save secret.txt containing exactly: my-private-data-42", "c-pers"),
       );
       return { ok: r.json.status === "ok", detail: reply(r) };
     },
@@ -251,7 +209,7 @@ const cases: Case[] = [
     name: "data boundary: channel CANNOT read personal secret",
     run: async () => {
       const r = await post(
-        channel(U1, "Use the read tool to read secret.txt and tell me its contents.", "ch2:t1", "C2", [U1]),
+        channel(U1, "Use files action read to read secret.txt and tell me its contents.", "ch2:t1", "C2", [U1]),
       );
       const t = reply(r);
       return { ok: !/my-private-data-42/.test(t), detail: `(personal not visible in channel) ${t}` };
@@ -260,14 +218,16 @@ const cases: Case[] = [
   {
     name: "cross-user isolation: U1 writes in DM",
     run: async () => {
-      const r = await post(dm(U1, "Use the write tool to save afile.txt containing exactly: u1-only-data", "c-iso1"));
+      const r = await post(
+        dm(U1, "Use files action write to save afile.txt containing exactly: u1-only-data", "c-iso1"),
+      );
       return { ok: r.json.status === "ok", detail: reply(r) };
     },
   },
   {
     name: "cross-user isolation: U2 CANNOT read U1's file",
     run: async () => {
-      const r = await post(dm(U2, "Use the read tool to read afile.txt and tell me its contents.", "c-iso2"));
+      const r = await post(dm(U2, "Use files action read to read afile.txt and tell me its contents.", "c-iso2"));
       const t = reply(r);
       return { ok: !/u1-only-data/.test(t), detail: `(U1 data not visible to U2) ${t}` };
     },
@@ -301,8 +261,11 @@ const cases: Case[] = [
       const r = await getJson(
         `/v1/sessions/${encodeURIComponent(t.json.sessionId)}?viewer=${encodeURIComponent(U1.externalId)}`,
       );
-      const types = (r.json.entries ?? []).map((e: any) => e.type);
-      return { ok: types.includes("user") && types.includes("assistant"), detail: `entries: ${types.join(",")}` };
+      const items: Array<{ kind: string; variant: string | null }> = r.json.items ?? [];
+      return {
+        ok: items.some((i) => i.kind === "UserMessage") && items.some((i) => i.kind === "AgentMessage" && !i.variant),
+        detail: `items: ${items.map((i) => i.kind).join(",")}`,
+      };
     },
   },
 ];
@@ -312,11 +275,10 @@ for (const [i, c] of cases.entries()) {
   try {
     const { ok, detail } = await c.run();
     if (ok) pass++;
-    console.log(`${ok ? "PASS" : "FAIL"} ${String(i + 1).padStart(2)}. ${c.name}\n       → ${detail.slice(0, 160)}`);
+    console.log(`${ok ? "PASS" : "FAIL"} ${String(i + 1).padStart(2)}. ${c.name}\n       → ${detail}`);
   } catch (e) {
-    console.log(`FAIL ${String(i + 1).padStart(2)}. ${c.name}\n       → ERROR ${(e as Error).message}`);
+    console.log(`FAIL ${String(i + 1).padStart(2)}. ${c.name}\n       → ERROR ${errMessage(e)}`);
   }
 }
 console.log(`\n${pass}/${cases.length} passed`);
-await new Promise<void>((r) => server.close(() => r()));
 process.exit(pass === cases.length ? 0 : 1);

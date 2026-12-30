@@ -4,10 +4,11 @@ import { assertNodeEngine, emailTransportPreflight, flySandboxTokenPreflight } f
 import { readEnvFile } from "../util.ts";
 import { CliError, errMessage, header, note, ok, step, warn } from "../log.ts";
 import { validateSandboxLayer, type SandboxValidation } from "../sandbox-layer.ts";
+import { SANDBOX_PROVIDERS_DIR, sandboxProviderLayout } from "../sandbox-providers.ts";
 import { discoverPlugins, type ResolvedPlugin } from "../plugins.ts";
-import { localSandboxActive, mockHarnessWarning, sandboxPinPending, type QmConfig } from "../config.ts";
+import type { QmConfig } from "../config.ts";
 import { computedSecrets, runtimeSecretNames, type ComputedSecret } from "../secrets.ts";
-import { isVirtualService, runnableServices } from "../services.ts";
+import { hostedServiceEnv, isVirtualService, runnableServices } from "../services.ts";
 import { serviceEnvironment } from "../backends/aws.ts";
 import { hostingProvider } from "../backends/registry.ts";
 
@@ -15,6 +16,7 @@ export interface ChecksResult {
   layer: SandboxValidation;
   plugins: ResolvedPlugin[];
   secrets: ComputedSecret[];
+  sandboxProviders: string[];
 }
 
 export function runChecks(
@@ -26,13 +28,13 @@ export function runChecks(
   const report = opts.report ?? true;
   const layer = validateSandboxLayer(sandboxDir);
   const { plugins, errors: pluginErrors } = discoverPlugins(configDir, config);
+  const sandboxProviders = sandboxProviderLayout(join(configDir, SANDBOX_PROVIDERS_DIR));
   const configErrors: Array<{ clause: string; message: string }> = [];
   const configError = (message: string, clause = "config.v1"): void => void configErrors.push({ clause, message });
   const provider = hostingProvider(config.target);
   configErrors.push(...provider.validateConfig(config, plugins));
-  if (provider.requiresSandboxApp && !localSandboxActive(config) && !config.sandbox?.app?.trim()) {
-    configError("contract sandbox.app: a Fly agent-computer app is required for docker and fly targets");
-  }
+  if (config.target === "render" && layer.hasDockerfile)
+    configError("Render Sandboxes use the Render base image; sandbox/Dockerfile is not supported");
   for (const skill of config.skills) {
     const path = resolve(configDir, skill);
     let isDirectory: boolean;
@@ -67,7 +69,7 @@ export function runChecks(
   if (config.target === "aws" && config.aws) {
     for (const workload of runnableServices(config.services)) {
       if (!config.aws.services[workload]) continue;
-      const configured = new Set(Object.keys(config.env[workload] ?? {}));
+      const configured = new Set(Object.keys(hostedServiceEnv(config.services, config.env, workload)));
       if (workload === "core") {
         for (const service of config.services.filter(isVirtualService)) {
           for (const name of Object.keys(config.env[service] ?? {})) configured.add(name);
@@ -134,6 +136,7 @@ export function runChecks(
     }
     const pluginDesc = plugins.map((p) => `${p.name} (${p.kind})`).join(", ");
     step(`plugins: ${pluginDesc || "(none)"}`);
+    if (sandboxProviders.ids.length) step(`sandbox providers: ${sandboxProviders.ids.join(", ")}`);
     step(
       `required secrets: ${
         secrets
@@ -145,17 +148,13 @@ export function runChecks(
     const optional = secrets.filter((secret) => !secret.required).map((secret) => secret.name);
     if (optional.length) step(`optional secrets: ${optional.join(", ")}`);
     for (const w of layer.warnings) warn(w);
-    const mockHarness = mockHarnessWarning(config);
-    if (mockHarness) warn(mockHarness);
-    if (sandboxPinPending(config)) {
-      warn("no sandbox layer image is pinned yet; run `qm sandbox publish` to record one before `qm up` renders core");
-    }
   }
 
   const errors = [
     ...configErrors,
     ...layer.errors.map((message) => ({ clause: "sandbox.descriptors", message })),
     ...pluginErrors.map((message) => ({ clause: "plugins.resolved", message })),
+    ...sandboxProviders.errors.map((message) => ({ clause: "sandbox-providers.layout", message })),
   ];
   if (errors.length) {
     throw new CliError(
@@ -164,7 +163,7 @@ export function runChecks(
       { clause: errors[0]!.clause, problems: errors },
     );
   }
-  return { layer, plugins, secrets };
+  return { layer, plugins, secrets, sandboxProviders: sandboxProviders.ids };
 }
 
 export async function runCheckCommand(
@@ -172,13 +171,17 @@ export async function runCheckCommand(
   configDir: string,
   sandboxDir: string,
   envFile?: string,
-): Promise<void> {
-  header(`qm check — ${config.orgId}`);
+  report = true,
+): Promise<ChecksResult> {
+  if (report) header(`qm check — ${config.orgId}`);
   assertNodeEngine(configDir);
-  runChecks(config, configDir, sandboxDir, { report: true });
+  const result = runChecks(config, configDir, sandboxDir, { report });
   const secrets = readEnvFile(envFile ?? join(configDir, ".env"));
-  await flySandboxTokenPreflight(config, secrets);
-  await emailTransportPreflight(config, secrets);
-  note("");
-  ok("check passed — config, sandbox layer, and plugins are valid.");
+  await flySandboxTokenPreflight(config, secrets, fetch, report);
+  await emailTransportPreflight(config, secrets, report);
+  if (report) {
+    note("");
+    ok("check passed — config, sandbox layer, and plugins are valid.");
+  }
+  return result;
 }

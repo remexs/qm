@@ -1,11 +1,6 @@
+import { personLabel } from "../identity/person-names.ts";
 import { LRUCache } from "lru-cache";
-
-export interface ActorAssertion {
-  externalId: string;
-  isExternalGuest?: boolean;
-  isBot?: boolean;
-  displayName?: string;
-}
+import type { ActorAssertion } from "../types.ts";
 
 export interface SlackUser {
   id?: string;
@@ -18,7 +13,7 @@ export interface SlackUser {
   is_bot?: boolean;
   real_name?: string;
   name?: string;
-  profile?: { display_name?: string; email?: string; tz?: string };
+  profile?: { display_name?: string; email?: string; tz?: string; image_72?: string };
 }
 
 export type SlackIdentityMode = "slack-id" | "email";
@@ -30,7 +25,9 @@ export interface UserCache {
 
 export interface CachedUser {
   actor: ActorAssertion;
+  restricted?: boolean;
   timezone?: string;
+  avatarUrl?: string;
 }
 
 export function createUserCache(opts: { ttlMs?: number; max?: number } = {}): UserCache {
@@ -41,20 +38,21 @@ export function classifyUser(
   u: SlackUser | undefined,
   ownTeamId: string,
   identity: SlackIdentityMode = "slack-id",
+  invited?: (email: string) => boolean,
 ): ActorAssertion {
   const user = u ?? {};
+  const email = (user.profile?.email ?? "").trim().toLowerCase();
+  const invitedGuest = Boolean(identity === "email" && user.team_id === ownTeamId && email && invited?.(email));
   let isGuest = Boolean(
     !u ||
     user.deleted ||
-    user.is_restricted ||
-    user.is_ultra_restricted ||
+    ((user.is_restricted || user.is_ultra_restricted) && !invitedGuest) ||
     user.is_stranger ||
     (user.team_id && ownTeamId && user.team_id !== ownTeamId),
   );
   const displayName = user.profile?.display_name || user.real_name || user.name || user.id || "";
   let externalId = String(user.id ?? "");
   if (identity === "email" && !user.is_bot) {
-    const email = (user.profile?.email ?? "").trim().toLowerCase();
     if (email.includes("@")) externalId = email;
     else isGuest = true;
   }
@@ -63,6 +61,9 @@ export function classifyUser(
     isExternalGuest: isGuest,
     ...(user.is_bot ? { isBot: true } : {}),
     ...(displayName ? { displayName } : {}),
+    ...((isGuest || user.is_restricted || user.is_ultra_restricted) && !user.deleted && user.team_id && user.id
+      ? { outsiderKey: `${user.team_id}:${user.id}` }
+      : {}),
   };
 }
 
@@ -91,9 +92,20 @@ export function probeIdentityMode(members: SlackUser[], ownTeamId: string): Slac
 }
 
 export interface ChannelMeta {
+  id?: string;
+  is_channel?: boolean;
+  is_group?: boolean;
+  is_im?: boolean;
+  user?: string;
   name?: string;
+  is_shared?: boolean;
+  is_org_shared?: boolean;
   is_ext_shared?: boolean;
   is_pending_ext_shared?: boolean;
+  context_team_id?: string;
+  shared_team_ids?: string[];
+  internal_team_ids?: string[];
+  is_member?: boolean;
   is_mpim?: boolean;
   is_private?: boolean;
   purpose?: { value?: string };
@@ -109,7 +121,7 @@ export function groupDmDisplayName(members: readonly ActorAssertion[]): string |
   const seen = new Set<string>();
   for (const member of members) {
     if (member.isExternalGuest) continue;
-    const name = (member.displayName ?? member.externalId).trim();
+    const name = personLabel(member.externalId, { displayName: member.displayName });
     if (!name || seen.has(name)) continue;
     seen.add(name);
     names.push(name);
@@ -121,6 +133,28 @@ export function isExternallyShared(info: ChannelMeta | undefined): boolean {
   return Boolean(info?.is_ext_shared || info?.is_pending_ext_shared);
 }
 
+export function isSameWorkspaceChannel(info: ChannelMeta | undefined, ownTeamId?: string): boolean {
+  if (!info || isExternallyShared(info) || info.is_shared || info.is_org_shared) return false;
+  if (ownTeamId) {
+    if (info.context_team_id && info.context_team_id !== ownTeamId) return false;
+    if (Array.isArray(info.shared_team_ids) && info.shared_team_ids.some((team) => team !== ownTeamId)) return false;
+    if (Array.isArray(info.internal_team_ids) && info.internal_team_ids.some((team) => team !== ownTeamId))
+      return false;
+  }
+  return true;
+}
+
+export function isSameWorkspacePublicChannel(info: ChannelMeta | undefined, ownTeamId?: string): boolean {
+  return (
+    isSameWorkspaceChannel(info, ownTeamId) &&
+    info!.is_channel === true &&
+    info!.is_private === false &&
+    !info!.is_im &&
+    !info!.is_mpim &&
+    !info!.is_group
+  );
+}
+
 export function computeChannelAudience(
   actor: ActorAssertion,
   members: ActorAssertion[] | null,
@@ -128,7 +162,7 @@ export function computeChannelAudience(
 ): ActorAssertion[] {
   if (members && members.length) {
     const byId = new Map<string, ActorAssertion>();
-    for (const m of [actor, ...members]) if (m.externalId) byId.set(m.externalId, m);
+    for (const m of [actor, ...members]) if (m.externalId) byId.set(m.outsiderKey ?? m.externalId, m);
     const audience = [...byId.values()];
     if (isExternallyShared(info) && audience.every((m) => !m.isExternalGuest)) {
       audience.push(externalMarker());
@@ -159,14 +193,16 @@ export function allInternalChannelMembers(
   complete: boolean,
   info: ChannelMeta | undefined,
 ): string[] | undefined {
-  if (!complete) return undefined;
   if (isExternallyShared(info)) return undefined;
-  if (members.some((m) => m.isExternalGuest)) return undefined;
-  return internalChannelMembers(members, true);
+  return directoryChannelMembers(members, complete, info);
 }
 
-export function internalChannelMembers(members: ActorAssertion[], complete: boolean): string[] | undefined {
-  if (!complete) return undefined;
+export function directoryChannelMembers(
+  members: ActorAssertion[],
+  complete: boolean,
+  info: ChannelMeta | undefined,
+): string[] | undefined {
+  if (!complete || (!isExternallyShared(info) && members.some((m) => m.isExternalGuest))) return undefined;
   const ids = new Set<string>();
   for (const m of members) if (m.externalId && !m.isExternalGuest) ids.add(m.externalId);
   return [...ids];
@@ -175,16 +211,18 @@ export function internalChannelMembers(members: ActorAssertion[], complete: bool
 export async function resolveChannelMembership(opts: {
   memberIds: readonly string[];
   actor: ActorAssertion;
-  actorSlackId: string;
+  actorSlackId: string | undefined;
   info: ChannelMeta | undefined;
   classify(id: string): Promise<{ actor: ActorAssertion; ok: boolean }>;
 }): Promise<{
   audience: ActorAssertion[];
   publishMembers?: ActorAssertion[];
+  directoryMemberIds?: string[];
   slackIdsByPrincipal?: Map<string, string>;
 }> {
   const { memberIds, actor, info } = opts;
-  if (!actor.isBot && !memberIds.includes(opts.actorSlackId)) return { audience: [actor, externalMarker()] };
+  if (!actor.isBot && (opts.actorSlackId === undefined || !memberIds.includes(opts.actorSlackId)))
+    return { audience: [actor, externalMarker()] };
 
   const members: ActorAssertion[] = [];
   const slackIdsByPrincipal = new Map<string, string>();
@@ -197,5 +235,10 @@ export async function resolveChannelMembership(opts: {
   }
   const audience = computeChannelAudience(actor, members, info);
   const publishMembers = computePublishMembers(actor, members, complete, info);
-  return { audience, ...(publishMembers ? { publishMembers } : {}), slackIdsByPrincipal };
+  return {
+    audience,
+    ...(publishMembers ? { publishMembers } : {}),
+    directoryMemberIds: directoryChannelMembers([actor, ...members], complete, info),
+    slackIdsByPrincipal,
+  };
 }

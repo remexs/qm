@@ -1,7 +1,67 @@
+import { isObj } from "../util/objects.ts";
 import { LRUCache } from "lru-cache";
+import { decodeSlackEntities } from "./mrkdwn.ts";
+import type { ConversationKind } from "../types.ts";
+
+export const SLACK_STATUS_TASK_PREFIX = "qm_status:";
+
+export function isOwnSlackMessage(
+  message: { user?: string; bot_id?: string },
+  botUserId: string,
+  ownBotId = "",
+): boolean {
+  return Boolean((botUserId && message.user === botUserId) || (ownBotId && message.bot_id === ownBotId));
+}
+
+interface StatusBearing {
+  user?: string;
+  bot_id?: string;
+  blocks?: unknown[];
+  text?: string;
+}
+
+const isStatusBlock = (block: unknown): boolean =>
+  isObj(block) && typeof block.task_id === "string" && block.task_id.startsWith(SLACK_STATUS_TASK_PREFIX);
+
+const carriesStatus = (message: StatusBearing): boolean =>
+  Array.isArray(message.blocks) && message.blocks.some(isStatusBlock);
+
+export function isOwnStatusCard(message: StatusBearing, botUserId: string, ownBotId = ""): boolean {
+  return (
+    isOwnSlackMessage(message, botUserId, ownBotId) &&
+    carriesStatus(message) &&
+    (message.blocks ?? []).every(isStatusBlock)
+  );
+}
+
+export function isOwnStatusEvent(
+  event: StatusBearing & { message?: StatusBearing; previous_message?: StatusBearing },
+  botUserId: string,
+  ownBotId = "",
+): boolean {
+  const { message: now, previous_message: was } = event;
+  if (isOwnStatusCard(now ?? was ?? event, botUserId, ownBotId)) return true;
+  return Boolean(
+    now &&
+    was &&
+    isOwnSlackMessage(now, botUserId, ownBotId) &&
+    now.text === was.text &&
+    (carriesStatus(now) || carriesStatus(was)),
+  );
+}
 
 export function mentionsBot(text: string, botUserId: string): boolean {
   return botUserId ? text.includes(`<@${botUserId}>`) : false;
+}
+
+type Bot = { botUserId: string; ownBotId: string };
+
+export function writtenByAny(bots: readonly Bot[], m: { user?: string; bot_id?: string }): boolean {
+  return bots.some((b) => isOwnSlackMessage(m, b.botUserId, b.ownBotId));
+}
+
+export function mentionsAny(bots: readonly Bot[], text: string): boolean {
+  return bots.some((b) => mentionsBot(text, b.botUserId));
 }
 
 export function threadHasBotStake(
@@ -10,16 +70,14 @@ export function threadHasBotStake(
   ownBotId = "",
 ): boolean {
   if (!botUserId && !ownBotId) return false;
-  return messages.some((m) => {
-    const user = m.user ? String(m.user) : "";
-    const bot = m.bot_id ? String(m.bot_id) : "";
-    const text = m.text ? String(m.text) : "";
-    return Boolean(
-      (botUserId && user === botUserId) ||
-      (ownBotId && bot === ownBotId) ||
-      (botUserId && mentionsBot(text, botUserId)),
-    );
-  });
+  return messages.some(
+    (m) =>
+      isOwnSlackMessage(m, botUserId, ownBotId) || mentionsBot(decodeSlackEntities(String(m.text ?? "")), botUserId),
+  );
+}
+
+export function isBotAuthored(m: { bot_id?: string; bot_profile?: unknown; subtype?: string }): boolean {
+  return Boolean(m.bot_id || m.bot_profile || m.subtype === "bot_message");
 }
 
 export function shouldProcessMessage(
@@ -27,11 +85,18 @@ export function shouldProcessMessage(
   botUserId: string,
   ownBotId = "",
 ): boolean {
-  if (botUserId && m.user === botUserId) return false;
-  if (ownBotId && m.bot_id === ownBotId) return false;
+  if (isOwnSlackMessage(m, botUserId, ownBotId)) return false;
   if (m.subtype && m.subtype !== "file_share" && m.subtype !== "thread_broadcast" && m.subtype !== "bot_message")
     return false;
   return true;
+}
+
+export function shouldMirrorMessage(m: { hidden?: boolean; subtype?: string; ts?: string }): boolean {
+  return (
+    Boolean(m.ts) &&
+    m.hidden !== true &&
+    !["message_changed", "message_deleted", "message_replied", "tombstone"].includes(m.subtype ?? "")
+  );
 }
 
 export function isGroupMembershipMessage(m: { channel_type?: string; subtype?: string }): boolean {
@@ -71,6 +136,8 @@ export function createRefreshCoalescer(run: () => Promise<void>): () => Promise<
   };
 }
 
+export { inboundFileName as slackFileName } from "../surfaces/attachments.ts";
+
 export function hasContent(text: string, files: readonly unknown[]): boolean {
   return text.trim().length > 0 || files.length > 0;
 }
@@ -104,6 +171,33 @@ export function dmThreadRef(channel: string, threadTs?: string): string {
   return threadTs ? `dm:${channel}:${threadTs}` : `dm:${channel}`;
 }
 
+export function channelThreadRef(conversationKind: ConversationKind, channel: string, root: string): string {
+  return `${conversationKind === "group" ? "grp" : "ch"}:${channel}:${root}`;
+}
+
+export function slackThreadRefCandidates(channel: string, ts: string, threadTs?: string): string[] {
+  const root = threadTs || ts;
+  return [
+    ...new Set([
+      dmThreadRef(channel),
+      dmThreadRef(channel, root),
+      channelThreadRef("channel", channel, root),
+      channelThreadRef("group", channel, root),
+    ]),
+  ];
+}
+
+export interface SlackThreadRef {
+  container: string;
+  root?: string;
+}
+
+export function parseSlackThreadRef(threadRef: string): SlackThreadRef | null {
+  const m = /^(?:dm|ch|grp):([^:]+)(?::(.+))?$/.exec(threadRef);
+  if (!m) return null;
+  return { container: m[1]!, ...(m[2] ? { root: m[2] } : {}) };
+}
+
 export function dedupeKey(e: { event_id?: string; client_msg_id?: string; channel?: string; ts?: string }): string {
   if (e.channel && e.ts) return `${e.channel}:${e.ts}`;
   return e.event_id || e.client_msg_id || `${e.channel ?? ""}:${e.ts ?? ""}`;
@@ -128,44 +222,13 @@ export async function dedupedRun(
   key: string,
   run: () => Promise<void>,
   onError: (err: unknown) => void,
-): Promise<void> {
-  if (deduper.seen(key)) return;
+): Promise<boolean> {
+  if (deduper.seen(key)) return false;
   try {
     await run();
   } catch (err) {
     deduper.forget(key);
     onError(err);
   }
-}
-
-export function isBareStop(text: string): boolean {
-  return /^stop[.!]?$/i.test(text.trim());
-}
-
-export function createInFlightThreadMap(): {
-  set(threadRef: string, runId: string): void;
-  get(threadRef: string): string | undefined;
-  clear(threadRef: string, runId: string): void;
-} {
-  const byThread = new Map<string, string>();
-  return {
-    set: (threadRef, runId) => byThread.set(threadRef, runId),
-    get: (threadRef) => byThread.get(threadRef),
-    clear: (threadRef, runId) => {
-      if (byThread.get(threadRef) === runId) byThread.delete(threadRef);
-    },
-  };
-}
-
-export async function maybeInterceptStop(opts: {
-  text: string;
-  threadRef: string;
-  getInFlightRun: (threadRef: string) => string | undefined | Promise<string | undefined>;
-  signalAbort: (runId: string) => Promise<void>;
-}): Promise<boolean> {
-  if (!isBareStop(opts.text)) return false;
-  const runId = await opts.getInFlightRun(opts.threadRef);
-  if (!runId) return false;
-  await opts.signalAbort(runId);
   return true;
 }

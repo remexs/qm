@@ -9,7 +9,20 @@ export PROFILE_ENV=BROWSERBASE_CONTEXT PROFILE_SERVICE=browserbase-context
 
 All calls authenticate with the `X-BB-API-Key` header. `projectId` is optional
 everywhere — it's inferred from the API key. `connectUrl` is a tokenized websocket — a
-secret, like any CDP URL.
+secret, like any CDP URL. Define the helpers once per shell: `bb METHOD PATH [JSON-BODY]`,
+`bb_session [EXTRA-CONTEXT-JSON]` to create a session on the person's context, and
+`bb_release SESSION-ID`:
+
+```bash
+bb() {
+  curl -fsS -X "$1" "https://api.browserbase.com/v1$2" -H "X-BB-API-Key: $BROWSERBASE_API_KEY" \
+    ${3:+-H 'content-type: application/json' -d "$3"}
+}
+bb_session() {
+  bb POST /sessions "{\"keepAlive\":true,\"timeout\":1800,\"browserSettings\":{\"context\":{\"id\":\"$BROWSERBASE_CONTEXT\"$1}}}"
+}
+bb_release() { bb POST "/sessions/$1" '{"status":"REQUEST_RELEASE"}'; }
+```
 
 ## Profiles (Browserbase calls them Contexts)
 
@@ -18,9 +31,7 @@ SKILL.md's first-time bootstrap, REPLACE the minted `$PROFILE` with the id from 
 create, then continue with the keychain registration unchanged:
 
 ```bash
-PROFILE=$(curl -fsS -X POST https://api.browserbase.com/v1/contexts \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' -d '{}' \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+PROFILE=$(bb POST /contexts '{}' | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
 export "$PROFILE_ENV"="$PROFILE"
 ```
 
@@ -44,33 +55,19 @@ again through the same live-view flow below.
 
 `keepAlive` matters everywhere here: without it the session dies as soon as a CDP client
 disconnects, so a runner retry or the sign-in handoff below would find a dead browser.
-(It needs the Hobby plan or above.) In a DM, with the person's context:
+(It needs the Hobby plan or above.) With the person's context:
 
 ```bash
-CREATE=$(curl -fsS -X POST https://api.browserbase.com/v1/sessions \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d "{\"keepAlive\":true,\"timeout\":1800,\"browserSettings\":{\"context\":{\"id\":\"$BROWSERBASE_CONTEXT\"}}}")
+CREATE=$(bb_session)
 CDP_URL=$(printf '%s' "$CREATE" | python3 -c "import sys,json;print(json.load(sys.stdin).get('connectUrl',''))")
 BB_SID=$(printf '%s' "$CREATE" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))")
-LIVE_VIEW=$(curl -fsS "https://api.browserbase.com/v1/sessions/$BB_SID/debug" \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin).get('debuggerFullscreenUrl',''))")
+LIVE_VIEW=$(bb GET "/sessions/$BB_SID/debug" | python3 -c "import sys,json;print(json.load(sys.stdin).get('debuggerFullscreenUrl',''))")
 ```
 
 Live-view URLs are PER-TAB: the top-level `debuggerFullscreenUrl` is tab one's, and it
 goes stale once the task opens more tabs. Whenever you hand a live-view link over later,
 re-fetch `/v1/sessions/$BB_SID/debug` at hand-off time and pick the right entry from
 `pages[]` (each has its own `debuggerFullscreenUrl`, `url`, and `title`).
-
-In a channel or group, OMIT `browserSettings.context` entirely (per the DM-only rule):
-
-```bash
-CREATE=$(curl -fsS -X POST https://api.browserbase.com/v1/sessions \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d '{"keepAlive":true,"timeout":1800}')
-```
-
-then extract `CDP_URL` / `BB_SID` / `LIVE_VIEW` exactly as above.
 
 Timeout is seconds (60–21600); captcha solving is on by default. For a site behind
 serious bot protection, add top-level `"proxies":true` and
@@ -97,44 +94,26 @@ session is still RUNNING when the call returns, and two sessions on one context 
 exactly the forced-logout case:
 
 ```bash
-curl -fsS -X POST "https://api.browserbase.com/v1/sessions/$BB_SID" \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d '{"status":"REQUEST_RELEASE"}'
+bb_release "$BB_SID"
 sleep 5
 ```
 
 Create the sign-in session — the one place `persist: true` appears:
 
 ```bash
-SIGNIN=$(curl -fsS -X POST https://api.browserbase.com/v1/sessions \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d "{\"keepAlive\":true,\"timeout\":1800,\"browserSettings\":{\"context\":{\"id\":\"$BROWSERBASE_CONTEXT\",\"persist\":true}}}")
+SIGNIN=$(bb_session ',"persist":true')
 SIGNIN_SID=$(printf '%s' "$SIGNIN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))")
 SIGNIN_CDP=$(printf '%s' "$SIGNIN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('connectUrl',''))")
 ```
 
-It opens on a blank page, so steer it to the wall, then fetch the live-view link
+It opens on a blank page, so steer it to the wall with the skill's
+`browse-nav.py`, then fetch the live-view link
 (`keepAlive` is what lets the session survive the nav script disconnecting — without it
 the person would open a dead live view):
 
 ```bash
-cat > /tmp/bb-nav.py <<'PY'
-import os
-from playwright.sync_api import sync_playwright
-with sync_playwright() as p:
-    b = p.chromium.connect_over_cdp(os.environ["SIGNIN_CDP"])
-
-
-
-    ctx = b.contexts[0]
-    page = ctx.pages[0] if ctx.pages else ctx.new_page()
-    page.goto(open("/tmp/wall-url.txt").read().strip(), timeout=60000)
-    b.close()
-PY
-SIGNIN_CDP="$SIGNIN_CDP" /opt/browser-engine/venv/bin/python /tmp/bb-nav.py
-curl -fsS "https://api.browserbase.com/v1/sessions/$SIGNIN_SID/debug" \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin).get('debuggerFullscreenUrl',''))"
+CDP_URL="$SIGNIN_CDP" /opt/browser-engine/venv/bin/python "<skill dir>/browse-nav.py"
+bb GET "/sessions/$SIGNIN_SID/debug" | python3 -c "import sys,json;print(json.load(sys.stdin).get('debuggerFullscreenUrl',''))"
 ```
 
 Hand them the printed URL — it's their browser: they sign in, complete any 2FA, and say
@@ -145,9 +124,7 @@ the write-back a beat, create a fresh task browser (it launches signed in), and 
 the task:
 
 ```bash
-curl -fsS -X POST "https://api.browserbase.com/v1/sessions/$SIGNIN_SID" \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d '{"status":"REQUEST_RELEASE"}'
+bb_release "$SIGNIN_SID"
 sleep 5
 ```
 
@@ -161,9 +138,7 @@ browser.
 Sessions bill by the minute and `keepAlive` sessions outlive disconnects — always release:
 
 ```bash
-curl -fsS -X POST "https://api.browserbase.com/v1/sessions/$BB_SID" \
-  -H "X-BB-API-Key: $BROWSERBASE_API_KEY" -H 'content-type: application/json' \
-  -d '{"status":"REQUEST_RELEASE"}'
+bb_release "$BB_SID"
 ```
 
 ## API reference

@@ -17,7 +17,7 @@ test("init --org scaffolds config + generated .env + a runnable sandbox/, which 
     const cfg = loadConfigAt(cfgPath).config;
     assert.equal(cfg.orgId, "acme");
     assert.equal(cfg.target, "docker");
-    assert.deepEqual(cfg.sandbox, { app: "acme-sandboxes" });
+    assert.equal(cfg.sandbox, undefined);
 
     assert.ok(existsSync(join(dir, ".env.example")), ".env.example written");
     assert.ok(existsSync(join(dir, ".env")), ".env written with generated local keys");
@@ -101,7 +101,7 @@ test("an invalid --target is rejected before anything is written", () => {
   try {
     const r = runCli(["init", dir, "--target", "kubernetes"]);
     assert.equal(r.code, 1);
-    assert.match(r.out, /--target must be docker, fly, or aws/);
+    assert.match(r.out, /--target must be docker, fly, aws, or render/);
     assert.ok(!existsSync(join(dir, CONFIG_FILENAME)), "no config on a rejected target");
   } finally {
     rmDir(dir);

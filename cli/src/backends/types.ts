@@ -2,14 +2,20 @@ import type { LogOpts } from "../services.ts";
 
 export interface BackendUpOptions {
   dryRun: boolean;
+  upgradeMinio?: boolean;
   yes?: boolean;
   buildFrom?: boolean;
   buildFromPath?: string;
   imageLabel?: string;
   only?: string[];
+  restart?: string[];
   imageFrom?: string;
   imageRepoPrefix?: string;
   buildOnly?: boolean;
+  buildConcurrency?: number;
+  candidate?: string;
+  candidateOut?: string;
+  inactive?: boolean;
 }
 
 export interface Backend {
@@ -21,5 +27,5 @@ export interface Backend {
   doctor(): Promise<void> | void;
   secretsPush(envFile?: string): Promise<void> | void;
   checkLive?(opts?: { report?: boolean }): Promise<void> | void;
-  pinSandbox(image: string): Promise<void> | void;
+  migrateCandidate?(candidate: string): Promise<void> | void;
 }

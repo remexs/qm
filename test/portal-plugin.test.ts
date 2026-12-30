@@ -5,14 +5,17 @@ import { canonicalPayload } from "../plugins/chassis/src/source-auth-sign.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { requestPort } from "../plugins/portal/src/proxy.ts";
 import { createAdminService, parseAdminGrants } from "../src/admin/admin-service.ts";
-import { createAdminGrantStore, createMemoryAdminGrantPersistence } from "../src/admin/admin-grant-store.ts";
+import { createAdminGrantStore } from "../src/admin/admin-grant-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createPostgresAdminGrantStore } from "../src/admin/postgres-admin-grant-store.ts";
+import { testDatabaseUrl, testUsers } from "./support/test-database.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
 
 test("portal signs /d/ ingress with the principal as the canonical tail (core-verifiable)", () => {
   const secret = "portal-source-auth-secret";
   const path = "/d/dep-1/assets/app.js?q=a+b%2Fc&n=1";
   const principal = "U00000001";
-  const headers = signedHeaders(secret, "GET", path, "", principal);
+  const headers = signedHeaders(secret, "GET", path, principal);
   const ts = Number(headers["x-timestamp"]);
   assert.equal(headers["x-signature"], signRequest(secret, ts, canonicalPayload("GET", path, principal)));
 });
@@ -40,18 +43,18 @@ test("parseAdminGrants: parses org_admin grants and skips malformed / removed-ro
 });
 
 test("ADMIN_GRANTS-seeded admins resolve and authorize org-wide; non-admins do not", async () => {
-  const store = createAdminGrantStore(createMemoryAdminGrantPersistence(), {
+  const store = createAdminGrantStore(createPostgresAdminGrantStore(testDatabaseUrl()), {
     seed: parseAdminGrants("U1:org_admin", "default-org"),
   });
-  const svc = createAdminService(store);
+  const svc = createAdminService(store, { users: testUsers() });
   const u1 = svc.resolveActor("U1@default-org");
   const u2 = svc.resolveActor("U2@default-org");
   assert.ok(u1 && u2);
-  assert.equal(await svc.canAdminister(u1, scopeId("org", "default-org")), true);
-  assert.equal(await svc.canAdminister(u1, scopeId("channel", "eng")), true);
-  assert.equal(await svc.canAdminister(u2, scopeId("org", "default-org")), false);
+  assert.equal(await svc.canAdminister(tenant, u1, scopeId("org", "default-org")), true);
+  assert.equal(await svc.canAdminister(tenant, u1, scopeId("channel", "eng")), true);
+  assert.equal(await svc.canAdminister(tenant, u2, scopeId("org", "default-org")), false);
   assert.equal(
-    await svc.canAdminister(svc.resolveActor("admin-alice@default-org")!, scopeId("org", "default-org")),
+    await svc.canAdminister(tenant, svc.resolveActor("admin-alice@default-org")!, scopeId("org", "default-org")),
     false,
   );
 });

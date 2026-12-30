@@ -12,13 +12,11 @@ export const EXIT = {
   doctorCritical: 10,
 } as const;
 
-export type ChildName = "core" | "web" | "admin" | "portal";
-export const CHILD_ORDER: ChildName[] = ["core", "web", "admin", "portal"];
+export type ChildName = "core";
+export const CHILD_ORDER: ChildName[] = ["core"];
 
 export interface SlotPorts {
   core: number;
-  web: number;
-  admin: number;
   portal: number;
   prodProxy: number;
   slackHealth: number;
@@ -68,6 +66,7 @@ export interface BootPhaseEvent {
 
 export interface BootResult {
   ok: boolean;
+  webEnabled?: boolean;
   slackEnabled?: boolean;
   reason?: string;
   slot: string;
@@ -93,14 +92,28 @@ export interface StatusReport {
   envSha: string;
   gitSha: string;
   sandbox: { backend: string; detail: string };
-  durability: { sessionStore: string; runStore: string; databaseUrl: boolean };
-  harness: string;
+  durability: { databaseUrl: boolean };
+  webEnabled?: boolean;
   slackEnabled: boolean;
   watch: boolean;
-  turnsLive: boolean;
   publicApiUrl: string | null;
   children: Record<string, ChildStatus & { slack?: SlackHealth }>;
 }
+
+export const DEV_SANDBOX_CHOICES = [
+  "local",
+  "sprites",
+  "smolmachines",
+  "e2b",
+  "porter",
+  "agent37",
+  "superserve",
+  "do-managed-agents",
+  "render",
+  "auto",
+] as const;
+export type DevSandboxChoice = (typeof DEV_SANDBOX_CHOICES)[number];
+export type DevSandboxBackend = Exclude<DevSandboxChoice, "auto">;
 
 export interface BootSpec {
   slot: string;
@@ -108,10 +121,11 @@ export interface BootSpec {
   branch: string;
   callerEnv: Record<string, string>;
   watch: boolean;
-  sandbox: "local" | "sprites" | "smolmachines" | "auto";
+  sandbox: DevSandboxChoice;
   canaryChannel?: string;
   strict: boolean;
   slack?: boolean;
+  web?: boolean;
 }
 
 export interface LeaseInfo {
@@ -120,4 +134,11 @@ export interface LeaseInfo {
   meta: Record<string, string>;
   heartbeat: { pid: number; at: number; phase: string } | null;
   state: Record<string, unknown> | null;
+}
+
+export interface CanaryReply {
+  ok: boolean;
+  code?: "unconfigured";
+  rttMs?: number;
+  reason?: string;
 }

@@ -4,8 +4,6 @@ import {
   authorizeUrl,
   exchangeCode,
   makeRefresh,
-  openOAuthState,
-  sealOAuthState,
   createSecretClientResolver,
   scopesFor,
   generateCodeVerifier,
@@ -13,8 +11,11 @@ import {
   PROVIDERS,
   type FetchLike,
   type ResolvedClient,
+  type OAuthState,
 } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
+import { createOAuthFlowStore } from "../src/connectors/oauth-flow-store.ts";
+import { testMap } from "./support/test-database.ts";
 
 const env = {
   GOOGLE_OAUTH_CLIENT_ID: "gid",
@@ -27,6 +28,8 @@ const env = {
   GITHUB_OAUTH_CLIENT_SECRET: "ghsecret",
   X_OAUTH_CLIENT_ID: "xid",
   X_OAUTH_CLIENT_SECRET: "xsecret",
+  LINEAR_OAUTH_CLIENT_ID: "lid",
+  LINEAR_OAUTH_CLIENT_SECRET: "lsec",
 } as NodeJS.ProcessEnv;
 
 const resolve = createSecretClientResolver(createEnvSecretSource(env));
@@ -267,13 +270,14 @@ test("Slack uses oauth.v2.access and keeps the USER token, scopes in user_scope"
   assert.deepEqual(token.grantedScopes, ["users:read", "chat:write"]);
 });
 
-test("Slack consent requests the canvas scopes so fresh connections can edit canvases", async () => {
+test("Slack consent requests user permissions to edit canvases and create public and private channels", async () => {
   const url = new URL(
     authorizeUrl("slack", { redirectUri: "https://app/cb", state: "s", client: await resolve("slack", {}) }),
   );
   const scopes = (url.searchParams.get("user_scope") ?? "").split(" ");
-  assert.ok(scopes.includes("canvases:read"), "canvases:read missing from Slack user_scope");
-  assert.ok(scopes.includes("canvases:write"), "canvases:write missing from Slack user_scope");
+  for (const scope of ["canvases:read", "canvases:write", "channels:write", "groups:write"]) {
+    assert.ok(scopes.includes(scope), `${scope} missing from Slack user_scope`);
+  }
 });
 
 test("Slack surfaces a provider-side oauth error", async () => {
@@ -322,41 +326,29 @@ test("Notion exchanges via HTTP Basic + JSON body and does not refresh", async (
   );
 });
 
+test("Linear refreshes via the standard refresh_token grant", async () => {
+  const fetchImpl: FetchLike = async (u, init) => {
+    assert.equal(u, PROVIDERS.linear!.tokenUrl);
+    assert.match(init.body, /grant_type=refresh_token/);
+    assert.match(init.body, /refresh_token=rt-old/);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: "lin-new", refresh_token: "rt-new", expires_in: 86399 }),
+    };
+  };
+  const fresh = await makeRefresh({ resolveClient: resolve, fetchImpl })("api.linear.app", {
+    accessToken: "lin-old",
+    refreshToken: "rt-old",
+  });
+  assert.equal(fresh.accessToken, "lin-new");
+  assert.equal(fresh.refreshToken, "rt-new");
+});
+
 test("scopesFor: BYO client scopes override the provider default", async () => {
   const byo: ResolvedClient = { id: "x", secret: "y", clientRef: "org:default-org:google", scopes: ["only.this"] };
   assert.deepEqual(scopesFor(PROVIDERS.google!, byo), ["only.this"]);
   assert.deepEqual(scopesFor(PROVIDERS.google!, await googleClient()), PROVIDERS.google!.scopes);
-});
-
-test("OAuth state is sealed, scoped (org/accountType/clientRef), and expires", async () => {
-  const state = await sealOAuthState(
-    {
-      provider: "google",
-      principalId: "U1",
-      redirectUri: "https://app/callback",
-      returnTo: "/settings",
-      accountType: "company",
-      clientRef: "env:google",
-      issuedAt: 1_000,
-      nonce: "n1",
-    },
-    { secret: "state-secret" },
-  );
-  assert.deepEqual(await openOAuthState(state, { secret: "state-secret", now: () => 2_000 }), {
-    provider: "google",
-    principalId: "U1",
-    redirectUri: "https://app/callback",
-    returnTo: "/settings",
-    accountType: "company",
-    clientRef: "env:google",
-    issuedAt: 1_000,
-    nonce: "n1",
-  });
-  await assert.rejects(() => openOAuthState(`${state}x`, { secret: "state-secret" }), /invalid OAuth state/);
-  await assert.rejects(
-    () => openOAuthState(state, { secret: "state-secret", now: () => 900_000, maxAgeMs: 10_000 }),
-    /expired OAuth state/,
-  );
 });
 
 test("codeChallengeS256 matches the RFC 7636 test vector", () => {
@@ -383,13 +375,6 @@ test("authorizeUrl adds code_challenge + S256 only when a challenge is supplied"
   assert.equal(without.searchParams.get("code_challenge_method"), null);
 });
 
-test("only X opts into PKCE; the other providers leave the seam inert (regression guard)", () => {
-  for (const [name, p] of Object.entries(PROVIDERS)) {
-    if (name === "x") assert.equal(p.pkce, true, "X requires PKCE");
-    else assert.notEqual(p.pkce, true, `${name} must not enable PKCE`);
-  }
-});
-
 test("exchangeCode sends code_verifier in the token body when provided, omits it otherwise", async () => {
   const client = await googleClient();
   const bodies: string[] = [];
@@ -406,15 +391,6 @@ test("exchangeCode sends code_verifier in the token body when provided, omits it
   assert.match(bodies[0]!, /(^|&)code_verifier=the-verifier(&|$)/, "verifier is in the exchange body");
   await exchangeCode("google", "code-2", "https://app/cb", { client, fetchImpl: capture, now: 1_000 });
   assert.doesNotMatch(bodies[1]!, /code_verifier/, "no verifier when none provided");
-});
-
-test("OAuth state round-trips the PKCE verifier", async () => {
-  const sealed = await sealOAuthState(
-    { provider: "x", principalId: "U1", redirectUri: "https://app/cb", codeVerifier: "ver-abc" },
-    { secret: "state-secret" },
-  );
-  const opened = await openOAuthState(sealed, { secret: "state-secret" });
-  assert.equal(opened.codeVerifier, "ver-abc");
 });
 
 const xClient = (): Promise<ResolvedClient> => resolve("x", {});
@@ -481,4 +457,66 @@ test("X refresh captures the ROTATED refresh token (single-use) — the connecti
   assert.equal(fresh.accessToken, "xat2");
   assert.equal(fresh.refreshToken, "new-rt", "the rotated refresh token replaces the old one");
   assert.equal(fresh.expiresAt, 5_000 + 7200_000);
+});
+
+test("token failures keep the provider's error detail", async () => {
+  const failing =
+    (status: number, json: () => Promise<unknown>): FetchLike =>
+    async () => ({ ok: false, status, json });
+  await assert.rejects(
+    exchangeCode("google", "code", "https://app/cb", {
+      client: await googleClient(),
+      fetchImpl: failing(400, async () => ({ error: "invalid_grant", error_description: "Code expired" })),
+      now: 1_000,
+    }),
+    /token exchange failed \(400\): invalid_grant: Code expired$/,
+  );
+  await assert.rejects(
+    makeRefresh({
+      resolveClient: resolve,
+      fetchImpl: failing(401, async () => ({ reason: "Invalid client_id or client_secret", error: "invalid_client" })),
+      now: () => 1_000,
+    })("api.x.com", { accessToken: "old", refreshToken: "rt", expiresAt: 0 }),
+    /x token refresh failed \(401\): invalid_client: Invalid client_id or client_secret$/,
+  );
+  await assert.rejects(
+    exchangeCode("google", "code", "https://app/cb", {
+      client: await googleClient(),
+      fetchImpl: failing(401, async () => ({
+        error: { code: "refresh_token_reused", message: "Refresh token already used" },
+      })),
+      now: 1_000,
+    }),
+    /token exchange failed \(401\): refresh_token_reused: Refresh token already used$/,
+  );
+  await assert.rejects(
+    exchangeCode("google", "code", "https://app/cb", {
+      client: await googleClient(),
+      fetchImpl: failing(502, async () => {
+        throw new SyntaxError("Unexpected token <");
+      }),
+      now: 1_000,
+    }),
+    /token exchange failed \(502\)$/,
+  );
+});
+
+test("oauth flow store — a short opaque state resolves once, then expires", async () => {
+  const store = createOAuthFlowStore(testMap<OAuthState>(), { now: () => 1_000 });
+  const flowId = await store.start({
+    provider: "x",
+    principalId: "person@example.com",
+    redirectUri: "https://example.test/v1/connectors/oauth/x/callback",
+    codeVerifier: "verifier",
+  });
+  assert.equal(flowId.length, 43);
+  assert.equal(await store.finish("nope"), null);
+  const opened = await store.finish(flowId);
+  assert.equal(opened?.codeVerifier, "verifier");
+  assert.equal(opened?.nonce, flowId);
+  assert.equal(await store.finish(flowId), null, "single use");
+
+  const stale = createOAuthFlowStore(testMap<OAuthState>(), { now: () => 1_000, ttlMs: 10 });
+  const staleId = await stale.start({ provider: "x", principalId: "U1", redirectUri: "https://example.test/cb" }, 0);
+  assert.equal(await stale.finish(staleId), null, "expired");
 });

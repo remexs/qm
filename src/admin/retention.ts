@@ -1,13 +1,11 @@
-import type { ScopeId, SessionType } from "../types.ts";
-import type { AttributedTurn, ParticipantWindow } from "../sessions/session-store.ts";
-import { forEachAttributedTurn } from "./attribution.ts";
+import type { UserActivity } from "../identity/user-store.ts";
 
 const DAY = 86_400_000;
+const EPOCH_DAY_TO_MONDAY = 3;
 
 export interface RetentionInput {
-  sessions: { id: string; type: SessionType; scopeId: ScopeId; createdAt: number }[];
-  participants: ParticipantWindow[];
-  turns: AttributedTurn[];
+  activity: readonly UserActivity[];
+  sessionCount: number;
   nowMs: number;
 }
 
@@ -35,28 +33,11 @@ function percentile(sorted: number[], p: number): number {
 }
 
 export function computeRetention(input: RetentionInput): RetentionReport {
-  const { sessions, participants, turns, nowMs } = input;
-
-  const activeDays = new Map<string, Set<number>>();
-  const turnsByUser = new Map<string, number>();
-  const sessionsByUser = new Map<string, Set<string>>();
-
-  forEachAttributedTurn(
-    { participants, turns, sessionIds: sessions.map((s) => s.id) },
-    {
-      onWindow(sessionId, w) {
-        const set = sessionsByUser.get(w.principalId);
-        if (set) set.add(sessionId);
-        else sessionsByUser.set(w.principalId, new Set([sessionId]));
-      },
-      onTurn(w, turn) {
-        const days = activeDays.get(w.principalId);
-        if (days) days.add(turn.day);
-        else activeDays.set(w.principalId, new Set([turn.day]));
-        turnsByUser.set(w.principalId, (turnsByUser.get(w.principalId) ?? 0) + turn.turns);
-      },
-    },
-  );
+  const { sessionCount, activity, nowMs } = input;
+  const people = activity.filter((a) => a.kind === "person" && a.days.length > 0);
+  const activeDays = new Map(people.map((a) => [a.principalId, new Set(a.days)]));
+  const turnsByUser = new Map(people.map((a) => [a.principalId, a.turns]));
+  const sessionsByUser = new Map(people.map((a) => [a.principalId, a.sessions]));
 
   const today = Math.floor(nowMs / DAY);
   const users = [...activeDays.keys()];
@@ -82,7 +63,7 @@ export function computeRetention(input: RetentionInput): RetentionReport {
     else returning++;
   }
 
-  const weekOf = (d: number) => Math.floor(d / 7);
+  const weekOf = (d: number) => Math.floor((d + EPOCH_DAY_TO_MONDAY) / 7);
   const weeksActive = new Map<string, Set<number>>();
   const cohortMembers = new Map<number, string[]>();
   for (const [u, set] of activeDays) {
@@ -103,10 +84,14 @@ export function computeRetention(input: RetentionInput): RetentionReport {
         const active = members.filter((u) => weeksActive.get(u)!.has(cw + off)).length;
         return members.length ? Math.round((active / members.length) * 100) : 0;
       });
-      return { week: new Date(cw * 7 * DAY).toISOString().slice(0, 10), size: members.length, retained };
+      return {
+        week: new Date((cw * 7 - EPOCH_DAY_TO_MONDAY) * DAY).toISOString().slice(0, 10),
+        size: members.length,
+        retained,
+      };
     });
 
-  const sessionCounts = users.map((u) => sessionsByUser.get(u)?.size ?? 0).sort((a, b) => a - b);
+  const sessionCounts = users.map((u) => sessionsByUser.get(u) ?? 0).sort((a, b) => a - b);
   const turnCounts = users.map((u) => turnsByUser.get(u) ?? 0).sort((a, b) => a - b);
 
   return {
@@ -118,8 +103,9 @@ export function computeRetention(input: RetentionInput): RetentionReport {
       sessions: { p50: percentile(sessionCounts, 50), p95: percentile(sessionCounts, 95) },
       turns: { p50: percentile(turnCounts, 50), p95: percentile(turnCounts, 95) },
     },
-    totals: { users: users.length, sessions: sessions.length },
-    attribution: "DM/personal exact; channel approximate (entries carry no author principal).",
+    totals: { users: users.length, sessions: sessionCount },
+    attribution:
+      "Per user across linked sign-ins, apps excluded; turns are credited to their author, so a scheduled run a person owns counts as theirs.",
     note: "Derived per-request over all sessions × entries; move to a materialized daily rollup if volume grows.",
   };
 }

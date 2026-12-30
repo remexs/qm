@@ -15,14 +15,21 @@ export const PRODUCT_TITLE = "QM · Web";
 
 const VIEW_TITLES: Record<View, string> = {
   chats: "Chats",
-  contexts: "Projects",
-  webhooks: "Webhooks",
+  inbox: "Inbox",
+  calendar: "Calendar",
+  app: "App",
+  contexts: "Contexts",
   crons: "Crons",
+  loops: "Loops",
+  webhooks: "Webhooks",
   files: "Files",
   keychain: "Keychain",
-  deploys: "Apps",
+  apps: "Apps",
   memory: "Memory",
   skills: "Skills",
+  personas: "Bots",
+  meetings: "Meetings",
+  settings: "Settings",
 };
 
 export function documentTitle(view?: View, conversationTitle?: string | null, conversationOpen = false): string {

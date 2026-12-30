@@ -1,10 +1,14 @@
 import type { ActorAssertion, Principal } from "../types.ts";
-import { createMemoryMap, type DurableMap } from "../persistence/durable-map.ts";
-import { personKey } from "../directory/person.ts";
+import { createKeyedQueue, createTtlRefresh } from "../util/async.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
+import { perTenant } from "../tenants/cache.ts";
+import { currentTenant } from "../tenants/context.ts";
+import { canonicalPerson, foldPrincipalId, personIds, personKey } from "../directory/person.ts";
+import { externalMemberActive, type ExternalMember } from "./external-members.ts";
 
 interface IdentityProvider {
   resolve(actor: ActorAssertion): Principal;
-  classify(externalId: string, isExternalGuest?: boolean): Principal;
+  classify(externalId: string, isExternalGuest?: boolean, vouchedByHost?: boolean): Principal;
 }
 
 type DeactivationSource = "manual" | "directory-sync";
@@ -24,93 +28,140 @@ export interface IdentityService extends IdentityProvider {
   isInternal(p: Principal): boolean;
   audienceIsAllInternal(audience: Principal[]): boolean;
   deactivate(externalId: string, source?: DeactivationSource): Promise<void>;
+  deactivationSource(externalId: string): DeactivationSource | undefined;
   reactivate(externalId: string): Promise<void>;
   recordDirectorySync(removedIds: string[], presentIds: string[]): Promise<DirectorySyncOutcome>;
-  hydrate(): Promise<void>;
-  refresh(): Promise<void>;
+  listExternalMembers(): Promise<ExternalMember[]>;
+  externalMember(principalId: string): ExternalMember | undefined;
+  putExternalMember(m: ExternalMember): Promise<void>;
+  removeExternalMember(principalId: string): Promise<void>;
+  refresh(force?: boolean): Promise<void>;
+}
+
+export function actorAssertionActive(
+  identity: Pick<IdentityService, "classify" | "isInternal">,
+  actor: ActorAssertion | undefined,
+): boolean {
+  return !!actor?.externalId && identity.isInternal(identity.classify(actor.externalId, actor.isExternalGuest));
 }
 
 export function createIdentityService(
-  backing?: DurableMap<DeactivationRecord>,
-  opts: { directorySyncProtected?: readonly string[] } = {},
+  store: DurableMap<DeactivationRecord>,
+  opts: {
+    directorySyncProtected?: readonly string[];
+    externalMembers: DurableMap<ExternalMember>;
+    principalLinks?: { refresh(force?: boolean): Promise<void> };
+  },
 ): IdentityService {
-  const store = backing ?? createMemoryMap<DeactivationRecord>();
-  const deactivated = new Map<string, DeactivationRecord>();
-  const directorySyncProtected = new Set((opts.directorySyncProtected ?? []).map(personKey).filter(Boolean));
-  const REFRESH_TTL_MS = 10_000;
-  let refreshedAt = 0;
-  let refreshP: Promise<void> | null = null;
-  let hydrateP: Promise<void> | null = null;
+  const externalStore = opts.externalMembers;
+  const directorySyncProtected = opts.directorySyncProtected ?? [];
+  const queue = createKeyedQueue();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => queue(currentTenant(), fn);
 
-  function classify(externalId: string, isExternalGuest?: boolean): Principal {
-    const record = deactivated.get(personKey(externalId));
+  const roster = perTenant(() => {
+    const state: {
+      deactivated: Map<string, DeactivationRecord>;
+      externals: Map<string, ExternalMember>;
+      refresh: (force?: boolean) => Promise<void>;
+    } = {
+      deactivated: new Map<string, DeactivationRecord>(),
+      externals: new Map<string, ExternalMember>(),
+      refresh: createTtlRefresh(10_000, () =>
+        exclusive(async () => {
+          await opts.principalLinks?.refresh(true);
+          const [deactivations, members] = await Promise.all([store.all(), externalStore.all()]);
+          state.deactivated.clear();
+          state.externals.clear();
+          for (const r of deactivations) {
+            const key = personKey(r.principalId);
+            if (state.deactivated.get(key)?.source !== "manual") state.deactivated.set(key, r);
+          }
+          for (const m of members) state.externals.set(personKey(m.email), m);
+        }),
+      ),
+    };
+    return state;
+  });
+  const refresh = (force?: boolean): Promise<void> => roster().refresh(force);
+
+  const keptByDirectorySync = (key: string): boolean =>
+    directorySyncProtected.some((id) => personKey(id) === key) || roster().externals.has(key);
+  const storeKeys = (externalId: string): string[] => personIds(externalId).map(foldPrincipalId).filter(Boolean);
+
+  function classify(externalId: string, isExternalGuest?: boolean, vouchedByHost?: boolean): Principal {
+    const id = canonicalPerson(externalId);
+    const key = personKey(externalId);
+    const { deactivated, externals } = roster();
+    const record = deactivated.get(key);
+    const external = externals.get(key);
     const inactive =
       record?.source === "manual" ||
-      (record?.source === "directory-sync" && !directorySyncProtected.has(personKey(externalId)));
+      (record?.source === "directory-sync" && !vouchedByHost && !keptByDirectorySync(key)) ||
+      (external !== undefined && !externalMemberActive(external));
     const type: Principal["type"] = inactive || isExternalGuest ? "guest" : "internal";
-    return { id: externalId, type };
+    return { id, type };
   }
 
-  async function deactivate(externalId: string, source: DeactivationSource = "manual"): Promise<void> {
+  async function deactivateNow(externalId: string, source: DeactivationSource): Promise<void> {
     const key = personKey(externalId);
+    const { deactivated } = roster();
     const existing = deactivated.get(key);
     if (existing && (existing.source === "manual" || existing.source === source)) return;
     const record: DeactivationRecord = { principalId: externalId, source, at: Date.now() };
+    await store.put(foldPrincipalId(externalId), record);
     deactivated.set(key, record);
-    await store.put(key, record);
   }
 
-  async function reactivate(externalId: string): Promise<void> {
-    const key = personKey(externalId);
-    deactivated.delete(key);
-    await store.delete(key);
+  async function reactivateNow(externalId: string): Promise<void> {
+    for (const key of storeKeys(externalId)) await store.delete(key);
+    roster().deactivated.delete(personKey(externalId));
   }
 
   return {
     classify,
-    deactivate,
-    reactivate,
-    async recordDirectorySync(removedIds: string[], presentIds: string[]): Promise<DirectorySyncOutcome> {
-      const outcome: DirectorySyncOutcome = { deactivated: [], reactivated: [] };
-      for (const id of removedIds) {
-        if (directorySyncProtected.has(personKey(id)) || deactivated.has(personKey(id))) continue;
-        await deactivate(id, "directory-sync");
-        outcome.deactivated.push(id);
-      }
-      for (const id of presentIds) {
-        if (deactivated.get(personKey(id))?.source !== "directory-sync") continue;
-        await reactivate(id);
-        outcome.reactivated.push(id);
-      }
-      return outcome;
+    deactivate: (externalId, source = "manual") => exclusive(() => deactivateNow(externalId, source)),
+    deactivationSource(externalId: string): DeactivationSource | undefined {
+      return roster().deactivated.get(personKey(externalId))?.source;
     },
-    hydrate(): Promise<void> {
-      if (!hydrateP) {
-        hydrateP = store.all().then((records) => {
-          for (const r of records) {
-            const key = personKey(r.principalId);
-            if (!deactivated.has(key)) deactivated.set(key, r);
-          }
-        });
-      }
-      return hydrateP;
+    reactivate: (externalId) => exclusive(() => reactivateNow(externalId)),
+    recordDirectorySync: async (removedIds, presentIds) => {
+      await refresh();
+      return exclusive(async () => {
+        const { deactivated } = roster();
+        const outcome: DirectorySyncOutcome = { deactivated: [], reactivated: [] };
+        for (const id of removedIds) {
+          if (keptByDirectorySync(personKey(id)) || deactivated.has(personKey(id))) continue;
+          await deactivateNow(id, "directory-sync");
+          outcome.deactivated.push(id);
+        }
+        for (const id of presentIds) {
+          if (deactivated.get(personKey(id))?.source !== "directory-sync") continue;
+          await reactivateNow(id);
+          outcome.reactivated.push(id);
+        }
+        return outcome;
+      });
     },
-    async refresh(): Promise<void> {
-      const now = Date.now();
-      if (refreshP) return refreshP;
-      if (now - refreshedAt < REFRESH_TTL_MS) return;
-      refreshP = store
-        .all()
-        .then((records) => {
-          deactivated.clear();
-          for (const record of records) deactivated.set(personKey(record.principalId), record);
-          refreshedAt = Date.now();
-        })
-        .finally(() => {
-          refreshP = null;
-        });
-      return refreshP;
+    async listExternalMembers(): Promise<ExternalMember[]> {
+      await refresh();
+      return [...roster().externals.values()];
     },
+    externalMember(principalId: string): ExternalMember | undefined {
+      return roster().externals.get(personKey(principalId));
+    },
+    putExternalMember(m: ExternalMember): Promise<void> {
+      return exclusive(async () => {
+        await externalStore.put(foldPrincipalId(m.email), m);
+        roster().externals.set(personKey(m.email), m);
+      });
+    },
+    removeExternalMember(principalId: string): Promise<void> {
+      return exclusive(async () => {
+        for (const key of storeKeys(principalId)) await externalStore.delete(key);
+        roster().externals.delete(personKey(principalId));
+      });
+    },
+    refresh,
     resolve(actor: ActorAssertion): Principal {
       const p = classify(actor.externalId, actor.isExternalGuest);
       return {

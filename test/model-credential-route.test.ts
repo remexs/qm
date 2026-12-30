@@ -7,12 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp, type BuiltApp } from "../src/wiring.ts";
-import { providerKeysPresent, harnessCarriedModelAuth } from "../src/config.ts";
+import { buildApp as buildProductionApp, type Core } from "../src/wiring.ts";
+import { stopAtEnd, testCore } from "./support/build-app.ts";
+import { providerKeysPresent, companySubscriptionAuth } from "../src/config.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createModelCredentialStore, type StoredModelCredential } from "../src/model/model-credential-store.ts";
-import { createMemoryMap } from "../src/persistence/durable-map.ts";
-import { getRequiredModel } from "../src/model/pi-models.ts";
+import { getRequiredModel, modelServiceable, resolveModel } from "../src/model/pi-models.ts";
+import { MODEL_REGISTRY } from "../src/model/model-registry.ts";
+import { testMap } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
+
+const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 
@@ -21,7 +26,7 @@ function start(
   modelCredentialFetch: typeof fetch = async () => new Response(null, { status: 200 }),
 ): {
   base: string;
-  built: BuiltApp;
+  built: Core;
   close: () => Promise<void>;
 } {
   const appConfig = testConfig({
@@ -30,14 +35,10 @@ function start(
   });
   const built = buildApp(appConfig, { modelCredentialFetch });
   const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    modelCredentials: built.modelCredentials,
+    ...testCore(built),
     modelCredentialFetch,
-    harnessId: config.harness ?? "pi",
-    ...(harnessCarriedModelAuth(appConfig) ? { harnessCarriedModelAuth: harnessCarriedModelAuth(appConfig) } : {}),
+    ...(companySubscriptionAuth(appConfig) ? { companySubscriptionAuth: companySubscriptionAuth(appConfig) } : {}),
     providerKeys: providerKeysPresent(appConfig),
-    admin: built.admin,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   return {
@@ -59,14 +60,33 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { provider: "openrouter", configured: false, source: "absent" },
       ],
       models: [
+        { id: "claude-opus-5-6", name: "Claude Opus 5.6", provider: "anthropic" },
+        { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
+        { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: "anthropic" },
+        { id: "claude-fable-5-1", name: "Claude Fable 5.1", provider: "anthropic" },
         { id: "claude-fable-5", name: "Claude Fable 5", provider: "anthropic" },
         { id: "claude-opus-5", name: "Claude Opus 5", provider: "anthropic" },
         { id: "claude-opus-4-8", name: "Claude Opus 4.8", provider: "anthropic" },
+        { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", provider: "anthropic" },
+        { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" },
         { id: "claude-sonnet-5", name: "Claude Sonnet 5", provider: "anthropic" },
+        { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic" },
         { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", provider: "anthropic" },
         { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai" },
         { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", provider: "openai" },
         { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
+        { id: "gpt-6.2-sol-ultrafast", name: "GPT-6.2 Sol · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "openai" },
+        { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
+        { id: "gpt-6.2-astra-ultrafast", name: "GPT-6.2 Astra · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6-astra", name: "GPT-6 Astra", provider: "openai" },
+        { id: "gpt-6-astra-ultrafast", name: "GPT-6 Astra · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "openai" },
+        { id: "gpt-6.1-sol-ultrafast", name: "GPT-6.1 Sol · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", provider: "openai" },
+        { id: "gpt-6-sol", name: "GPT-6 Sol", provider: "openai" },
+        { id: "gpt-6-luna", name: "GPT-6 Luna", provider: "openai" },
         { id: "openrouter/auto", name: "OpenRouter Auto", provider: "openrouter" },
       ],
     });
@@ -112,6 +132,91 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
   }
 });
 
+test("model gateway credentials stay separate and advertise only routed models", async () => {
+  const partial = buildApp(
+    testConfig({
+      modelGateway: {
+        url: "http://gateway.internal:8080",
+        apiKey: "gateway-secret",
+        apiKeyHeader: "api-key",
+        models: { "claude-opus-5": "router/opus" },
+      },
+    }),
+  );
+  assert.equal(await partial.modelCredentials.resolve("anthropic"), null);
+  const partialAvailability = await partial.modelCredentials.availability();
+  assert.equal(partialAvailability.anthropic, false);
+  assert.equal(modelServiceable("claude-opus-5", partialAvailability), true);
+  assert.equal(modelServiceable("claude-sonnet-4-6", partialAvailability), false);
+  await partial.modelCredentials.set("anthropic", "admin-anthropic-key", "admin-alice");
+  assert.equal(modelServiceable("claude-sonnet-4-6", await partial.modelCredentials.availability()), true);
+
+  const openrouter = buildApp(
+    testConfig({
+      modelGateway: {
+        url: "http://gateway.internal:8080",
+        apiKey: "gateway-secret",
+        apiKeyHeader: "api-key",
+        models: { "openrouter/auto": "router/auto" },
+      },
+    }),
+  );
+  const openrouterAvailability = await openrouter.modelCredentials.availability();
+  assert.equal(openrouterAvailability.openrouter, false);
+  assert.equal(modelServiceable("openrouter/auto", openrouterAvailability), true);
+  assert.equal(modelServiceable("openai/gpt-4o", openrouterAvailability), false);
+
+  const anthropicModels = Object.fromEntries(
+    MODEL_REGISTRY.filter(({ id }) => resolveModel(id)?.provider === "anthropic").map(({ id }) => [id, `router/${id}`]),
+  );
+  const complete = buildApp(
+    testConfig({
+      modelGateway: {
+        url: "http://gateway.internal:8080",
+        apiKey: "gateway-secret",
+        apiKeyHeader: "api-key",
+        models: anthropicModels,
+      },
+    }),
+  );
+  assert.equal(await complete.modelCredentials.resolve("anthropic"), null);
+  const completeAvailability = await complete.modelCredentials.availability();
+  assert.equal(completeAvailability.anthropic, false);
+  assert.ok(Object.keys(anthropicModels).every((id) => modelServiceable(id, completeAvailability)));
+
+  const srv = start({
+    modelGateway: {
+      url: "http://gateway.internal:8080",
+      apiKey: "gateway-secret",
+      apiKeyHeader: "api-key",
+      models: anthropicModels,
+    },
+  });
+  try {
+    const selected = await fetch(`${srv.base}/v1/admin/scopes/org%3Adefault-org/runtime`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ modelId: "claude-opus-5" }),
+    });
+    assert.equal(selected.status, 200);
+  } finally {
+    await srv.close();
+  }
+
+  const direct = buildApp(
+    testConfig({
+      anthropicApiKey: "direct-provider-key",
+      modelGateway: {
+        url: "http://gateway.internal:8080",
+        apiKey: "gateway-secret",
+        apiKeyHeader: "api-key",
+        models: { "claude-opus-5": "router/opus" },
+      },
+    }),
+  );
+  assert.equal(await direct.modelCredentials.resolve("anthropic"), "direct-provider-key");
+});
+
 test("OpenRouter validation uses an authenticated endpoint", async () => {
   let requested = "";
   const srv = start({}, async (input) => {
@@ -127,6 +232,24 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
     assert.equal(response.status, 400);
     assert.equal(requested, "https://openrouter.ai/api/v1/key");
     assert.equal(await srv.built.modelCredentials.resolve("openrouter"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a provider outage during key validation is reported as an outage, not a rejected key", async () => {
+  const srv = start({}, async () => new Response(null, { status: 503 }));
+  try {
+    const response = await fetch(`${srv.base}/v1/admin/model-providers/openai`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "sk-test" }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "key_validation_failed",
+      message: "openai could not validate this API key",
+    });
   } finally {
     await srv.close();
   }
@@ -203,26 +326,22 @@ test("OpenRouter catalog exposes runtime-supported tool models as selectable bas
     assert.equal(governance.status, 200);
     const governanceBody = (await governance.json()) as {
       baseModelOptions: Array<{ id: string; name: string }>;
-      modelsByHarness: Record<string, Array<{ id: string; name: string }>>;
-      runtime: { harnessId: string; modelId: string };
+      runtime: { modelId: string };
     };
     assert.ok(governanceBody.baseModelOptions.some((model) => model.id === "stealth/ox-alpha"));
-    assert.ok(governanceBody.modelsByHarness.pi!.some((model) => model.id === "stealth/ox-alpha"));
     assert.equal(governanceBody.runtime.modelId, "stealth/ox-alpha");
 
     const runtime = await fetch(`${srv.base}/v1/runtime-config?principalId=alice&scopeId=personal%3Aalice`);
     assert.equal(runtime.status, 200);
     const runtimeBody = (await runtime.json()) as {
-      modelsByHarness: Record<string, string[]>;
+      models: string[];
       modelCatalog: Record<string, { name: string; provider: string }>;
-      effective: { harnessId: string; modelId: string };
+      effective: { modelId: string };
     };
-    assert.ok(runtimeBody.modelsByHarness.pi!.includes("stealth/ox-alpha"));
-    assert.deepEqual(runtimeBody.modelCatalog["stealth/ox-alpha"], {
-      name: "Ox Alpha",
-      provider: "openrouter",
-    });
-    assert.deepEqual(runtimeBody.effective, { harnessId: "pi", modelId: "stealth/ox-alpha" });
+    assert.ok(runtimeBody.models.includes("stealth/ox-alpha"));
+    assert.equal(runtimeBody.modelCatalog["stealth/ox-alpha"]?.name, "Ox Alpha");
+    assert.equal(runtimeBody.modelCatalog["stealth/ox-alpha"]?.provider, "openrouter");
+    assert.deepEqual(runtimeBody.effective, { modelId: "stealth/ox-alpha" });
 
     const surface = await fetch(`${srv.base}/v1/surface-config`);
     assert.equal(surface.status, 200);
@@ -258,7 +377,7 @@ test("web turns keep a persisted OpenRouter model enabled when the refreshed cat
     }),
   );
   try {
-    srv.built.config.setBaseModel("org:default-org", "anthropic/claude-sonnet-4.5");
+    await srv.built.config.setBaseModel("org:default-org", "anthropic/claude-sonnet-4.5");
     const turn = (threadRef: string, model: string) =>
       srv.built.app.turn({
         surface: "web",
@@ -271,14 +390,6 @@ test("web turns keep a persisted OpenRouter model enabled when the refreshed cat
 
     const persisted = await turn("web:alice:persisted-openrouter-model", "anthropic/claude-sonnet-4.5");
     assert.equal(persisted.status, "queued");
-
-    await srv.built.config.setRuntimeSelectionLatest("personal:alice", {
-      harnessId: "mock",
-      modelId: "openai/gpt-oss-20b:free",
-    });
-    const arbitrary = await turn("web:alice:arbitrary-openrouter-model", "openai/gpt-oss-20b:free");
-    assert.equal(arbitrary.status, "refused");
-    assert.match(arbitrary.reason ?? "", /not enabled for the web UI/);
   } finally {
     await srv.close();
   }
@@ -311,59 +422,42 @@ test("an oversized OpenRouter catalog falls back to the built-in models", async 
   }
 });
 
-test("managed Pi keys do not advertise unsupported OpenCode or browser credentials", async () => {
-  const srv = start({ harness: "opencode" });
+test("admin scope keeps the selected runtime model visible when its provider is unavailable", async () => {
+  const srv = start();
   try {
-    for (const provider of ["anthropic", "openai"] as const) {
-      const response = await fetch(`${srv.base}/v1/admin/model-providers/${provider}`, {
-        method: "PUT",
-        headers: ADMIN,
-        body: JSON.stringify({ apiKey: `managed-${provider}-key` }),
-      });
-      assert.equal(response.status, 200);
-    }
+    await srv.built.config.setRuntimeSelection("org:default-org", { modelId: "claude-opus-5" });
     const response = await fetch(`${srv.base}/v1/admin/scopes/org%3Adefault-org`, { headers: ADMIN });
     assert.equal(response.status, 200);
     const data = (await response.json()) as {
+      runtime: { modelId: string };
       baseModelOptions: Array<{ id: string }>;
-      browseModelOptions: Array<{ id: string }>;
-      modelsByHarness: Record<string, Array<{ id: string }>>;
     };
-    assert.deepEqual(data.baseModelOptions, []);
-    assert.deepEqual(data.browseModelOptions, []);
-    assert.ok(data.modelsByHarness.pi!.some((model) => model.id === "gpt-5.6-sol"));
-    assert.ok(!data.modelsByHarness.opencode!.some((model) => model.id === "gpt-5.6-sol"));
+    assert.deepEqual(data.runtime, { modelId: "claude-opus-5", orgRevision: 1, revision: 1 });
+    assert.deepEqual(data.baseModelOptions, [
+      {
+        id: "claude-opus-5",
+        name: "Claude Opus 5",
+        provider: "anthropic",
+      },
+    ]);
   } finally {
     await srv.close();
   }
 });
 
-test("web turns gate the requested and scope-selected harness against its real key source", async () => {
-  const srv = start({ harness: "pi" });
+test("web turns refuse a model whose provider has no key", async () => {
+  const srv = start();
   try {
-    await srv.built.modelCredentials.set("openai", "managed-openai-key", "admin-alice");
-    srv.built.config.setApprovedHarnesses(["pi", "opencode"]);
-    const turn = (threadRef: string, overrides: { harness?: string; model?: string } = {}) =>
-      srv.built.app.turn({
-        surface: "web",
-        actor: { externalId: "alice" },
-        conversation: { kind: "dm", threadRef },
-        text: "hello",
-        async: true,
-        ...overrides,
-      });
-
-    const requested = await turn("web:alice:requested-opencode", { harness: "opencode", model: "gpt-5.6-sol" });
-    assert.equal(requested.status, "refused");
-    assert.match(requested.reason ?? "", /provider isn't configured/);
-
-    await srv.built.config.setRuntimeSelectionLatest("personal:alice", {
-      harnessId: "opencode",
-      modelId: "gpt-5.6-sol",
+    const unkeyed = await srv.built.app.turn({
+      surface: "web",
+      actor: { externalId: "alice" },
+      conversation: { kind: "dm", threadRef: "web:alice:unkeyed" },
+      text: "hello",
+      async: true,
+      model: "gpt-5.6-sol",
     });
-    const configured = await turn("web:alice:configured-opencode");
-    assert.equal(configured.status, "refused");
-    assert.match(configured.reason ?? "", /provider isn't configured/);
+    assert.equal(unkeyed.status, "refused");
+    assert.match(unkeyed.reason ?? "", /provider isn't configured/);
   } finally {
     await srv.close();
   }
@@ -434,8 +528,8 @@ test("surface-config respects an admin-disabled environment provider", async () 
   }
 });
 
-test("surface-config reports Codex ChatGPT OAuth without making it a Pi credential", async () => {
-  const srv = start({ harness: "codex", codexAuthFile: "/tmp/codex-auth.json" });
+test("surface-config reports company ChatGPT OAuth without making it a Pi API credential", async () => {
+  const srv = start({ codexAuthCredential: "company-chatgpt" });
   try {
     const surface = await fetch(`${srv.base}/v1/surface-config`);
     assert.equal(surface.status, 200);
@@ -445,11 +539,8 @@ test("surface-config reports Codex ChatGPT OAuth without making it a Pi credenti
   }
 });
 
-test("a claude harness with an OAuth token counts as configured without corrupting store statuses", async () => {
-  const srv = start({
-    harness: "claude",
-    claudeProcessEnv: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test" } as NodeJS.ProcessEnv,
-  });
+test("a Claude subscription token is reported as company subscription auth", async () => {
+  const srv = start({ anthropicApiKey: "sk-ant-oat-test" });
   try {
     const surface = await fetch(`${srv.base}/v1/surface-config`);
     assert.equal(surface.status, 200);
@@ -457,37 +548,15 @@ test("a claude harness with an OAuth token counts as configured without corrupti
 
     const providers = await fetch(`${srv.base}/v1/admin/model-providers`, { headers: ADMIN });
     assert.equal(providers.status, 200);
-    const body = (await providers.json()) as {
-      providers: Array<{ provider: string; configured: boolean; source: string }>;
-      harnessAuth?: { harnessId: string; provider: string };
-    };
-    assert.deepEqual(body.harnessAuth, { harnessId: "claude", provider: "anthropic" });
-    assert.deepEqual(
-      body.providers.find((item) => item.provider === "anthropic"),
-      { provider: "anthropic", configured: false, source: "absent" },
-    );
-  } finally {
-    await srv.close();
-  }
-});
-
-test("a claude harness without any token stays unconfigured", async () => {
-  const srv = start({ harness: "claude" });
-  try {
-    const surface = await fetch(`${srv.base}/v1/surface-config`);
-    assert.equal(surface.status, 200);
-    assert.equal(((await surface.json()) as { modelProviderConfigured?: boolean }).modelProviderConfigured, false);
-
-    const providers = await fetch(`${srv.base}/v1/admin/model-providers`, { headers: ADMIN });
-    assert.equal(providers.status, 200);
-    assert.equal("harnessAuth" in ((await providers.json()) as Record<string, unknown>), false);
+    const body = (await providers.json()) as { subscriptionAuth?: { provider: string } };
+    assert.deepEqual(body.subscriptionAuth, { provider: "anthropic" });
   } finally {
     await srv.close();
   }
 });
 
 test("admin model credentials survive a second app instance on the same durable store", async () => {
-  const backing = createMemoryMap<StoredModelCredential>();
+  const backing = testMap<StoredModelCredential>();
   const first = createModelCredentialStore({ backing, keyMaterial: "shared-model-key" });
   await first.set("openrouter", "durable-openrouter-key", "admin-alice@default-org");
 
@@ -497,16 +566,12 @@ test("admin model credentials survive a second app instance on the same durable 
   assert.doesNotMatch(JSON.stringify(await second.statuses()), /durable-openrouter-key/);
 });
 
-test("a stored scope override outside the configured picker refuses web turns; the org default stays exempt", async () => {
+test("a stored scope runtime remains usable outside the legacy configured picker", async () => {
   const srv = start({ anthropicApiKey: "deployment-anthropic-key" });
   try {
-    srv.built.config.setRuntimeSelection("org:default-org", { harnessId: "mock", modelId: "claude-opus-4-8" });
-    srv.built.config.setWebuiModels("org:default-org", ["claude-sonnet-4-6"]);
-    await srv.built.config.flushScope("org:default-org");
-    await srv.built.config.setRuntimeSelectionLatest("personal:alice", {
-      harnessId: "mock",
-      modelId: "claude-haiku-4-5",
-    });
+    await srv.built.config.setRuntimeSelection("org:default-org", { modelId: "claude-opus-4-8" });
+    await srv.built.config.setWebuiModels("org:default-org", ["claude-sonnet-4-6"]);
+    await srv.built.config.setRuntimeSelection(personalScope("alice"), { modelId: "claude-haiku-4-5" });
     const turn = (threadRef: string, model?: string) =>
       srv.built.app.turn({
         surface: "web",
@@ -518,15 +583,55 @@ test("a stored scope override outside the configured picker refuses web turns; t
       });
 
     const stale = await turn("web:alice:stale-override");
-    assert.equal(stale.status, "refused");
-    assert.match(stale.reason ?? "", /not enabled for the web UI/);
+    assert.equal(stale.status, "queued");
 
     const explicitOrgDefault = await turn("web:alice:org-default", "claude-opus-4-8");
     assert.equal(explicitOrgDefault.status, "queued");
 
-    await srv.built.config.setRuntimeSelectionLatest("personal:alice", null);
+    await srv.built.config.setRuntimeSelection(personalScope("alice"), null);
     const inherited = await turn("web:alice:inherited");
     assert.equal(inherited.status, "queued");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("inbox runtime overrides use the web model allowlist without changing defaults", async () => {
+  const srv = start({ anthropicApiKey: "deployment-anthropic-key" });
+  try {
+    await srv.built.config.setRuntimeSelection("org:default-org", { modelId: "claude-opus-4-8" });
+    await srv.built.config.setWebuiModels("org:default-org", ["claude-sonnet-4-6"]);
+    const rejected = await srv.built.app.turn({
+      surface: "loop",
+      actor: { externalId: "alice" },
+      conversation: { kind: "dm", threadRef: "loop:test:item:runtime" },
+      text: "Make it shorter",
+      model: "claude-haiku-4-5",
+      origin: { kind: "automation" },
+      async: true,
+    });
+    assert.equal(rejected.status, "refused");
+    assert.match(rejected.reason ?? "", /runtime is no longer available/);
+    assert.equal((await srv.built.config.getRuntimeSelectionDurable("org:default-org"))?.modelId, "claude-opus-4-8");
+    assert.equal(await srv.built.config.getRuntimeSelectionDurable(personalScope("alice")), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("company runtime reads exclude personal-only models without changing the regular picker", async () => {
+  const srv = start({ anthropicApiKey: undefined, openaiApiKey: undefined });
+  try {
+    await srv.built.userModelCredentials.setApiKey("alice", "openai", "synthetic-openai");
+    await srv.built.config.setPersonalModelAuth("alice", true, "openai");
+    const url = `${srv.base}/v1/runtime-config?principalId=alice&scopeId=personal%3Aalice`;
+    const personal = (await (await fetch(url)).json()) as { models: string[] };
+    assert.ok(personal.models.includes("gpt-5.6-terra"));
+    const company = (await (await fetch(`${url}&account=company`)).json()) as { models: string[] };
+    assert.ok(!company.models.includes("gpt-5.6-terra"));
+    assert.deepEqual(await (await fetch(url)).json(), personal);
+    assert.equal((await fetch(`${url}&account=unknown`)).status, 400);
+    assert.equal(await srv.built.config.getRuntimeSelectionDurable(personalScope("alice")), null);
   } finally {
     await srv.close();
   }

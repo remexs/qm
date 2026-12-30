@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import { type Target, type QmConfig } from "../config.ts";
-import { deploymentLayerBundle, deploymentLayerRequest, type DeploymentLayerBundle } from "../deployment-layer.ts";
+import { deploymentLayerBundle, type DeploymentLayerBundle } from "../deployment-layer.ts";
 import { CliError, errMessage, header, ok, step } from "../log.ts";
-import { parseToolDescriptor, type ToolDescriptor } from "../sandbox-layer.ts";
-import { canonicalJson } from "../util.ts";
+import { parseToolDescriptor, type ToolDescriptor } from "../tool-descriptor.ts";
+import { canonicalJson } from "../canonical-json.ts";
 import { runChecks } from "./check.ts";
 import { hostingProvider } from "../backends/registry.ts";
 
 export function expectedDescriptors(bundle: DeploymentLayerBundle): ToolDescriptor[] {
-  return bundle.tools.map((file) => parseToolDescriptor(file.content, file.path));
+  return bundle.tools
+    .filter((file) => /^tools\/[^/]+\/tool\.json$/.test(file.path))
+    .map((file) => parseToolDescriptor(file.content, file.path));
 }
 
 export interface ConformanceDeployment {
@@ -35,11 +37,11 @@ export async function runConformance(
   }
   let response: { status: number; body: string };
   try {
-    response = await deploymentLayerRequest({
+    response = await hostingProvider(target).deploymentLayerTransport({
       config,
       configDir,
-      transport: hostingProvider(target).deploymentLayerTransport,
       method: "GET",
+      body: "",
       ...(envFile ? { envFile } : {}),
     });
   } catch (error) {

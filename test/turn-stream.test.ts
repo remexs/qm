@@ -5,11 +5,45 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTurnStream } from "../src/runs/turn-stream.ts";
-import { buildApp } from "../src/wiring.ts";
+import { createTurnStream, goalView } from "../src/runs/turn-stream.ts";
+import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { personalScope } from "../src/types.ts";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+type Built = ReturnType<typeof buildApp>;
+
+async function withRuntime(
+  body: (built: Built) => Promise<void>,
+  prepare?: (built: Built) => Promise<void>,
+): Promise<void> {
+  const built = buildApp(
+    testConfig({
+      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
+      workers: 1,
+      leaseTtlMs: 5_000,
+      reaperIntervalMs: 60_000,
+    }),
+  );
+  await prepare?.(built);
+  built.runtime.start();
+  try {
+    await body(built);
+  } finally {
+    await built.runtime.stop();
+  }
+}
+
+function queueTurn(built: Built, threadRef: string, text: string, surface = "test") {
+  return built.app.turn({
+    surface,
+    actor: { externalId: "U1" },
+    conversation: { kind: "dm", threadRef },
+    text,
+    async: true,
+  });
+}
 
 test("accumulates deltas per run and isolates runs", () => {
   const s = createTurnStream();
@@ -74,7 +108,8 @@ test("caps a run's buffer at maxChars", () => {
   const s = createTurnStream({ maxChars: 5 });
   s.publish("r1", "abc");
   s.publish("r1", "defghij");
-  assert.equal(s.snapshot("r1"), "abcde", "buffer stops growing past the cap");
+  assert.equal(s.snapshot("r1"), "ij", "buffer retains the newest text past the cap");
+  assert.equal(s.startOffset("r1"), 8);
 });
 
 test("end() evicts a finished run's buffer after the grace period", async () => {
@@ -95,26 +130,6 @@ test("a late delta after end() cancels eviction and keeps streaming", async () =
   assert.equal(s.snapshot("r1"), "ab", "eviction was cancelled by the late delta");
 });
 
-test("alive() spans begin()..end() — true through a silent stretch, false once the turn ends", async () => {
-  const s = createTurnStream({ graceMs: 20 });
-  assert.equal(s.alive("r1"), false, "unknown run is not alive");
-  s.begin("r1");
-  assert.equal(s.alive("r1"), true, "alive from begin(), before any token");
-  assert.equal(s.alive("r1"), true, "still alive while awaiting a long tool call with no new output");
-  s.end("r1");
-  assert.equal(s.alive("r1"), false, "not alive after end(), even inside the grace window");
-  await sleep(40);
-  assert.equal(s.alive("r1"), false, "still not alive after eviction");
-});
-
-test("a late delta after end() resurrects liveness along with the buffer", () => {
-  const s = createTurnStream({ graceMs: 20 });
-  s.begin("r1");
-  s.end("r1");
-  s.publish("r1", "b");
-  assert.equal(s.alive("r1"), true, "a streaming delta means the turn is executing again");
-});
-
 test("markReplyDone flags the reply as final independently of the run lifecycle", () => {
   const s = createTurnStream();
   assert.equal(s.isReplyDone("r1"), false, "unknown run: reply not done");
@@ -126,113 +141,41 @@ test("markReplyDone flags the reply as final independently of the run lifecycle"
 });
 
 test("a queued run surfaces replyComplete via getRun once the reply is final", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t1" },
-      text: "hello",
-      async: true,
-    });
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t1", "hello");
     const finished = await built.runs.waitFor(ack.runId!, 5_000);
     assert.equal(finished.status, "done");
     const run = await built.app.getRun(ack.runId!);
     assert.equal(run?.replyComplete, true, "a completed reply is flagged replyComplete");
     assert.notEqual(run?.alive, true, "a finished turn is not reported alive");
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
 test("a queued tool-using run surfaces its activity + timings via getRun()", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
+  await withRuntime(
+    async (built) => {
+      const ack = await queueTurn(built, "t1", "!run echo hi");
+      assert.equal(ack.status, "queued");
+      const finished = await built.runs.waitFor(ack.runId!, 5_000);
+      assert.equal(finished.status, "done");
+
+      const run = await built.app.getRun(ack.runId!);
+      const kinds = (run?.activity ?? []).flatMap((a) => ("item" in a ? [a.item.kind] : []));
+      assert.ok(kinds.includes("ToolCall"), "the execute tool call was mirrored to the run's activity");
+      assert.ok(kinds.includes("ToolResult"), "the execute tool result was mirrored too");
+      assert.equal(typeof run?.startedAt, "number", "getRun surfaces when the run started");
+      assert.equal(typeof run?.finishedAt, "number", "getRun surfaces when the run finished");
+    },
+    async (built) => {
+      const computer = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "default");
+      await built.sandboxResources.setDefault("U1", personalScope("U1"), computer.id);
+    },
   );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t1" },
-      text: "!run echo hi",
-      async: true,
-    });
-    assert.equal(ack.status, "queued");
-    const finished = await built.runs.waitFor(ack.runId!, 5_000);
-    assert.equal(finished.status, "done");
-
-    const run = await built.app.getRun(ack.runId!);
-    const types = (run?.activity ?? []).map((a) => a.type);
-    assert.ok(types.includes("tool_call"), "the execute tool_call was mirrored to the run's activity");
-    assert.ok(types.includes("tool_result"), "the execute tool_result was mirrored too");
-    assert.equal(typeof run?.startedAt, "number", "getRun surfaces when the run started");
-    assert.equal(typeof run?.finishedAt, "number", "getRun surfaces when the run finished");
-  } finally {
-    await built.runtime.stop();
-  }
-});
-
-test("getRun projects durable tasks for its surface poller", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 0,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  const ack = await built.app.turn({
-    surface: "test",
-    actor: { externalId: "U1" },
-    conversation: { kind: "dm", threadRef: "task-view" },
-    text: "hello",
-    async: true,
-  });
-  await built.tasks.create({
-    id: "task-1",
-    sessionId: "task-view",
-    originRunId: ack.runId!,
-    title: "research",
-    status: "in_progress",
-  });
-
-  assert.deepEqual((await built.app.getRun(ack.runId!))?.tasks, [
-    { id: "task-1", title: "research", status: "in_progress" },
-  ]);
 });
 
 test("a queued run exposes the agent's in-flight reply via getRun().partial", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t1" },
-      text: "hello",
-      async: true,
-    });
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t1", "hello");
     assert.equal(ack.status, "queued");
     assert.ok(ack.runId);
 
@@ -242,9 +185,7 @@ test("a queued run exposes the agent's in-flight reply via getRun().partial", as
     const run = await built.app.getRun(ack.runId!);
     assert.ok(run?.partial, "the agent's reply was streamed to the run");
     assert.equal(run!.partial, finished.result?.reply, "streamed partial matches the final reply");
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
 test("first block: captured until noteToolCall closes it; later text never leaks in", () => {
@@ -298,79 +239,31 @@ test("surfacePosted: false until marked, then sticky for the run", () => {
 });
 
 test("a DM turn's opening text block rides getRun as firstBlock/firstBlockClosed", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t-fb" },
-      text: "!preamble On it — checking.",
-      async: true,
-    });
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t-fb", "!preamble On it — checking.");
     const finished = await built.runs.waitFor(ack.runId!, 5_000);
     assert.equal(finished.status, "done");
     const run = await built.app.getRun(ack.runId!);
     assert.equal(run?.firstBlock, "On it — checking.", "the opening block is exposed for the surface to harvest");
     assert.equal(run?.firstBlockClosed, true, "the tool call closed it");
     assert.ok(run?.partial?.includes("All clear — nothing broke."), "the final reply still streams as partial");
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
 test("a harvested first block is stripped from the final reply (never shown twice)", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "slack",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t-strip" },
-      text: "!preamble On it — checking.",
-      async: true,
-    });
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t-strip", "!preamble On it — checking.", "slack");
     const finished = await built.runs.waitFor(ack.runId!, 5_000);
     assert.equal(finished.status, "done");
+    assert.equal(finished.deliveryState?.replying, true, "Slack engagement survives outside the worker stream");
     assert.equal(finished.result?.reply, "All clear — nothing broke.", "the acked preamble is stripped from the reply");
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
 test("a long first block is harvested too (no length gate) and stripped from the reply", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
+  await withRuntime(async (built) => {
     const long = "x".repeat(400);
-    const ack = await built.app.turn({
-      surface: "slack",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t-held" },
-      text: `!preamble ${long}`,
-      async: true,
-    });
+    const ack = await queueTurn(built, "t-held", `!preamble ${long}`, "slack");
     const finished = await built.runs.waitFor(ack.runId!, 5_000);
     assert.equal(finished.status, "done");
     assert.equal(
@@ -378,51 +271,28 @@ test("a long first block is harvested too (no length gate) and stripped from the
       "All clear — nothing broke.",
       "the long acked preamble is stripped like any other",
     );
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
 test("a non-slack surface never strips the first block from the reply", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "ts-")),
-      workers: 1,
-      leaseTtlMs: 5_000,
-      reaperIntervalMs: 60_000,
-    }),
-  );
-  built.runtime.start();
-  try {
-    const ack = await built.app.turn({
-      surface: "test",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "t-web" },
-      text: "!preamble On it — checking.",
-      async: true,
-    });
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t-web", "!preamble On it — checking.");
     const finished = await built.runs.waitFor(ack.runId!, 5_000);
     assert.equal(finished.status, "done");
     assert.ok(
       finished.result?.reply?.startsWith("On it — checking."),
       "no ack was posted on this surface, so nothing is stripped",
     );
-  } finally {
-    await built.runtime.stop();
-  }
+  });
 });
 
-test("subscribe never fabricates liveness: alive stays false and nothing leaks for a run this instance is not executing", () => {
+test("subscribe leaks nothing for a run this instance is not executing", () => {
   const stream = createTurnStream();
   let posted = false;
   const unsubscribe = stream.subscribe("other-instance-run", { onSurfacePosted: () => (posted = true) });
-  assert.equal(
-    stream.alive("other-instance-run"),
-    false,
-    "only begin() may assert liveness (blue-green staleness check)",
-  );
+  assert.equal(stream.replying("other-instance-run"), false, "only begin() may assert that a turn is under way here");
   unsubscribe();
-  assert.equal(stream.alive("other-instance-run"), false);
+  assert.equal(stream.replying("other-instance-run"), false);
   stream.subscribe("local-run", { onSurfacePosted: () => (posted = true) });
   stream.begin("local-run");
   stream.markSurfacePosted("local-run");
@@ -439,4 +309,82 @@ test("a stale double-unsubscribe cannot evict a newer subscriber's listener set"
   stream.begin("r1");
   stream.markSurfacePosted("r1");
   assert.equal(posted, true, "the newer subscriber must still hear events after a stale unsubscribe fires twice");
+});
+
+test("turn-stream: noteGoal/goal snapshots", () => {
+  const stream = createTurnStream();
+  stream.begin("r1");
+  assert.equal(stream.goal("r1"), null);
+  const goal = { objective: "ship it", status: "active" as const, createdAt: 1, updatedAt: 1 };
+  stream.noteGoal("r1", goal);
+  assert.deepEqual(stream.goal("r1"), goal);
+  stream.noteGoal("r1", { ...goal, status: "complete" });
+  assert.equal(stream.goal("r1")?.status, "complete");
+});
+
+test("goalView renders a goal record's status and floor", () => {
+  const record = {
+    objective: "work for a while",
+    status: "active" as const,
+    floor: { minMs: 1_800_000, minTurns: 3 },
+    tokensUsed: 0,
+    createdAt: 10,
+    updatedAt: 20,
+  };
+  assert.deepEqual(goalView(record), {
+    objective: "work for a while",
+    status: "active",
+    floor: "30m, 3 turns",
+    createdAt: 10,
+    updatedAt: 20,
+  });
+  const { floor: _floor, ...bare } = record;
+  assert.deepEqual(goalView({ ...bare, status: "paused" }), {
+    objective: "work for a while",
+    status: "paused",
+    createdAt: 10,
+    updatedAt: 20,
+  });
+});
+
+test("monitor wakes persist engagement after the reply gate", async () => {
+  await withRuntime(async (built) => {
+    const ack = await queueTurn(built, "t-monitor", "!preamble Checking background results.", "monitor");
+    const finished = await built.runs.waitFor(ack.runId!, 5_000);
+    assert.equal(finished.status, "done");
+    assert.equal(finished.deliveryState?.replying, true);
+  });
+});
+
+test("reasoning streams per block beside the reply text, capped, and settles when persisted", () => {
+  const published: Array<{ step: string; index: number; text: string; offset: number }> = [];
+  const s = createTurnStream({
+    onReasoning: (_runId, block, text, offset) => published.push({ ...block, text, offset }),
+  });
+  s.publishReasoning("r1", "step-a", 0, "**Plan**");
+  s.publishReasoning("r1", "step-a", 0, " the fix");
+  s.publishReasoning("r1", "step-a", 2, "second block");
+  s.publish("r1", "Answer");
+  assert.equal(s.snapshot("r1"), "Answer", "reasoning never enters the reply text");
+  assert.deepEqual(s.reasoning("r1"), [
+    { step: "step-a", index: 0, text: "**Plan** the fix" },
+    { step: "step-a", index: 2, text: "second block" },
+  ]);
+  assert.deepEqual(
+    published.map(({ index, offset }) => [index, offset]),
+    [
+      [0, 0],
+      [0, 8],
+      [2, 0],
+    ],
+  );
+  s.settleReasoning("r1", "step-a", 0);
+  assert.deepEqual(s.reasoning("r1"), [{ step: "step-a", index: 2, text: "second block" }]);
+  s.publishReasoning("r1", "step-b", 0, "x".repeat(25_000));
+  s.publishReasoning("r1", "step-b", 0, "more");
+  assert.equal(s.reasoning("r1").find((b) => b.step === "step-b")?.text.length, 20_000);
+  assert.equal(published.at(-1)?.text.length, 20_000, "nothing is published past the cap");
+  s.end("r1");
+  s.begin("r1");
+  assert.deepEqual(s.reasoning("r1"), [], "a retried attempt never serves the previous attempt's blocks");
 });

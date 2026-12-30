@@ -1,94 +1,71 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createLocalWorkspaceStore } from "../src/workspace/workspace-store.ts";
-import { createMemoryService, MEMORY_FILE } from "../src/memory/memory-service.ts";
 import { createMemoryStrategy, parseMemoryStrategyKind } from "../src/memory/strategy.ts";
-import {
-  AUTONOMOUS_EXTRACTION_ADDENDUM,
-  createPerTurnStrategy,
-  MEMORY_EXTRACTION_PROMPT,
-  parseFacts,
-} from "../src/memory/strategies/per-turn.ts";
-import { createMockHarness } from "../src/harness/mock-harness.ts";
-import type { HarnessModelUtilities } from "../src/harness/harness.ts";
+import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
+import type { ModelUtilities } from "../src/agent/agent.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
+import { personalScope } from "../src/types.ts";
+import { startMemoryCapture } from "../src/core/orchestrator/settle.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const SCOPE = "user:U1";
 
 function freshMemory() {
-  const workspace = createLocalWorkspaceStore(mkdtempSync(join(tmpdir(), "mst-")));
-  return { workspace, memory: createMemoryService(workspace) };
+  return { memory: createPostgresMemoryService(testDatabaseUrl()) };
 }
 
-test("per-turn via oneShot sends the extraction prompt + the exact user/reply framing the old extractor sent", async () => {
-  const calls: Array<{ system: string; prompt: string }> = [];
-  const harness: HarnessModelUtilities = {
-    oneShot(system, prompt) {
-      calls.push({ system, prompt });
-      return Promise.resolve("- Prefers terse replies\n* Working on the Q3 launch\nnot a bullet");
+test("per-turn captures the facts one oneShot extraction returns", async () => {
+  let calls = 0;
+  const agent: ModelUtilities = {
+    oneShot() {
+      calls++;
+      return Promise.resolve(
+        JSON.stringify([
+          { text: "Prefers terse replies", sensitivity: "ordinary" },
+          { text: "Working on the Q3 launch", sensitivity: "ordinary" },
+        ]),
+      );
     },
   };
-  const { workspace, memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ harness, memory });
+  const { memory } = freshMemory();
+  const strategy = createPerTurnStrategy({ agent, memory });
   await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.system, MEMORY_EXTRACTION_PROMPT);
-  assert.equal(calls[0]!.prompt, "User said:\nhi\n\nAssistant replied:\nhello");
-  const body = (await workspace.read(SCOPE, MEMORY_FILE)) ?? "";
+  assert.equal(calls, 1);
+  const body = await memory.read(SCOPE);
   assert.match(body, /Prefers terse replies/);
   assert.match(body, /Working on the Q3 launch/);
   assert.doesNotMatch(body, /not a bullet/);
 });
 
-test("a system-actor turn extracts with the autonomous addendum; a human turn does not", async () => {
-  const systems: string[] = [];
-  const harness: HarnessModelUtilities = {
-    oneShot(system) {
-      systems.push(system);
-      return Promise.resolve("NONE");
-    },
-  };
-  const { memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ harness, memory });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "trigger", reply: "queued", actorId: "system:ambient:acme" });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "[cron wake]", reply: "done", actorId: "U1", autonomous: true });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello", actorId: "U1" });
-
-  assert.equal(systems.length, 3);
-  assert.equal(systems[0], `${MEMORY_EXTRACTION_PROMPT}\n\n${AUTONOMOUS_EXTRACTION_ADDENDUM}`);
-  assert.equal(systems[1], `${MEMORY_EXTRACTION_PROMPT}\n\n${AUTONOMOUS_EXTRACTION_ADDENDUM}`);
-  assert.equal(systems[2], MEMORY_EXTRACTION_PROMPT);
-});
-
-test("parseFacts: bullets in, NONE/empty/prose out", () => {
-  assert.deepEqual(parseFacts("- a\n* b\n  - c \nplain"), ["a", "b", "c"]);
-  assert.deepEqual(parseFacts("NONE"), []);
-  assert.deepEqual(parseFacts("none"), []);
-  assert.deepEqual(parseFacts(""), []);
-  assert.deepEqual(parseFacts("-"), []);
-});
-
 test("per-turn swallows extraction failures and captures nothing", async () => {
-  const harness: HarnessModelUtilities = {
+  const agent: ModelUtilities = {
     oneShot: () => Promise.reject(new Error("model down")),
   };
-  const { workspace, memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ harness, memory });
+  const { memory } = freshMemory();
+  const strategy = createPerTurnStrategy({ agent, memory });
   await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
-  assert.equal(await workspace.read(SCOPE, MEMORY_FILE), null, "nothing captured");
+  assert.equal(await memory.read(SCOPE), "", "nothing captured");
 });
 
-test("per-turn does not capture when the model says NONE", async () => {
-  const harness: HarnessModelUtilities = {
-    oneShot: () => Promise.resolve("NONE"),
-  };
-  const { workspace, memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ harness, memory });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
-  assert.equal(await workspace.read(SCOPE, MEMORY_FILE), null);
+test("per-turn captures entries with text and nothing from empty or malformed output", async () => {
+  const mixed = JSON.stringify([{ text: "a", sensitivity: "ordinary" }, { text: "b" }, { text: "" }]);
+  const cases: Array<[string, string[]]> = [
+    [mixed, ["a", "b"]],
+    ["[]", []],
+    ["", []],
+    ["not json", []],
+  ];
+  for (const [out, expected] of cases) {
+    const { memory } = freshMemory();
+    const strategy = createPerTurnStrategy({ agent: { oneShot: () => Promise.resolve(out) }, memory });
+    await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
+    const body = await memory.read(SCOPE);
+    assert.deepEqual(body ? body.split("\n").map((line) => line.replace(/^- \(\S+\) /, "")) : [], expected, out);
+  }
 });
 
 test("MEMORY_STRATEGY parsing: per-turn is the default, agent-only disables post-turn extraction", () => {
@@ -97,29 +74,118 @@ test("MEMORY_STRATEGY parsing: per-turn is the default, agent-only disables post
   assert.equal(parseMemoryStrategyKind("bogus"), "per-turn");
   assert.equal(parseMemoryStrategyKind("agent-only"), "agent-only");
 
-  const { workspace, memory } = freshMemory();
-  const harness = createMockHarness().models;
-  assert.equal(createMemoryStrategy("agent-only", { harness, memory, workspace }).strategy.onTurnEnd, undefined);
-  assert.ok(createMemoryStrategy("per-turn", { harness, memory, workspace }).strategy.onTurnEnd);
+  const { memory } = freshMemory();
+  const agent = createMockAgent();
+  assert.equal(createMemoryStrategy("agent-only", { agent, memory }).strategy.onTurnEnd, undefined);
+  assert.ok(createMemoryStrategy("per-turn", { agent, memory }).strategy.onTurnEnd);
 });
 
-test("debounced: autonomous and live turns from the same actor flush as separate bursts with different prompts", async () => {
-  const systems: string[] = [];
-  const harness: HarnessModelUtilities = {
-    oneShot(system) {
-      systems.push(system);
-      return Promise.resolve("NONE");
+test("automatic capture carries the full turn and delivery context", async () => {
+  const captures: Array<Parameters<ReturnType<typeof freshMemory>["memory"]["capture"]>> = [];
+  const { memory } = freshMemory();
+  const wrapped = {
+    ...memory,
+    async capture(...args: Parameters<typeof memory.capture>) {
+      captures.push(args);
+      return memory.capture(...args);
     },
   };
+  const strategy = createPerTurnStrategy({
+    agent: { oneShot: () => Promise.resolve(JSON.stringify([{ text: "Durable fact" }])) },
+    memory: wrapped,
+  });
+  await strategy.onTurnEnd!({
+    scopeId: SCOPE,
+    conversationScopeId: "channel:C1",
+    actorId: "U1",
+    sessionId: "session-1",
+    idempotencyKey: "run-1",
+    input: "question",
+    reply: "answer",
+  });
+  assert.deepEqual(captures[0]?.[3], { actorId: "U1", context: "conversation" });
+  assert.deepEqual(captures[0]?.[4], {
+    mode: "automatic",
+    sensitivities: ["unknown"],
+    conversationScopeId: "channel:C1",
+    input: "question",
+    reply: "answer",
+    sessionId: "session-1",
+    idempotencyKey: "run-1",
+  });
+});
+test("turns of one session answered to different audiences are captured apart, each under its own audience", async () => {
+  const captures: Array<Parameters<ReturnType<typeof freshMemory>["memory"]["capture"]>> = [];
   const { memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ harness, memory, captureQuietMs: 30, captureMaxTurns: 10 });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "[cron wake]", reply: "done", actorId: "U1", autonomous: true });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello", actorId: "U1" });
-  await new Promise((r) => setTimeout(r, 120));
+  const wrapped = {
+    ...memory,
+    async capture(...args: Parameters<typeof memory.capture>) {
+      captures.push(args);
+      return memory.capture(...args);
+    },
+  };
+  const strategy = createPerTurnStrategy({
+    agent: { oneShot: () => Promise.resolve(JSON.stringify([{ text: "Durable fact" }])) },
+    memory: wrapped,
+    captureQuietMs: 30,
+  });
+  const turn = { scopeId: personalScope("U1"), actorId: "U1", sessionId: "session-1", reply: "answer" };
+  await strategy.onTurnEnd!({ ...turn, audienceScopeId: personalScope("U1"), input: "private question" });
+  await strategy.onTurnEnd!({ ...turn, input: "question answered to a channel" });
+  await settle(async () => captures.length === 2);
 
   assert.deepEqual(
-    systems.sort(),
-    [MEMORY_EXTRACTION_PROMPT, `${MEMORY_EXTRACTION_PROMPT}\n\n${AUTONOMOUS_EXTRACTION_ADDENDUM}`].sort(),
-    "two flushes, one per burst, each under its own rules",
+    captures
+      .map(([, , , , context]) => ({ input: context?.input, audienceScopeId: context?.audienceScopeId }))
+      .sort((x, y) => String(x.input).localeCompare(String(y.input))),
+    [
+      { input: "private question", audienceScopeId: personalScope("U1") },
+      { input: "question answered to a channel", audienceScopeId: undefined },
+    ],
   );
+});
+
+test("automatic capture unions shown room sources across bursts, dedupes, and snapshots at turn end", async () => {
+  const { memory } = freshMemory();
+  const dm = personalScope("U1");
+  await memory.capture(dm, ["Yard lead is Sam"], Date.now(), undefined, {
+    mode: "explicit",
+    sensitivities: ["ordinary"],
+  });
+  const strategy = createPerTurnStrategy({
+    agent: {
+      oneShot: async () =>
+        JSON.stringify([
+          { text: "Yard lead is Sam", sensitivity: "ordinary" },
+          { text: "New room note", sensitivity: "ordinary" },
+        ]),
+    },
+    memory,
+    captureQuietMs: 25,
+  });
+  const pendingCaptures = new Map<string, Promise<void>>();
+  const shown = new Set(["channel:eng", "channel:lineage"]);
+  const base = {
+    tenant: testTenant,
+    errors: { record() {} } as never,
+    pendingCaptures,
+    onTurnEnd: strategy.onTurnEnd!,
+  };
+  const capture = (runId: string) => ({
+    scopeId: dm,
+    conversationScopeId: dm,
+    audienceScopeId: dm,
+    input: runId,
+    reply: "ok",
+    actorId: "U1",
+    sessionId: "s1",
+    idempotencyKey: runId,
+  });
+  startMemoryCapture({ ...base, capture: capture("t1"), shownRoomSources: shown });
+  shown.add("channel:after");
+  startMemoryCapture({ ...base, capture: capture("t2"), shownRoomSources: new Set(["group:ops"]) });
+  await settle(async () => (await memory.facts!(dm)).length === 2);
+  const byText = new Map((await memory.facts!(dm)).map((fact) => [fact.text, fact.sources]));
+  assert.deepEqual(byText.get("Yard lead is Sam"), [dm, "channel:eng", "channel:lineage", "group:ops"]);
+  assert.deepEqual(byText.get("New room note"), [dm, "channel:eng", "channel:lineage", "group:ops"]);
 });

@@ -19,6 +19,7 @@ export function createPostgresEgressAuditSink(connectionString: string): EgressA
     connectionString,
     table: "egress_events",
     columns: COLUMNS,
+
     defaultLimit: 5000,
     equalityFilters: { scopeId: "scope_label", source: "source" },
     persistErrorMessage: "[egress-audit] failed to persist egress decision:",

@@ -1,11 +1,31 @@
-import type { PrincipalType } from "../types.ts";
-import { samePerson } from "./person.ts";
+import { rosterIds } from "./person.ts";
+import type { TeamsBot } from "../surfaces/teams/ids.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { PrincipalType, ScopeId } from "../types.ts";
+
+export async function hasChannelAccess(
+  directory: Pick<DirectoryStore, "channelRosters"> | undefined,
+  tenant: Tenant,
+  channelId: string,
+  owner: string,
+) {
+  const roster = (await directory?.channelRosters?.(tenant, [channelId], [owner]))?.get(channelId);
+  if (!roster) throw new Error("Slack channel roster unavailable");
+  return rosterIds(owner).some((id) => roster.includes(id));
+}
+
+export interface MemberRecallRoom {
+  label: string;
+  container?: string;
+}
 
 export interface DirectoryMember {
   principalId: string;
   displayName: string;
   type: PrincipalType;
   slackId?: string;
+  avatarUrl?: string;
+  isBot?: boolean;
 }
 
 export interface DirectoryChannel {
@@ -13,6 +33,38 @@ export interface DirectoryChannel {
   name: string;
   isPrivate?: boolean;
   isExternal?: boolean;
+}
+
+export interface ScopeMembershipFacts {
+  member: boolean;
+  membership: boolean | undefined;
+}
+
+export interface ChannelMembershipFacts extends ScopeMembershipFacts {
+  isPrivate: boolean | undefined;
+}
+
+export interface RosterCoverageRoom {
+  surface: string;
+  id: string;
+  kind?: "channel" | "group";
+}
+
+export interface RosterCoverageInfo {
+  kind: "channel" | "group";
+  covers: boolean;
+  isExternal: boolean;
+  observed: boolean;
+}
+
+export interface RosterCoverageResult {
+  rooms: Map<string, RosterCoverageInfo>;
+  channelsSyncedAt?: number;
+  groupsSyncedAt?: number;
+}
+
+export function rosterCoverageKey(surface: string, id: string): string {
+  return `${surface}\0${id}`;
 }
 
 export interface ChannelMembership {
@@ -27,12 +79,15 @@ export interface GroupMembership {
 
 export type GroupResolution = { kind: "one"; groupId: string } | { kind: "none" };
 
-export function groupParticipantsKey(participants: readonly string[]): string {
-  return [...new Set(participants.filter((p) => p))].sort().join(",");
+interface SignInTenant {
+  id: string;
+  brandName?: string;
+  handle?: string;
 }
 
 export interface DirectoryMeta {
   workspaceUrl: string | null;
+  appIconUrl: string | null;
 }
 
 export type RecipientResolution =
@@ -42,44 +97,82 @@ export type ChannelResolution =
   { kind: "one"; channel: DirectoryChannel } | { kind: "ambiguous"; candidates: DirectoryChannel[] } | { kind: "none" };
 
 export interface DirectoryStore {
-  replace(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  replace(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   replaceChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
     channelRosterIds?: string[],
     revocations?: ChannelMembership[],
+    partial?: boolean,
   ): Promise<boolean>;
-  list(): Promise<DirectoryMember[]>;
+  list(principalIds?: readonly string[]): Promise<DirectoryMember[]>;
+  people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
+  teammateName(tenant: Tenant, principalId: string): Promise<string | null>;
   listChannels(): Promise<DirectoryChannel[]>;
+  getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
+  getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  membersForSlackUser(slackUserId: string): Promise<DirectoryMember[]>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
+  channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
+  channelRosters?(
+    tenant: Tenant,
+    channelIds: readonly string[],
+    principals?: readonly string[],
+  ): Promise<Map<string, string[]>>;
+  rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
+  channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;
+  rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
+  rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],
     groupRosterIds?: string[],
+    groupObservedIds?: string[],
   ): Promise<boolean>;
-  upsertGroup(groupId: string, principalIds: readonly string[]): Promise<void>;
-  resolveGroupByParticipants(participants: readonly string[]): Promise<GroupResolution>;
+  upsertGroup(
+    tenant: Tenant,
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    surface: string,
+    observedAt?: number,
+  ): Promise<boolean>;
+  resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
+  groupMemberships(groupIds: readonly string[], principalId: string): Promise<Map<string, ScopeMembershipFacts>>;
   listGroupsFor(principalId: string): Promise<string[]>;
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
-  listChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
-  setWorkspaceUrl(url: string): Promise<void>;
+  groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
+  listChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
+  memberRecallRooms?(
+    tenant: Tenant,
+    actorId: string,
+    sessionId?: string,
+    isActiveMember?: (principalId: string) => boolean,
+    readableBots?: readonly { id: string; name: string }[],
+  ): Promise<Map<ScopeId, MemberRecallRoom>>;
+  setWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
+  tenantsForEmail?(email: string): Promise<SignInTenant[]>;
+  tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
+  setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
+  setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
 }
 
 export const MAX_CANDIDATES = 10;
 export const normDirectoryQuery = (s: string): string => s.trim().toLowerCase().replace(/^[@#]/, "");
 
-function pickMatch<T>(
+export function pickMatch<T>(
   items: T[],
   query: string,
   id: (t: T) => string,
@@ -97,204 +190,4 @@ function pickMatch<T>(
   if (pool.length === 0) return { kind: "none" };
   if (pool.length === 1) return { kind: "one", item: pool[0]! };
   return { kind: "ambiguous", items: pool.slice(0, MAX_CANDIDATES) };
-}
-
-export function createDirectoryStore(): DirectoryStore {
-  let members: DirectoryMember[] = [];
-  let channels: DirectoryChannel[] = [];
-  let channelMembers: Map<string, Set<string>> | undefined;
-  let knownChannelRosters: Set<string> | undefined;
-  let groupMembers: Map<string, Set<string>> | undefined;
-  let listedGroupIds: Set<string> | undefined;
-  let knownGroupRosters: Set<string> | undefined;
-  let groupsSynced = false;
-  let workspaceUrl: string | undefined;
-  const syncedAts = new Map<string, number>();
-
-  function acceptSync(section: string, syncedAt: number | undefined): boolean {
-    if (syncedAt === undefined) return true;
-    const stored = syncedAts.get(section);
-    if (stored !== undefined && stored > syncedAt) {
-      console.warn(`[directory] refused stale ${section} swap: stamped ${stored - syncedAt}ms behind`);
-      return false;
-    }
-    syncedAts.set(section, syncedAt);
-    return true;
-  }
-
-  return {
-    async setWorkspaceUrl(url) {
-      workspaceUrl = url;
-    },
-    async meta() {
-      return { workspaceUrl: workspaceUrl ?? null };
-    },
-    async replace(next, syncedAt) {
-      if (!acceptSync("members", syncedAt)) return false;
-      members = next.filter((m) => m.principalId && m.type === "internal");
-      return true;
-    },
-    async replaceChannels(nextChannels, nextChannelMembers, syncedAt, nextChannelRosterIds, revocations = []) {
-      if (!acceptSync("channels", syncedAt)) return false;
-      channels = nextChannels.filter((c) => c.channelId && c.name);
-      const listed = new Set(channels.map((channel) => channel.channelId));
-      knownChannelRosters = knownChannelRosters
-        ? new Set([...knownChannelRosters].filter((channelId) => listed.has(channelId)))
-        : undefined;
-      if (nextChannelMembers !== undefined) {
-        const rosterIds = new Set(nextChannelRosterIds ?? channels.map((channel) => channel.channelId));
-        const byChannel = new Map(
-          [...(channelMembers ?? [])].filter(([channelId]) => listed.has(channelId) && !rosterIds.has(channelId)),
-        );
-        for (const channelId of rosterIds) if (listed.has(channelId)) byChannel.set(channelId, new Set());
-        for (const m of nextChannelMembers) {
-          if (!m.channelId || !m.principalId || !rosterIds.has(m.channelId) || !listed.has(m.channelId)) continue;
-          (byChannel.get(m.channelId) ?? byChannel.set(m.channelId, new Set()).get(m.channelId)!).add(m.principalId);
-        }
-        channelMembers = byChannel;
-        knownChannelRosters ??= new Set();
-        for (const channelId of rosterIds) if (listed.has(channelId)) knownChannelRosters.add(channelId);
-      }
-      for (const member of revocations) {
-        if (listed.has(member.channelId) && member.principalId)
-          channelMembers?.get(member.channelId)?.delete(member.principalId);
-      }
-      return true;
-    },
-    async channelMember(channelId, principalId) {
-      if (channels.some((channel) => channel.channelId === channelId && channel.isPrivate && channel.isExternal))
-        return false;
-      return channelMembers?.get(channelId)?.has(principalId) ?? false;
-    },
-    async channelMemberIds(channelId) {
-      if (!knownChannelRosters?.has(channelId)) return undefined;
-      return [...(channelMembers?.get(channelId) ?? [])];
-    },
-    async channelMembership(channelId, principalId) {
-      const channel = channels.find((candidate) => candidate.channelId === channelId);
-      if (!channel || !knownChannelRosters?.has(channelId)) return undefined;
-      const member = channelMembers?.get(channelId)?.has(principalId) ?? false;
-      return member || channel.isPrivate === true ? member : undefined;
-    },
-    async channelPrivacy(channelId) {
-      const channel = channels.find((candidate) => candidate.channelId === channelId);
-      return channel ? channel.isPrivate === true : undefined;
-    },
-    async replaceGroups(nextGroupMembers, syncedAt, nextGroupIds, nextGroupRosterIds) {
-      if (!acceptSync("groups", syncedAt)) return false;
-      const legacy = nextGroupIds === undefined || nextGroupRosterIds === undefined;
-      const listed = new Set((nextGroupIds ?? nextGroupMembers.map((member) => member.groupId)).filter(Boolean));
-      const rosterIds = new Set((nextGroupRosterIds ?? [...listed]).filter((groupId) => listed.has(groupId)));
-      const byGroup = new Map(
-        [...(groupMembers ?? [])].filter(([groupId]) => listed.has(groupId) && !rosterIds.has(groupId)),
-      );
-      for (const groupId of rosterIds) byGroup.set(groupId, new Set());
-      for (const m of nextGroupMembers) {
-        if (!m.groupId || !m.principalId || !rosterIds.has(m.groupId)) continue;
-        (byGroup.get(m.groupId) ?? byGroup.set(m.groupId, new Set()).get(m.groupId)!).add(m.principalId);
-      }
-      groupMembers = byGroup;
-      listedGroupIds = listed;
-      knownGroupRosters = legacy
-        ? new Set(rosterIds)
-        : new Set([...(knownGroupRosters ?? [])].filter((groupId) => listed.has(groupId)));
-      for (const groupId of rosterIds) knownGroupRosters.add(groupId);
-      groupsSynced = true;
-      return true;
-    },
-    async upsertGroup(groupId, principalIds) {
-      const ids = principalIds.filter(Boolean);
-      if (!groupId || !ids.length) return;
-      const byGroup = groupMembers ?? new Map<string, Set<string>>();
-      byGroup.set(groupId, new Set(ids));
-      groupMembers = byGroup;
-      listedGroupIds ??= new Set();
-      listedGroupIds.add(groupId);
-      knownGroupRosters ??= new Set();
-      knownGroupRosters.add(groupId);
-      const stored = syncedAts.get("groups");
-      syncedAts.set("groups", Math.max(stored ?? 0, Date.now()));
-    },
-    async resolveGroupByParticipants(participants) {
-      const key = groupParticipantsKey(participants);
-      if (!key) return { kind: "none" };
-      const groups = groupMembers;
-      if (groups) {
-        for (const [groupId, members] of groups) {
-          if (groupParticipantsKey([...members]) === key) return { kind: "one", groupId };
-        }
-      }
-      return { kind: "none" };
-    },
-    async groupMember(groupId, principalId) {
-      return groupMembers?.get(groupId)?.has(principalId) ?? false;
-    },
-    async groupMembership(groupId, principalId) {
-      if (!groupsSynced) return undefined;
-      if (!listedGroupIds?.has(groupId)) return false;
-      if (!knownGroupRosters?.has(groupId)) return undefined;
-      return groupMembers?.get(groupId)?.has(principalId) ?? false;
-    },
-    async listGroupsFor(principalId) {
-      const memberships = groupMembers;
-      if (!memberships) return [];
-      return [...memberships].filter(([, members]) => members.has(principalId)).map(([groupId]) => groupId);
-    },
-    async conversationMembers(kind, id) {
-      let ids: string[];
-      if (kind === "channel") {
-        const channel = channels.find((candidate) => candidate.channelId === id);
-        if (!channel || channel.isExternal || !knownChannelRosters?.has(id)) return undefined;
-        ids = [...(channelMembers?.get(id) ?? [])];
-      } else {
-        if (!knownGroupRosters?.has(id)) return undefined;
-        ids = [...(groupMembers?.get(id) ?? [])];
-      }
-      if (!ids.length) return undefined;
-      const roster = ids
-        .map((principalId) => members.find((member) => samePerson(member.principalId, principalId)))
-        .filter((member): member is DirectoryMember => member !== undefined);
-      return roster.length === ids.length ? roster : undefined;
-    },
-    async listChannelsFor(principalId) {
-      return channels.filter(
-        (channel) =>
-          !channel.isPrivate ||
-          (!channel.isExternal && (channelMembers?.get(channel.channelId)?.has(principalId) ?? false)),
-      );
-    },
-    async list() {
-      return members;
-    },
-    async listChannels() {
-      return channels;
-    },
-    async get(principalId) {
-      return members.find((m) => samePerson(m.principalId, principalId)) ?? null;
-    },
-    async resolve(query) {
-      const bySlackId = members.find((x) => x.slackId && x.slackId === query.trim());
-      if (bySlackId) return { kind: "one", member: bySlackId };
-      const m = pickMatch(
-        members,
-        query,
-        (x) => x.principalId,
-        (x) => x.displayName,
-      );
-      if (m.kind === "one") return { kind: "one", member: m.item };
-      if (m.kind === "ambiguous") return { kind: "ambiguous", candidates: m.items };
-      return { kind: "none" };
-    },
-    async resolveChannel(query) {
-      const m = pickMatch(
-        channels,
-        query,
-        (x) => x.channelId,
-        (x) => x.name,
-      );
-      if (m.kind === "one") return { kind: "one", channel: m.item };
-      if (m.kind === "ambiguous") return { kind: "ambiguous", candidates: m.items };
-      return { kind: "none" };
-    },
-  };
 }

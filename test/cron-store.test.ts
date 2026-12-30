@@ -1,14 +1,135 @@
 import { test } from "node:test";
+import pg from "pg";
 import assert from "node:assert/strict";
-import { createCronStore } from "../src/cron/cron-store.ts";
-import { createMemoryMap, type DurableMap } from "../src/persistence/durable-map.ts";
-import { scopeId, type Cron } from "../src/types.ts";
+import { createCronStore, FIRE_RETENTION_MS, STRANDED_FIRE_NOTE } from "../src/cron/cron-store.ts";
+import { createPostgresMap, type DurableMap } from "../src/persistence/durable-map.ts";
+import { scopeId } from "../src/types.ts";
+import type { Cron } from "../src/triggers/types.ts";
+import { createPostgresCronFireStore, FIRE_RETENTION_KEEP_PER_CRON } from "../src/cron/fire-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { testDatabaseUrl, testMap, testPgPool } from "./support/test-database.ts";
 
 const base = { action: "x", owner: "U1", createdBy: "U1", ownerScopeId: scopeId("personal", "U1") };
 const ids = (cs: { id: string }[]) => cs.map((c) => c.id);
+const newStore = (backing: DurableMap<Cron> = testMap()) =>
+  createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+
+test("concurrent watch handoffs reuse the first task without changing its deadline or reviving it", async () => {
+  const store = newStore();
+  const watch = {
+    ...base,
+    watchKey: "example/app#12",
+    sessionRef: "chat",
+    schedule: { everyMs: 60_000, until: Date.now() + 180_000 },
+  };
+  await assert.rejects(store.create({ ...base, schedule: watch.schedule }), /watchKey/);
+  await assert.rejects(store.create({ ...watch, enabled: false }), /start enabled/);
+  const [first, second] = await Promise.all([
+    store.create(watch),
+    store.create({ ...watch, action: "other", schedule: { firstFireAt: Date.now() + 300_000 } }),
+  ]);
+  assert.deepEqual(first, second);
+  const watchSubmitSha = "a".repeat(40);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha: "short" }), /watchSubmitSha/);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha }), /submission/);
+  await assert.rejects(store.create({ ...watch, watchedHeadSha: watchSubmitSha }), /unverified read-only head/);
+  assert.deepEqual(await store.get(first.id), first);
+  for (const watchKey of ["", "x\ny", "x".repeat(257)])
+    await assert.rejects(store.create({ ...watch, watchKey }), /watchKey/);
+  assert.notEqual((await store.create({ ...watch, sessionRef: "elsewhere" })).id, first.id);
+  for (const action of ["!run echo ok", "!scratch echo ok"])
+    await assert.rejects(store.create({ ...watch, action }), /agent task/);
+  await assert.rejects(store.update(first.id, { schedule: { everyMs: 60_000 } }), /original schedule/);
+  await assert.rejects(
+    store.updateLinked(first.id, { schedule: { firstFireAt: Date.now() + 500_000 } }, {}),
+    /original schedule/,
+  );
+  await store.setEnabled(first.id, false);
+  await assert.rejects(store.create(watch), /stopped/);
+  await assert.rejects(store.create({ ...watch, schedule: { everyMs: 60_000 } }), /bounded/);
+});
+
+test("a direct merge claim survives a lost response, recovery and scheduler updates", async () => {
+  const backing = testMap<Cron>();
+  const open = () => newStore(backing);
+  const store = open();
+  const input = {
+    ...base,
+    watchKey: "github.com/example/app#42",
+    watchSubmitSha: "a".repeat(40),
+    sessionRef: "chat",
+    schedule: { firstFireAt: Date.now() },
+    directMergeClaimed: true,
+  };
+  const watch = await store.create(input);
+  assert.equal(watch.directMergeClaimed, undefined);
+  assert.equal(await store.admitWatchWrite({ ...watch, owner: "other" }, "direct"), false);
+  const attempts = await Promise.all([store.admitWatchWrite(watch, "direct"), open().admitWatchWrite(watch, "direct")]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  const recovered = open();
+  const patch = { title: "changed", directMergeClaimed: false };
+  await recovered.updateLinked(watch.id, patch, {});
+  const after = await recovered.create(input);
+  assert.equal(after.directMergeClaimed, true);
+  assert.equal(await recovered.admitWatchWrite(after, "direct"), false);
+  const repeat = await store.create({
+    ...input,
+    sessionRef: "other",
+    schedule: { everyMs: 60000, until: Date.now() + 180000 },
+  });
+  assert.equal(await recovered.admitWatchWrite(repeat, "direct"), true);
+  assert.equal(await store.admitWatchWrite(repeat, "queue"), false);
+  await recovered.markFired(watch, Date.now());
+  assert.equal((await store.get(watch.id))?.directMergeClaimed, true);
+});
+
+test("pending watch lookup reads one scoped batch regardless of repeated keys and unrelated history", async (t) => {
+  const store = createCronStore(createPostgresMap<Cron>(testPgPool(), "crons"), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+  });
+  const since = Date.now();
+  const create = (n: number, sessionRef = "chat") =>
+    store.create({
+      ...base,
+      sessionRef,
+      watchKey: `github.com/example/app#${n}`,
+      schedule: { firstFireAt: since + 600000 },
+    });
+  const query = t.mock.method(pg.Client.prototype, "query");
+  const read = async (count: number, refs = ["chat"]) => {
+    query.mock.resetCalls();
+    const rows = await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, refs, since);
+    assert.equal(rows.length, count);
+    assert.ok(rows.every((row) => !("action" in row)));
+    return query.mock.callCount();
+  };
+  await create(1);
+  const one = await read(1);
+  assert.ok(one > 0);
+  for (let i = 1; i <= 10; i++) {
+    await create(i);
+    await create(i, "other");
+  }
+  assert.equal(await read(10), one);
+  assert.equal(await read(20, ["chat", "other"]), one);
+  assert.deepEqual(
+    await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, ["chat"], since + 3600000),
+    [],
+  );
+  const bounded = {
+    ...base,
+    sessionRef: "short",
+    watchKey: "github.com/example/app#11",
+    schedule: { everyMs: 600000, until: since + 900000 },
+  };
+  const short = await store.create(bounded);
+  await store.defer(short.id, since + 1200000);
+  await assert.rejects(store.create(bounded), /expired/);
+  assert.deepEqual(await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, ["short"], since), []);
+});
 
 test("a recurring cron does NOT fire immediately — first fire is one interval out", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
   const first = cron.schedule.firstFireAt!;
   assert.equal(cron.nextFireAt, first);
@@ -21,7 +142,7 @@ test("a calendar cron fires at weekday 9am Pacific and reports the scheduled ins
   const now = Date.parse("2026-06-18T15:59:59.999Z");
   const scheduledAt = Date.parse("2026-06-18T16:00:00.000Z");
   t.mock.method(Date, "now", () => now);
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { cron: " 0   9 * * 1-5 ", timezone: "America/Los_Angeles" } });
   assert.deepEqual(cron.schedule, { cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" });
   assert.equal(cron.nextFireAt, scheduledAt);
@@ -34,7 +155,7 @@ test("a calendar cron fires at weekday 9am Pacific and reports the scheduled ins
 test("a calendar cron supports multiple local times per day", async (t) => {
   const now = Date.parse("2026-06-18T17:00:00.000Z");
   t.mock.method(Date, "now", () => now);
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { cron: "0 9,17 * * *", timezone: "America/Los_Angeles" } });
   assert.equal(cron.nextFireAt, Date.parse("2026-06-19T00:00:00.000Z"));
 });
@@ -42,12 +163,12 @@ test("a calendar cron supports multiple local times per day", async (t) => {
 test("a late calendar fire advances from the scheduled instant, not the tick instant", async (t) => {
   const now = Date.parse("2026-06-18T15:58:00.000Z");
   t.mock.method(Date, "now", () => now);
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { cron: "0 9,17 * * *", timezone: "America/Los_Angeles" } });
   const scheduledAt = Date.parse("2026-06-18T16:00:00.000Z");
   assert.equal(cron.nextFireAt, scheduledAt);
 
-  await store.markFired(cron.id, Date.parse("2026-06-19T01:00:00.000Z"), scheduledAt);
+  await store.markFired(cron, Date.parse("2026-06-19T01:00:00.000Z"), scheduledAt);
   const after = await store.get(cron.id);
   assert.equal(after?.lastFiredAt, Date.parse("2026-06-19T01:00:00.000Z"));
   assert.equal(after?.nextFireAt, Date.parse("2026-06-19T00:00:00.000Z"));
@@ -55,23 +176,23 @@ test("a late calendar fire advances from the scheduled instant, not the tick ins
 
 test("a sparse calendar cron finds the next valid month/day", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2025-01-01T00:00:00.000Z"));
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { cron: "0 9 29 2 *", timezone: "America/Los_Angeles" } });
   assert.equal(cron.nextFireAt, Date.parse("2028-02-29T17:00:00.000Z"));
 });
 
 test("calendar crons preserve local wall-clock time across DST shifts", async (t) => {
   t.mock.method(Date, "now", () => Date.parse("2026-03-07T12:00:00.000Z"));
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" } });
   const first = Date.parse("2026-03-07T17:00:00.000Z");
   assert.equal(cron.nextFireAt, first);
-  await store.markFired(cron.id, Date.parse("2026-03-07T17:05:00.000Z"), first);
+  await store.markFired(cron, Date.parse("2026-03-07T17:05:00.000Z"), first);
   assert.equal((await store.get(cron.id))?.nextFireAt, Date.parse("2026-03-08T16:00:00.000Z"));
 });
 
 test("calendar schedule validation is 5-field and timezone-aware", async () => {
-  const store = createCronStore();
+  const store = newStore();
   await assert.rejects(
     () => store.create({ ...base, schedule: { cron: "@daily", timezone: "America/Los_Angeles" } }),
     /5-field/,
@@ -87,27 +208,41 @@ test("calendar schedule validation is 5-field and timezone-aware", async () => {
 });
 
 test("a recurring cron fires once per interval after the last fire", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   assert.deepEqual(ids(await store.due(1_000_000)), [cron.id]);
-  await store.markFired(cron.id, 1_000_000);
+  await store.markFired(cron, 1_000_000);
   assert.equal((await store.get(cron.id))?.nextFireAt, 1_060_000);
   assert.deepEqual(ids(await store.due(1_059_999)), []);
   assert.deepEqual(ids(await store.due(1_060_000)), [cron.id]);
 });
 
 test("a one-shot cron (no everyMs) fires once at firstFireAt and never again", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 5_000_000 } });
   assert.deepEqual(ids(await store.due(4_999_999)), []);
   assert.deepEqual(ids(await store.due(5_000_000)), [cron.id]);
-  await store.markFired(cron.id, 5_000_000);
+  await store.markFired(cron, 5_000_000);
   assert.equal((await store.get(cron.id))?.nextFireAt, undefined);
   assert.deepEqual(ids(await store.due(9_999_999_999)), []);
 });
 
+test("a one-shot rescheduled during its own fire keeps the new schedule when the fire ends", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { firstFireAt: 5_000_000 } });
+  await store.update(cron.id, { schedule: { firstFireAt: 8_000_000 }, enabled: true });
+  await store.retireCompleted(cron);
+  await store.markFired(cron, 5_000_000, 5_000_000);
+  const after = (await store.get(cron.id))!;
+  assert.equal(after.enabled, true);
+  assert.equal(after.nextFireAt, 8_000_000);
+  assert.deepEqual(ids(await store.due(8_000_000)), [cron.id]);
+  await store.retireCompleted(after);
+  assert.equal((await store.get(cron.id))?.enabled, false);
+});
+
 test("old persisted interval rows without nextFireAt still recover their due cursor", async () => {
-  const backing = createMemoryMap<Cron>();
+  const backing = testMap<Cron>();
   await backing.put("old", {
     ...base,
     id: "old",
@@ -116,7 +251,7 @@ test("old persisted interval rows without nextFireAt still recover their due cur
     createdAt: 1000,
     lastFiredAt: 5000,
   });
-  const store = createCronStore(backing);
+  const store = newStore(backing);
   assert.deepEqual(ids(await store.due(5999)), []);
   const due = await store.due(6000);
   assert.equal(due[0]?.id, "old");
@@ -124,14 +259,14 @@ test("old persisted interval rows without nextFireAt still recover their due cur
 });
 
 test("a disabled cron is never due", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
   await store.setEnabled(cron.id, false);
   assert.deepEqual(ids(await store.due(1_000_000)), []);
 });
 
 test("an archived cron is disabled and never due until re-enabled", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
   const archived = await store.update(cron.id, { archived: true });
   assert.equal(archived?.archived, true);
@@ -146,7 +281,7 @@ test("an archived cron is disabled and never due until re-enabled", async () => 
 });
 
 test("update patches action + schedule in place, preserving identity", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, title: " Inbox digest ", schedule: { everyMs: 60_000 } });
   const updated = await store.update(cron.id, {
     title: "Daily inbox digest",
@@ -166,7 +301,7 @@ test("update patches action + schedule in place, preserving identity", async () 
 });
 
 test("update with a schedule lacking firstFireAt resets it one interval out (not immediately due)", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1 } });
   const before = Date.now();
   const updated = await store.update(cron.id, { schedule: { everyMs: 120_000 } });
@@ -177,7 +312,7 @@ test("update with a schedule lacking firstFireAt resets it one interval out (not
 });
 
 test("update can pause/resume via the enabled flag", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
   await store.update(cron.id, { enabled: false });
   assert.deepEqual(ids(await store.due(1_000_000)), []);
@@ -186,12 +321,12 @@ test("update can pause/resume via the enabled flag", async () => {
 });
 
 test("update returns null for an unknown id", async () => {
-  const store = createCronStore();
+  const store = newStore();
   assert.equal(await store.update("nope", { action: "x" }), null);
 });
 
 test("delete removes a cron from list and due", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1 } });
   await store.delete(cron.id);
   assert.equal(await store.get(cron.id), null);
@@ -200,7 +335,7 @@ test("delete removes a cron from list and due", async () => {
 });
 
 test("recordFire appends compact durable fire log entries and replaces duplicate fire keys", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 1000 } });
   await store.recordFire(cron.id, {
     fireKey: "f2",
@@ -224,78 +359,17 @@ test("recordFire appends compact durable fire log entries and replaces duplicate
     reply: "second updated",
   });
 
-  const after = await store.getRuns(cron.id);
+  const { runs } = await store.listFires(cron.id);
   assert.deepEqual(
-    after.runs.map((entry) => entry.fireKey),
+    runs.map((entry) => entry.fireKey),
     ["f1", "f2"],
   );
-  assert.equal(after.runs[1]?.threadRef, "cron:c:fire:2b");
-  assert.equal(after.runs[1]?.reply, "second updated");
-});
-
-test("due scheduler scans do not load persisted fire history", async () => {
-  const backing = createMemoryMap<Cron>();
-  await backing.put("old", {
-    ...base,
-    id: "old",
-    schedule: { firstFireAt: 1 },
-    enabled: true,
-    createdAt: 0,
-    fireLog: Array.from({ length: 100 }, (_, i) => ({
-      fireKey: `fire-${i}`,
-      threadRef: `cron:old:fire-${i}`,
-      firedAt: i,
-      reply: "x".repeat(10_000),
-    })),
-  });
-
-  const store = createCronStore(backing);
-  const [due] = await store.due(1);
-  assert.equal(due?.fireLog, undefined);
-  assert.equal((await backing.get("old"))?.fireLog, undefined);
-  assert.equal((await store.getRuns("old")).total, 100);
-});
-
-test("fire history remains complete while reads can page the newest entries", async () => {
-  const store = createCronStore();
-  const cron = await store.create({ ...base, schedule: { everyMs: 1000 } });
-  for (let i = 1; i <= 3; i++) {
-    await store.recordFire(cron.id, { fireKey: `f${i}`, threadRef: `cron:f${i}`, firedAt: i });
-  }
-  assert.deepEqual(await store.getRuns(cron.id, 2), {
-    runs: [
-      { fireKey: "f2", threadRef: "cron:f2", firedAt: 2 },
-      { fireKey: "f3", threadRef: "cron:f3", firedAt: 3 },
-    ],
-    total: 3,
-  });
-});
-
-test("create stores runAs + member snapshot for a scopeFloor cron", async () => {
-  const store = createCronStore();
-  const members = [
-    { id: "U1", type: "internal" as const },
-    { id: "U2", type: "internal" as const },
-  ];
-  const cron = await store.create({
-    ...base,
-    ownerScopeId: scopeId("channel", "C"),
-    schedule: { everyMs: 1000 },
-    runAs: "scopeFloor",
-    members,
-  });
-  assert.equal(cron.runAs, "scopeFloor");
-  assert.deepEqual(
-    cron.members?.map((m) => m.id),
-    ["U1", "U2"],
-  );
-  const owned = await store.create({ ...base, schedule: { everyMs: 1000 } });
-  assert.equal(owned.runAs, undefined);
-  assert.equal(owned.members, undefined);
+  assert.equal(runs[1]?.threadRef, "cron:c:fire:2b");
+  assert.equal(runs[1]?.reply, "second updated");
 });
 
 test("markFired does not clobber a concurrent setEnabled(false) (field-level update)", async () => {
-  const backing = createMemoryMap<Cron>();
+  const backing = testMap<Cron>();
   const slowReads: DurableMap<Cron> = {
     ...backing,
     get: async (id) => {
@@ -303,16 +377,16 @@ test("markFired does not clobber a concurrent setEnabled(false) (field-level upd
       return backing.get(id);
     },
   };
-  const store = createCronStore(slowReads);
+  const store = newStore(slowReads);
   const cron = await store.create({ ...base, schedule: { everyMs: 1000 } });
-  await Promise.all([store.markFired(cron.id, 123), store.setEnabled(cron.id, false)]);
+  await Promise.all([store.markFired(cron, 123), store.setEnabled(cron.id, false)]);
   const after = await backing.get(cron.id);
   assert.equal(after?.enabled, false, "the disable must survive the concurrent fire stamp");
   assert.equal(after?.lastFiredAt, 123);
 });
 
 test("setDestination(undefined) removes the destination field", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 1000 } });
   await store.setDestination(cron.id, { type: "slack", target: "C1" });
   assert.equal((await store.get(cron.id))?.destination?.target, "C1");
@@ -321,7 +395,7 @@ test("setDestination(undefined) removes the destination field", async () => {
 });
 
 test("create dedups a byte-identical retry: same input inserts once and returns the same id", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const input = {
     ...base,
     schedule: { everyMs: 60_000, firstFireAt: 1_000_000 },
@@ -337,7 +411,7 @@ test("create dedups a byte-identical retry: same input inserts once and returns 
 test("create dedups a retry that omits firstFireAt (the reported {everyMs} blind-retry case)", async (t) => {
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
-  const store = createCronStore();
+  const store = newStore();
   const a = await store.create({ ...base, schedule: { everyMs: 60_000 } });
   now += 2_600;
   const b = await store.create({ ...base, schedule: { everyMs: 60_000 } });
@@ -346,7 +420,7 @@ test("create dedups a retry that omits firstFireAt (the reported {everyMs} blind
 });
 
 test("create dedups across schedule-field ordering (semantically identical requests collide)", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const a = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   const b = await store.create({ ...base, schedule: { firstFireAt: 1_000_000, everyMs: 60_000 } });
   assert.equal(b.id, a.id);
@@ -354,9 +428,8 @@ test("create dedups across schedule-field ordering (semantically identical reque
 });
 
 test("create does NOT dedup when any keyed field differs (distinct requests stay distinct)", async () => {
-  const store = createCronStore();
-  const members = [{ id: "U1", type: "internal" as const }];
-  const chan = { ...base, ownerScopeId: scopeId("channel", "C"), runAs: "scopeFloor" as const };
+  const store = newStore();
+  const chan = { ...base, ownerScopeId: scopeId("channel", "C") };
   const a = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 }, action: "x" });
   const diffAction = await store.create({
     ...base,
@@ -380,22 +453,17 @@ test("create does NOT dedup when any keyed field differs (distinct requests stay
     action: "x",
     destination: { type: "slack", target: "C1" },
   });
-  const m1 = await store.create({ ...chan, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 }, members });
-  const m2 = await store.create({
-    ...chan,
-    schedule: { everyMs: 60_000, firstFireAt: 1_000_000 },
-    members: [...members, { id: "U2", type: "internal" as const }],
-  });
-  const ids = new Set([a.id, diffAction.id, diffSchedule.id, diffMessage.id, diffDest.id, m1.id, m2.id]);
-  assert.equal(ids.size, 7, "each distinct request — including a different member set — is its own record");
-  assert.equal((await store.list()).length, 7);
+  const diffScope = await store.create({ ...chan, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 }, action: "x" });
+  const ids = new Set([a.id, diffAction.id, diffSchedule.id, diffMessage.id, diffDest.id, diffScope.id]);
+  assert.equal(ids.size, 6, "each distinct request is its own record");
+  assert.equal((await store.list()).length, 6);
 });
 
 test("a duplicate create returns the existing record WITHOUT clobbering its live fire state", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const input = { ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } };
   const a = await store.create(input);
-  await store.markFired(a.id, 1_000_000);
+  await store.markFired(a, 1_000_000);
   const advanced = (await store.get(a.id))!;
   assert.equal(advanced.lastFiredAt, 1_000_000);
   const b = await store.create(input);
@@ -405,17 +473,8 @@ test("a duplicate create returns the existing record WITHOUT clobbering its live
   assert.equal((await store.list()).length, 1);
 });
 
-test("create dedup survives a 'restart': a fresh store over the same backing still matches", async () => {
-  const backing = createMemoryMap<Cron>();
-  const input = { ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } };
-  const a = await createCronStore(backing).create(input);
-  const b = await createCronStore(backing).create(input);
-  assert.equal(b.id, a.id, "the content-keyed id dedups across a process restart");
-  assert.equal((await backing.all()).length, 1);
-});
-
 test("claimSlot: exactly one claimant wins a slot; the claim advances the schedule", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true, "the first claim wins");
   assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), false, "a second claim on the same slot loses");
@@ -425,7 +484,7 @@ test("claimSlot: exactly one claimant wins a slot; the claim advances the schedu
 });
 
 test("claimSlot: concurrent claimants on one slot still yield exactly one winner", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   const claims = await Promise.all(
     Array.from({ length: 8 }, (_, i) => store.claimSlot(cron.id, 1_000_000, 1_000_500 + i)),
@@ -438,7 +497,7 @@ test("claimSlot: concurrent claimants on one slot still yield exactly one winner
 });
 
 test("claimSlot: refuses a stale slot, a disabled cron, and an archived cron", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   assert.equal(await store.claimSlot(cron.id, 999, 1_000_500), false, "a slot that isn't the next fire is stale");
   await store.setEnabled(cron.id, false);
@@ -450,7 +509,7 @@ test("claimSlot: refuses a stale slot, a disabled cron, and an archived cron", a
 });
 
 test("claimSlot: a one-shot claim consumes the slot for good", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1_000_000 } });
   assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true);
   const after = (await store.get(cron.id))!;
@@ -459,16 +518,383 @@ test("claimSlot: a one-shot claim consumes the slot for good", async () => {
 });
 
 test("unclaimSlot: restores a failed claim so the slot retries, and only that exact claim", async () => {
-  const store = createCronStore();
+  const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
-  await store.markFired(cron.id, 940_000);
+  await store.markFired(cron, 940_000);
   const prior = (await store.get(cron.id))!.lastFiredAt;
   assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true);
-  await store.unclaimSlot(cron.id, 1_000_000, 1_000_500, prior);
+  await store.unclaimSlot(cron, 1_000_000, 1_000_500, prior);
   const restored = (await store.get(cron.id))!;
   assert.equal(restored.lastFiredAt, 940_000);
   assert.equal(restored.nextFireAt, 1_000_000, "the slot is claimable again");
   assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_001_000), true);
-  await store.unclaimSlot(cron.id, 1_000_000, 999, prior);
+  await store.unclaimSlot(cron, 1_000_000, 999, prior);
   assert.equal((await store.get(cron.id))!.lastFiredAt, 1_001_000, "an unclaim for a different claim is a no-op");
+});
+
+test("beginFire journals a running entry; recordFire closes the same row with the outcome", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  const entry = { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" as const };
+  assert.deepEqual(await store.beginFire(cron.id, entry), { begun: true });
+  assert.deepEqual(await store.beginFire(cron.id, entry), { begun: true });
+  let { runs: log, total } = await store.listFires(cron.id);
+  assert.equal(total, 1);
+  assert.equal(log[0]!.status, "running");
+  assert.equal(log[0]!.endedAt, undefined);
+  await store.recordFire(cron.id, {
+    fireKey: "k1",
+    threadRef: "t1",
+    firedAt: 1_000,
+    endedAt: 5_000,
+    status: "ok",
+    reply: "done",
+  });
+  ({ runs: log, total } = await store.listFires(cron.id));
+  assert.equal(total, 1);
+  assert.equal(log[0]!.status, "ok");
+  assert.equal(log[0]!.endedAt, 5_000);
+  assert.equal(log[0]!.reply, "done");
+});
+
+test("a retried fireKey re-journals over its terminal row so the retry is visible in flight", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" });
+  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 2_000, status: "failed" });
+  assert.deepEqual(
+    await store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 3_000, status: "running" }),
+    {
+      begun: true,
+    },
+  );
+  const { runs: log } = await store.listFires(cron.id);
+  assert.equal(log.length, 1);
+  assert.equal(log[0]!.status, "running");
+  assert.equal(log[0]!.firedAt, 3_000);
+  assert.equal(log[0]!.endedAt, undefined, "the retry sheds the failed attempt's endedAt");
+});
+
+test("an exclusive beginFire is refused while a live fire runs, allowed after it ends or goes stale", async () => {
+  const store = createCronStore(testMap(), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+    staleRunningMs: 10_000,
+  });
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" });
+  const refused = await store.beginFire(
+    cron.id,
+    { fireKey: "k2", threadRef: "t2", firedAt: 2_000, status: "running" },
+    { exclusive: true },
+  );
+  assert.equal(refused.begun, false);
+  assert.equal(refused.begun ? "" : refused.running?.fireKey, "k1");
+  assert.equal((await store.listFires(cron.id)).total, 1, "a refused fire journals nothing");
+  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 3_000, status: "ok" });
+  const afterEnd = await store.beginFire(
+    cron.id,
+    { fireKey: "k3", threadRef: "t3", firedAt: 4_000, status: "running" },
+    { exclusive: true },
+  );
+  assert.equal(afterEnd.begun, true);
+  const afterStale = await store.beginFire(
+    cron.id,
+    { fireKey: "k4", threadRef: "t4", firedAt: 14_001, status: "running" },
+    { exclusive: true },
+  );
+  assert.equal(afterStale.begun, true, "a crashed running row stops blocking once stale");
+});
+
+test("beginFire on a missing cron reports begun:false", async () => {
+  const store = newStore();
+  const result = await store.beginFire("nope", { fireKey: "k", threadRef: "t", firedAt: 1, status: "running" });
+  assert.equal(result.begun, false);
+});
+
+test("sweepStrandedFires closes only over-age running rows, as failed with a note", async () => {
+  const store = createCronStore(testMap(), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+    staleRunningMs: 10_000,
+  });
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.beginFire(cron.id, { fireKey: "old", threadRef: "t", firedAt: 1_000, status: "running" });
+  await store.beginFire(cron.id, { fireKey: "live", threadRef: "t", firedAt: 8_000, status: "running" });
+  await store.recordFire(cron.id, { fireKey: "done", threadRef: "t", firedAt: 2_000, endedAt: 2_500, status: "ok" });
+  assert.equal(await store.sweepStrandedFires(12_000), 1);
+  const { runs: log } = await store.listFires(cron.id);
+  const old = log.find((e) => e.fireKey === "old")!;
+  assert.equal(old.status, "failed");
+  assert.equal(old.endedAt, 12_000);
+  assert.equal(old.note, STRANDED_FIRE_NOTE);
+  assert.equal(log.find((e) => e.fireKey === "live")!.status, "running");
+  assert.equal(log.find((e) => e.fireKey === "done")!.status, "ok");
+  assert.equal(await store.sweepStrandedFires(12_000), 0, "a second sweep finds nothing");
+  await store.beginFire(cron.id, { fireKey: "old", threadRef: "t", firedAt: 1_000, status: "running" });
+  assert.equal((await store.listFires(cron.id)).runs.find((e) => e.fireKey === "old")!.status, "failed");
+  await store.recordFire(cron.id, { fireKey: "old", threadRef: "t", firedAt: 1_000, endedAt: 13_000, status: "ok" });
+  assert.equal((await store.listFires(cron.id)).runs.find((e) => e.fireKey === "old")!.status, "ok");
+});
+
+test("a completion after a stranded sweep replaces the row outright — no stranded note survives success", async () => {
+  const store = createCronStore(testMap(), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+    staleRunningMs: 10_000,
+  });
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" });
+  assert.equal(await store.sweepStrandedFires(20_000), 1);
+  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 21_000, status: "ok" });
+  const { runs: log } = await store.listFires(cron.id);
+  assert.equal(log.length, 1);
+  assert.equal(log[0]!.status, "ok");
+  assert.equal(log[0]!.note, undefined);
+  assert.equal(log[0]!.endedAt, 21_000);
+});
+
+test("setFireNote stores the shift-change note, overwrites on the next write, and misses cleanly", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  assert.equal(await store.setFireNote(cron.id, { text: "Quiet. Updated data. No issues.", at: 1_000 }), "applied");
+  assert.deepEqual((await store.get(cron.id))!.lastFireNote, { text: "Quiet. Updated data. No issues.", at: 1_000 });
+  await store.setFireNote(cron.id, { text: "Blocked by 429s for the last 6 hours.", at: 2_000 });
+  assert.deepEqual((await store.get(cron.id))!.lastFireNote, {
+    text: "Blocked by 429s for the last 6 hours.",
+    at: 2_000,
+  });
+  assert.equal(await store.setFireNote("nope", { text: "x", at: 3_000 }), "missing");
+});
+
+test("a slow older fire cannot clobber a newer fire's note — setFireNote keeps the newest at", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.setFireNote(cron.id, { text: "incident resolved", at: 8_000 });
+  assert.equal(await store.setFireNote(cron.id, { text: "still investigating outage", at: 7_000 }), "superseded");
+  assert.deepEqual((await store.get(cron.id))!.lastFireNote, { text: "incident resolved", at: 8_000 });
+  await store.setFireNote(cron.id, { text: "same shift, revised", at: 8_000 });
+  assert.equal((await store.get(cron.id))!.lastFireNote?.text, "same shift, revised");
+});
+
+test("listFires with a limit returns the latest entries in firedAt order with the full total", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  for (const [key, at] of [
+    ["k1", 1_000],
+    ["k3", 3_000],
+    ["k2", 2_000],
+  ] as const) {
+    await store.recordFire(cron.id, {
+      fireKey: key,
+      threadRef: `t-${key}`,
+      firedAt: at,
+      endedAt: at + 1,
+      status: "ok",
+    });
+  }
+  const { runs, total } = await store.listFires(cron.id, { limit: 2 });
+  assert.equal(total, 3);
+  assert.deepEqual(
+    runs.map((r) => r.fireKey),
+    ["k2", "k3"],
+  );
+});
+
+test("fires outlive their cron — deleting the cron keeps the fire rows readable", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 2_000, status: "ok" });
+  await store.delete(cron.id);
+  assert.equal(await store.get(cron.id), null);
+  const { runs, total } = await store.listFires(cron.id);
+  assert.equal(total, 1);
+  assert.equal(runs[0]!.fireKey, "k1");
+});
+
+test("firesByThreadRefs looks up digests across crons by thread ref", async () => {
+  const store = newStore();
+  const a = await store.create({ ...base, schedule: { everyMs: 60_000 }, action: "a" });
+  const b = await store.create({ ...base, schedule: { everyMs: 60_000 }, action: "b" });
+  await store.recordFire(a.id, {
+    fireKey: "ka",
+    threadRef: "ta",
+    firedAt: 1_000,
+    endedAt: 2_000,
+    status: "ok",
+    reply: "ra",
+  });
+  await store.recordFire(b.id, {
+    fireKey: "kb",
+    threadRef: "tb",
+    firedAt: 3_000,
+    endedAt: 4_000,
+    status: "ok",
+    note: "nb",
+  });
+  const records = await store.firesByThreadRefs(["ta", "tb", "missing"]);
+  assert.deepEqual(
+    records.map((r) => [r.cronId, r.threadRef]),
+    [
+      [a.id, "ta"],
+      [b.id, "tb"],
+    ],
+  );
+});
+
+test("latestFireForThread returns the newest fire journaled under that thread", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 2_000, status: "failed" });
+  await store.recordFire(cron.id, { fireKey: "k2", threadRef: "t1", firedAt: 3_000, endedAt: 4_000, status: "ok" });
+  await store.recordFire(cron.id, { fireKey: "k3", threadRef: "other", firedAt: 5_000, endedAt: 6_000, status: "ok" });
+  const latest = await store.latestFireForThread(cron.id, "t1");
+  assert.equal(latest?.fireKey, "k2");
+  assert.equal(await store.latestFireForThread(cron.id, "nope"), undefined);
+});
+
+test("the fire table is the journal of record — a write failure surfaces instead of being swallowed", async () => {
+  const store = createCronStore(testMap(), {
+    fires: {
+      record: async () => {
+        throw new Error("table down");
+      },
+      beginExclusive: async () => {
+        throw new Error("table down");
+      },
+      sweepStranded: async () => {
+        throw new Error("table down");
+      },
+      listRunning: async () => [],
+      pruneEnded: async () => {
+        throw new Error("table down");
+      },
+      listByCron: async () => ({ runs: [], total: 0 }),
+      listByThreadRefs: async () => [],
+      latestForThread: async () => undefined,
+    },
+  });
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  await assert.rejects(
+    store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" }),
+    /table down/,
+  );
+  await assert.rejects(
+    store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 2_000, status: "ok" }),
+    /table down/,
+  );
+});
+
+test("a deferred cron is not due until its deferral passes, and firing clears the deferral", async () => {
+  const store = newStore();
+  const cron = await store.create({
+    schedule: { everyMs: 1000 },
+    action: "x",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("personal", "U1"),
+  });
+  const slot = cron.nextFireAt!;
+  await store.defer(cron.id, slot + 30_000);
+  assert.deepEqual(ids(await store.due(slot + 29_999)), [], "deferred crons are held back even when their slot is due");
+  assert.deepEqual(ids(await store.due(slot + 30_000)), [cron.id]);
+
+  await store.markFired(cron, slot + 30_000, slot);
+  assert.equal((await store.get(cron.id))?.deferUntil, undefined, "markFired clears the deferral");
+
+  await store.defer(cron.id, slot + 90_000);
+  const next = await store.get(cron.id);
+  assert.equal(await store.claimSlot(cron.id, next!.nextFireAt!, slot + 90_000), true);
+  assert.equal((await store.get(cron.id))?.deferUntil, undefined, "claimSlot clears the deferral");
+});
+
+test("pruneEnded deletes old ended rows beyond the keep window; running and recent rows survive", async () => {
+  const fires = createPostgresCronFireStore(testDatabaseUrl());
+  await fires.record("c1", { fireKey: "k1", threadRef: "t1", firedAt: 1, endedAt: 10, status: "ok" });
+  await fires.record("c1", { fireKey: "k2", threadRef: "t2", firedAt: 2, endedAt: 20, status: "failed" });
+  await fires.record("c1", { fireKey: "k3", threadRef: "t3", firedAt: 3, endedAt: 30, status: "ok" });
+  await fires.record("c1", { fireKey: "k4", threadRef: "t4", firedAt: 4, status: "running" });
+  await fires.record("c1", { fireKey: "k5", threadRef: "t5", firedAt: 5, endedAt: 24, status: "ok" });
+  await fires.record("c2", { fireKey: "other", threadRef: "t6", firedAt: 1, endedAt: 2, status: "ok" });
+  const pruned = await fires.pruneEnded({ endedBefore: 25, keepPerCron: 2 });
+  assert.equal(pruned, 2, "k1 and k2: beyond the keep window AND ended before the cutoff");
+  assert.deepEqual(
+    (await fires.listByCron("c1")).runs.map((r) => r.fireKey),
+    ["k3", "k4", "k5"],
+    "k3 ended after the cutoff, k4 still runs, k5 sits inside the keep window",
+  );
+  assert.equal((await fires.listByCron("c2")).total, 1, "a cron inside its keep window is untouched");
+});
+
+test("pruneFires applies the retention constants: nothing prunes inside the keep window", async () => {
+  const store = newStore();
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  for (let i = 0; i <= FIRE_RETENTION_KEEP_PER_CRON; i++) {
+    await store.recordFire(cron.id, { fireKey: `k${i}`, threadRef: `t${i}`, firedAt: i, endedAt: i + 1, status: "ok" });
+  }
+  const now = FIRE_RETENTION_MS + 1_000_000;
+  assert.equal(await store.pruneFires(now), 1, "only the row beyond the keep window goes");
+  const { runs, total } = await store.listFires(cron.id);
+  assert.equal(total, FIRE_RETENTION_KEEP_PER_CRON);
+  assert.equal(runs[0]!.fireKey, "k1", "the oldest row is the one pruned");
+});
+
+test("beginExclusive re-begins the SAME fireKey without refusing itself", async () => {
+  const store = createCronStore(testMap(), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+    staleRunningMs: 10_000,
+  });
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
+  const entry = { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" as const };
+  assert.deepEqual(await store.beginFire(cron.id, entry, { exclusive: true }), { begun: true });
+  assert.deepEqual(
+    await store.beginFire(cron.id, { ...entry, firedAt: 2_000 }, { exclusive: true }),
+    { begun: true },
+    "a retry of the same fireKey is not blocked by its own running row",
+  );
+  assert.equal((await store.listFires(cron.id)).total, 1);
+});
+
+test("cron runtime overrides survive store reload, distinguish creation, and clear without changing the task", async () => {
+  const backing = testMap<Cron>();
+  const store = newStore(backing);
+  const input = { ...base, schedule: { everyMs: 60_000 } };
+  const runtime = { modelId: "gpt-6-luna", effortLevel: "low" };
+  const inherited = await store.create(input);
+  const overridden = await store.create({ ...input, runtime });
+  assert.notEqual(inherited.id, overridden.id);
+  assert.equal((await store.create({ ...input, runtime })).id, overridden.id);
+  const reloaded = newStore(backing);
+  assert.deepEqual((await reloaded.get(overridden.id))?.runtime, runtime);
+  await reloaded.update(overridden.id, { title: "new title" });
+  assert.deepEqual((await store.get(overridden.id))?.runtime, runtime);
+  const cleared = await reloaded.update(overridden.id, { runtime: null });
+  assert.equal(cleared?.runtime, null);
+  assert.equal(cleared?.action, input.action);
+  assert.deepEqual(cleared?.schedule, overridden.schedule);
+});
+
+test("cron runtime rejects malformed settings and tasks that would ignore them", async () => {
+  const store = newStore();
+  const runtime = { modelId: "gpt-6-luna", effortLevel: "low" };
+  for (const invalid of [
+    {},
+    { ...runtime, modelId: " " },
+    { ...runtime, effortLevel: "auto" },
+    { ...runtime, effortLevel: "garbage" },
+    { ...runtime, fastMode: "yes" },
+    { ...runtime, surprise: true },
+  ]) {
+    await assert.rejects(
+      store.create({ ...base, schedule: { everyMs: 60_000 }, runtime: invalid as never }),
+      /runtime requires/,
+    );
+  }
+  await assert.rejects(
+    store.create({ ...base, schedule: { everyMs: 60_000 }, loopId: "loop", runtime }),
+    /runtime overrides require/,
+  );
+  await assert.rejects(
+    store.create({ ...base, schedule: { everyMs: 60_000 }, message: "hello", runtime }),
+    /runtime overrides require/,
+  );
+  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 }, runtime });
+  await assert.rejects(store.update(cron.id, { action: "" }), /runtime overrides require/);
 });

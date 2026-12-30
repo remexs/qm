@@ -11,22 +11,22 @@ test("normal dev commands delegate to the canonical contributor CLI", () => {
 });
 
 test("dev service names map, dedupe, and reject unknown targets before side effects", (t) => {
-  const store = tmp("dev-web-ui-log");
+  const store = tmp("dev-core-log");
   const lock = join(store, "leases", "pool1.lock");
   t.after(() => rmDir(store));
   mkdirSync(lock, { recursive: true });
   writeFileSync(join(lock, "meta"), `worktree=${repoRoot}\n`);
-  writeFileSync(join(lock, "web.log"), "web ui ready\n");
+  writeFileSync(join(lock, "core.log"), "core ready\n");
 
-  const result = runCli(["dev", "logs", "web-ui", "web"], {
+  const result = runCli(["dev", "logs", "core", "core"], {
     cwd: repoRoot,
     env: { QM_POOL_STORE: store },
   });
   assert.equal(result.code, 0);
-  assert.match(result.out, /web ui ready/);
-  assert.equal(result.out.match(/web ui ready/g)?.length, 1);
+  assert.match(result.out, /core ready/);
+  assert.equal(result.out.match(/core ready/g)?.length, 1);
 
-  const unknownLog = runCli(["dev", "logs", "web-ui", "typo"], { cwd: repoRoot, env: { QM_POOL_STORE: store } });
+  const unknownLog = runCli(["dev", "logs", "core", "typo"], { cwd: repoRoot, env: { QM_POOL_STORE: store } });
   assert.equal(unknownLog.code, 2);
   assert.match(unknownLog.out, /unknown service "typo"/);
 
@@ -40,15 +40,19 @@ test("delegated dev commands reject extra arguments and irrelevant flags before 
   assert.equal(extra.code, 2);
   assert.match(extra.out, /unexpected argument: "garbage"/);
 
+  const invalidSurface = runCli(["dev", "up", "--surface", "invalid"], { cwd: repoRoot });
+  assert.equal(invalidSurface.code, 2);
+  assert.match(invalidSurface.out, /--surface must be web, slack, or both/);
+
   const irrelevant = runCli(["dev", "status", "--rotate"], { cwd: repoRoot });
   assert.equal(irrelevant.code, 2);
   assert.match(irrelevant.out, /status does not support --rotate/);
 });
 
-test("dev up accepts an org override before entering the canonical pool path", (t) => {
+test("dev up forwards a Slack surface and org override to the canonical pool path", (t) => {
   const store = tmp("dev-org-pool");
   t.after(() => rmDir(store));
-  const result = runCli(["dev", "up", "--org", "beta"], {
+  const result = runCli(["dev", "up", "--surface", "slack", "--org", "beta"], {
     cwd: repoRoot,
     env: { QM_POOL_STORE: store, DEV_INSTANCE_WAIT: "0" },
   });

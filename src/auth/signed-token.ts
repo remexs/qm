@@ -1,12 +1,18 @@
-import { createHash, createHmac } from "node:crypto";
-import { CompactSign, compactVerify, decodeProtectedHeader } from "jose";
+import { createHmac } from "node:crypto";
+import { calculateJwkThumbprint, CompactSign, compactVerify, decodeProtectedHeader, EmbeddedJWK } from "jose";
 import { constantTimeEqual } from "../util/crypto.ts";
+import { errMessage } from "../util/errors.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+export function verificationKeys(current: string | undefined, previous: string | undefined): string[] | undefined {
+  if (!current) return undefined;
+  return previous && previous !== current ? [current, previous] : [current];
+}
+
 export function signingKeyId(secret: string): string {
-  return createHash("sha256").update(secret).digest("base64url").slice(0, 8);
+  return createHmac("sha256", secret).update("qm-signing-key-id").digest("base64url").slice(0, 8);
 }
 
 export function mintSignedPayload(value: unknown, secret: string): Promise<string> {
@@ -54,4 +60,18 @@ export async function verifySignedPayload(token: string, secret: string | string
     }
   }
   return null;
+}
+
+export async function verifyKeyHolderPayload(
+  token: string,
+  typ: string,
+): Promise<{ value: unknown; key: string } | { rejected: string }> {
+  try {
+    const { payload, protectedHeader } = await compactVerify(token, EmbeddedJWK, { algorithms: ["EdDSA"] });
+    if (protectedHeader.typ !== typ) return { rejected: `it is typed ${String(protectedHeader.typ)}` };
+    const key = await calculateJwkThumbprint(protectedHeader.jwk!);
+    return { value: JSON.parse(decoder.decode(payload)) as unknown, key };
+  } catch (error) {
+    return { rejected: errMessage(error) };
+  }
 }

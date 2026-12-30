@@ -1,22 +1,14 @@
-import { t } from "../util/i18n.ts";
+import { extractPrivateContinuation } from "./external-access.ts";
 import {
-  type ActorAssertion,
-  type AgentRequestDirective,
   type ReactionDirective,
-  AGENT_REQUEST_INSTRUCTION,
-  MAX_REACTIONS_PER_TURN,
-  REACTION_INSTRUCTION,
+  SLACK_TEXT_LIMIT,
   applyReactions,
-  botIdentityArgs,
-  extractAgentRequests,
   extractReactions,
-  stripAgentRequestDirectives,
   stripReactionDirectives,
 } from "./lib.ts";
+import { withinReactionBudget } from "../surfaces/reactions.ts";
 
-export type SlackConversationKind = "dm" | "channel" | "group";
-
-const SLACK_TEXT_LIMIT = 40000;
+import type { ConversationKind } from "../types.ts";
 
 export async function updateSlackMessage(
   client: any,
@@ -30,7 +22,6 @@ export async function updateSlackMessage(
     channel,
     ts,
     text: text.length > SLACK_TEXT_LIMIT ? `${text.slice(0, SLACK_TEXT_LIMIT - 1)}…` : text,
-    ...botIdentityArgs(),
     unfurl_links: false,
     unfurl_media: false,
     blocks: blocks ?? [],
@@ -38,41 +29,13 @@ export async function updateSlackMessage(
   return true;
 }
 
-export async function tryUpdateSlackMessage(
-  client: any,
-  channel: string,
-  ts: string | undefined,
-  text: string,
-  blocks?: Array<Record<string, unknown>>,
-): Promise<boolean> {
-  try {
-    return await updateSlackMessage(client, channel, ts, text, blocks);
-  } catch (err) {
-    console.error("[slack-plugin] chat.update failed:", (err as Error).message);
-    return false;
-  }
-}
-
-export function cleanAgentReplyForSlack(text: string): {
-  text: string;
-  reactions: ReactionDirective[];
-  agentRequests: AgentRequestDirective[];
-} {
-  const extractedReactions = extractReactions(text);
-  const extractedRequests = extractAgentRequests(extractedReactions.text);
-  return {
-    text: extractedRequests.text,
-    reactions: extractedReactions.reactions,
-    agentRequests: extractedRequests.requests,
-  };
-}
-
-export function slackSurfaceInstructions(kind: SlackConversationKind): string {
-  return kind === "dm" ? REACTION_INSTRUCTION : `${REACTION_INSTRUCTION}\n\n${AGENT_REQUEST_INSTRUCTION}`;
+export function cleanAgentReplyForSlack(text: string): { text: string; reactions: ReactionDirective[] } {
+  const extracted = extractReactions(text);
+  return { text: extractPrivateContinuation(extracted.text).text, reactions: extracted.reactions };
 }
 
 export function stripSlackDirectives(text: string): string {
-  return stripAgentRequestDirectives(stripReactionDirectives(text));
+  return extractPrivateContinuation(stripReactionDirectives(text)).text;
 }
 
 export async function applyAndLogReactions(
@@ -81,13 +44,9 @@ export async function applyAndLogReactions(
   defaultTs: string | undefined,
   directives: readonly ReactionDirective[],
 ): Promise<void> {
-  let budget = MAX_REACTIONS_PER_TURN;
-  for (const d of directives) {
-    if (budget <= 0) break;
-    const timestamp = d.target ?? defaultTs;
-    if (!d.names.length || !timestamp) continue;
-    const { added, failed } = await applyReactions(client, channel, timestamp, d.names.slice(0, budget));
-    budget -= added.length + failed.length;
+  for (const d of withinReactionBudget(directives.filter((r) => r.target ?? defaultTs))) {
+    const timestamp = (d.target ?? defaultTs)!;
+    const { failed } = await applyReactions(client, channel, timestamp, d.names);
     if (failed.length) {
       console.error(
         `[slack-plugin] couldn't add reaction(s): ${failed.join(", ")} on ${timestamp} (check the reactions:write scope / message ts)`,
@@ -96,31 +55,11 @@ export async function applyAndLogReactions(
   }
 }
 
-function possessive(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return t("Their");
-  return trimmed.endsWith("s") || trimmed.endsWith("S") ? `${trimmed}'` : `${trimmed}'s`;
-}
-
 export function conversationPlaceLabel(
-  kind: SlackConversationKind,
+  kind: ConversationKind,
   channelName: string | undefined,
   channel: string,
 ): string {
   if (kind === "group") return channelName ? `group DM (${channelName})` : "group DM";
   return channelName ? `#${channelName}` : `channel ${channel}`;
-}
-
-export function channelAgentLabel(
-  kind: SlackConversationKind,
-  channelName: string | undefined,
-  channel: string,
-): string {
-  if (kind === "group") return channelName ? `group DM (${channelName}) agent` : "group DM agent";
-  return channelName ? `#${channelName} agent` : `channel ${channel} agent`;
-}
-
-export function personalAgentLabel(actor: ActorAssertion | undefined, userId: string): string {
-  const name = actor?.displayName?.trim() || userId;
-  return `${possessive(name)} personal agent`;
 }

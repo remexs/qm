@@ -1,84 +1,96 @@
 ---
 name: interactive-login
-description: How to complete browser/interactive logins (aws / gh / glab / gcloud). The platform backgrounds the login poller so it survives the human's browser round-trip — and when that does NOT work.
+description: Log a CLI in with a browser/device-code flow (aws sso, gh, glab, gcloud, …) and save the result to the keychain so later commands can request it through execute.credentials.
 ---
 
-# Interactive login (and what backgrounding can and can't do)
+# Interactive login
 
-Some logins are interactive: the CLI prints a verification URL + one-time code, then
-**polls** the provider until the human approves in a browser, and only then writes the
-token to `$HOME`. Run that as a plain blocking `execute` and it either hangs your whole
-turn waiting for a human, or — worse — the turn's sandbox is torn down at turn end and
-the poller dies _before_ the human finishes, so nothing is ever saved. The next turn
-starts over and loops forever.
+Nothing captures logins for you. Every login runs in a fresh temporary home and is saved
+to the keychain with the script shipped with this skill. Never log in against the real
+`$HOME`, and never treat a token or config already in `$HOME` as a usable login: only a
+keychain handle is. Use the same explicit `sandbox_id` for the skill read, login,
+and save-login commands so the temporary home and save script stay on one computer.
 
-You usually don't have to manage any of this. **Just run the native login command.**
+## One expiry, one code
 
-```bash
-aws sso login --use-device-code
-```
+A saved login is shared: every conversation that names its handle gets the same files. When
+it expires, it expires for all of them at once, and one approved code that gets saved fixes
+it for all of them. Asking the person twice for the same expiry is a mistake on your side.
 
-> **AWS (and CLIs that log in through AWS SSO):** always pass `--use-device-code`
-> (`aws sso login` ≥ CLI v2 2.22). The bare form uses a PKCE flow
-> that redirects to `127.0.0.1` and only completes if the approving browser is on the
-> _same machine_ as the CLI. Since the user approves on _their_ computer, that flow can
-> never finish on the agent computer; `--use-device-code` forces the device-grant (URL +
-> code, completed by server-side polling) that works cross-device.
+- **Check before you ask, and again before you ask twice.** Name the handle in
+  `execute.credentials` and run the CLI's identity check (AWS:
+  `aws sts get-caller-identity --profile <profile>`). Another conversation may have renewed
+  the login while you waited.
+- **A subagent does not start a sign-in.** Report the expired login to whoever started
+  you. The conversation that started you runs one sign-in and relays one code.
+- **Don't send a second code until you know why the first approval didn't stick**, and tell
+  the person what happened.
 
-On the resident, per-scope agent computer (the production substrate), the platform
-recognizes these as interactive logins and runs each as a **durable process session**
-(ADR 0002): it returns the verification URL + code to you immediately instead of
-blocking, and keeps polling the provider **on the agent computer across turns**. (This
-recognition is wired only where the backend supports process sessions — on a per-turn
-local/docker sandbox nothing intercepts the command and it just blocks; see "When it
-will NOT work".) When the human approves, the poller writes the token into the
-durable `$HOME` and exits. Give the user the URL + code, tell them to approve, then on
-a later turn re-run the same command (or any command for that tool) — if approval
-landed, the platform reports you're already authenticated; if not, you get the same URL
+### How an approved code gets lost
 
-- code back. Each pending login self-expires (~10–15 min); if it lapses, just run the
-  login again.
+A command that names a handle does not use your computer's home directory. It works on a
+private copy of the saved files. Its changes are saved back at most once, when that command
+or background job exits, and then the copy is deleted. That loses approved codes three ways:
 
-So the right pattern is: **run the native login, hand over the URL + code, continue,
-and re-check later.** You do not poll in a loop, you do not hold the turn open, and you
-do not hand-roll the exchange yourself.
+- **The login outlives its command.** This job exits after six seconds, before anyone can
+  approve:
 
-## When backgrounding works
+  ```bash
+  nohup aws sso login --profile work --use-device-code --no-browser > /tmp/sso.log 2>&1 &
+  sleep 6; cat /tmp/sso.log
+  ```
 
-- The agent computer is a **resident, per-scope machine** (the production substrate —
-  `SANDBOX=fly`): it has durable process sessions and a durable `$HOME`, so a login
-  started in one turn is still polling in the next and the token persists.
-- The command is one of the **recognized native flows**: `aws sso login`,
-  `gh auth login`, `glab auth login`, `gcloud auth login`. The platform knows these
-  poll-then-write and keeps them alive for you.
+  The login keeps waiting on its own. The person approves, the CLI prints "Successfully
+  logged into Start URL", and the token goes into a copy that was already thrown away. A
+  script that starts the login and returns does the same.
 
-## When it will NOT work (don't rely on it)
+- **You check from another command.** Each command gets its own copy of what was last
+  saved, so it cannot see a login that is still running or was never saved.
+- **You log in with no handle and no save.** The token stays in the computer's own `$HOME`,
+  which no saved login reads.
 
-- **On a per-turn sandbox (local/docker dev).** Those backends have no process
-  sessions and are torn down at the end of every turn — there is nothing to keep the
-  poller alive across the human's approval. An interactive browser login cannot
-  complete there. Use a **non-interactive** path instead: a token via env or
-  `--with-token` / `--token --stdin`, a service-account / credentials file, or
-  `--cred-file`. The platform deliberately leaves those non-interactive token forms to
-  run normally (it only backgrounds the interactive login).
-- **For logins the platform doesn't recognize.** A CLI that prompts for a
-  username/password at the TTY, or a bespoke OAuth flow that isn't in the list above,
-  is **not** backgrounded — it runs as an ordinary blocking command and will hang and
-  then die at turn teardown. Prefer that tool's non-interactive/token auth, or ask the
-  user to provide a token you can configure.
-- **For arbitrary processes you spawn yourself.** Backgrounding with `&` / `nohup`
-  does **not** make a process survive between turns. Only _declared_ session kinds are
-  kept alive past teardown, and today only the interactive-login broker is wired in.
-  A dev server, a long build, or a `sleep` you launch will be reaped when the turn
-  ends — don't architect a task around "I'll leave it running in the background."
+The steps below avoid all three: the login is the background job's own command, it writes
+to a directory that stays on your computer, and step 3 saves it.
 
-## Boundaries
+## Steps
 
-- A backgrounded login session is **scope-keyed** to the requesting scope and lives on
-  that scope's computer only — it never crosses the data boundary; another principal in
-  the same thread cannot read your session or use the resulting auth.
-- A session is a **host for resident state, not an authority.** The login only
-  completes the auth exchange; any side-effecting or destructive command you run
-  afterward still goes through the normal approval path.
-- Never echo the token, one-time code reuse, client secret, or resulting credentials
-  into the channel — hand over only the verification URL + code the human needs.
+1. Make a fresh directory, then start the login with `execute(background:true)` with every
+   config location pointed into the directory. Copy in any config the CLI needs first (for
+   AWS, the `[profile …]`/`[sso-session …]` blocks in `.aws/config`); everything under that
+   directory becomes the saved login.
+
+   ```bash
+   d=$(mktemp -d) && echo "$d"
+   in_d() { env HOME="$d" XDG_CONFIG_HOME="$d/.config" XDG_DATA_HOME="$d/.local/share" XDG_STATE_HOME="$d/.local/state" XDG_CACHE_HOME="$d/.cache" "$@"; }
+   in_d aws sso login --profile work --use-device-code --no-browser
+   in_d gh auth login --hostname github.com --git-protocol https --web
+   in_d glab auth login --hostname gitlab.com --web
+   in_d gcloud auth login --no-launch-browser
+   ```
+
+   Use the CLI's device-code mode (AWS needs `--use-device-code`); a browser flow only
+   completes on the same machine.
+
+2. Relay the verification URL and code from the job output. Answer any prompt with
+   `background` action `send_input`. Use its `watch` or `poll` action with the returned
+   `process_id`; never stop the job while the person is approving.
+
+3. When it exits successfully, save the directory with the script shipped with this skill,
+   under the absolute directory the skill read reported:
+
+   ```bash
+   node <skill dir>/scripts/save-login.mjs aws "$d" --label "work (123456789012)"
+   ```
+
+   The script uploads only the files under that directory, removes the directory, and
+   prints the credential handle. It also removes a directory that holds no usable login.
+   Never remove the directory yourself; if the save fails, run the script again.
+   Saving the same service again replaces that entry in place: its id, handle, owner and
+   grants stay the same.
+
+4. Use the login only by naming the handle in `credentials` on `execute` (including `background:true`), including to check that it works. The files are staged in a private home for
+   that command or job, and refreshes the CLI writes are saved back when it ends.
+
+Never print token files or paste their contents into the conversation. If the login fails
+or expires, follow "One expiry, one code" above before starting again from step 1 with a
+new directory.

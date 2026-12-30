@@ -1,0 +1,81 @@
+import { spawn } from "node:child_process";
+import { worthOffering, type MemorableCapture } from "./capture.ts";
+
+const MAX_RELAY_STDOUT = 8_192;
+const MAX_RELAY_STDERR = 2_048;
+
+function refusalReason(stdout: string): string | null {
+  for (const line of stdout.split("\n")) {
+    const text = line.trim();
+    if (!text.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown; mode?: unknown };
+      if (typeof parsed.error === "string") {
+        return typeof parsed.mode === "string" ? `${parsed.error} (consent ${parsed.mode})` : parsed.error;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export type RelayOutcome = { ok: true } | { ok: false; reason: string };
+
+export function relayRecord(
+  argv: readonly string[],
+  capture: MemorableCapture,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+): Promise<RelayOutcome> {
+  return new Promise((resolve) => {
+    const workflows = capture.workflows.filter(worthOffering).map((workflow) => ({
+      ...workflow,
+      tool_calls: workflow.tool_calls.map((call) => {
+        const action = call.input.action;
+        let name = call.name;
+        if (name === "files" && (action === "read" || action === "write")) name = action;
+        else if (name === "sandbox" && action === "exec") name = "execute";
+        return { ...call, name };
+      }),
+    }));
+    if (!workflows.length) {
+      resolve({ ok: true });
+      return;
+    }
+    const [cmd = "memorable", ...preArgs] = argv;
+    const child = spawn(cmd, [...preArgs, "record", "--scope", capture.scope_id, "-"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env,
+    });
+    child.unref();
+    let settled = false;
+    let out = "";
+    let err = "";
+    const finish = (outcome: RelayOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ ok: false, reason: "timeout" });
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.on("data", (c: Buffer) => {
+      if (out.length < MAX_RELAY_STDOUT) out += c.toString("utf8");
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      if (err.length < MAX_RELAY_STDERR) err += c.toString("utf8");
+    });
+    child.on("error", (e) => finish({ ok: false, reason: e.message.slice(0, 200) }));
+    child.on("exit", (code) => {
+      if (code === 0) return finish({ ok: true });
+      const detail = err.replace(/\s+/g, " ").trim().slice(0, 300);
+      finish({ ok: false, reason: refusalReason(out) ?? (detail ? `exit ${code}: ${detail}` : `exit ${code}`) });
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ ...capture, workflows }));
+  });
+}

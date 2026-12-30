@@ -1,33 +1,52 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { appSessionKey, deriveKey, openSession, sessionLifetime } from "../../plugins/portal/src/session.ts";
+import { orgId } from "../config.ts";
 
-export function portalSessionSub(cookieHeader: string | undefined, secret: string, now = Date.now()): string | null {
-  for (const token of readCookies(cookieHeader, "portal_session")) {
-    const sub = verifySessionToken(token, secret, now);
-    if (sub) return sub;
-  }
-  return null;
+export const FRAME_SESSION_COOKIE = "portal_session_x";
+
+export interface PortalViewerSession {
+  sub: string;
+  kind: "portal" | "app-member" | "guest";
+  t?: string;
 }
 
-function verifySessionToken(token: string, secret: string, now: number): string | null {
-  const key = createHmac("sha256", secret).update("portal.session.v1").digest();
-  const dot = token.indexOf(".");
-  if (dot <= 0 || dot === token.length - 1) return null;
-  const body = token.slice(0, dot);
-  const got = Buffer.from(token.slice(dot + 1));
-  const expected = Buffer.from(createHmac("sha256", key).update(body).digest("base64url"));
-  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return null;
-  let claims: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object") return null;
-    claims = parsed as Record<string, unknown>;
-  } catch {
-    return null;
+export function portalSession(
+  cookieHeader: string | undefined,
+  secret: string,
+  now = Date.now(),
+  maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
+  host?: string,
+): PortalViewerSession | null {
+  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds, match, host);
+}
+
+export function portalSessionFrom(
+  cookieHeader: string | undefined,
+  name: string,
+  secret: string,
+  now = Date.now(),
+  maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
+  host?: string,
+): PortalViewerSession | null {
+  const key = deriveKey(secret, "portal.session.v1");
+  const hostKey = host ? appSessionKey(secret, host) : undefined;
+  const expectedOrg = orgId();
+  let fallback: PortalViewerSession | null = null;
+  for (const token of readCookies(cookieHeader, name)) {
+    const member = hostKey && openSession(token, hostKey, now, expectedOrg, maxAgeSeconds);
+    const session = member ?? openSession(token, key, now, expectedOrg, maxAgeSeconds);
+    if (!session || (member && (!member.appOnly || !member.t))) continue;
+    const portalKind = session.appOnly ? "guest" : "portal";
+    const viewer: PortalViewerSession = {
+      sub: session.sub,
+      kind: member ? "app-member" : portalKind,
+      ...(session.t !== undefined ? { t: session.t } : {}),
+    };
+    if (!match || match(viewer)) return viewer;
+    fallback ??= viewer;
   }
-  if (claims.k !== "session") return null;
-  if (typeof claims.sub !== "string" || !claims.sub) return null;
-  if (typeof claims.exp !== "number" || now >= claims.exp * 1000) return null;
-  return claims.sub;
+  return fallback;
 }
 
 function readCookies(header: string | undefined, name: string): string[] {
@@ -38,7 +57,7 @@ function readCookies(header: string | undefined, name: string): string[] {
     try {
       out.push(decodeURIComponent(p.slice(name.length + 1)));
     } catch (error) {
-      void error;
+      if (!(error instanceof URIError)) throw error;
     }
   }
   return out;

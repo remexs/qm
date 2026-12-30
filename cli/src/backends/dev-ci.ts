@@ -1,10 +1,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { die, note, ok } from "../log.ts";
-import { envNum, gitTopLevel, spawnBackground, stopPid, tail, waitForLog, which } from "../util.ts";
+import { envNum, gitTopLevel, runInherit, spawnBackground, stopPid, tail, waitForLog, which } from "../util.ts";
 import { serviceDef } from "../services.ts";
+import { MODEL_PROVIDER_KEYS } from "../config.ts";
 
-const ciDir = (root: string): string => join(root, process.env.CI_INSTANCE_DIR ?? ".ci-instance");
+const CI_DIR = ".ci-instance";
 const ciPort = (): number => envNum("CI_INSTANCE_PORT", 8181);
 const readyTimeout = (): number => envNum("CI_INSTANCE_READY_TIMEOUT", 60);
 const pidFromFile = (dir: string, name: string): number | undefined => {
@@ -24,8 +25,7 @@ async function startTunnel(port: number, dir: string): Promise<string | undefine
     "tunnel",
     spawnBackground("cloudflared", ["tunnel", "--url", `http://localhost:${port}`, "--no-autoupdate"], { logFile }),
   );
-  if (!(await waitForLog(logFile, url, 30))) return undefined;
-  return readFileSync(logFile, "utf8").match(url)?.[0];
+  return (await waitForLog(logFile, url, 30))?.[0];
 }
 
 function requireEnv(): void {
@@ -35,12 +35,13 @@ function requireEnv(): void {
   if (process.env.SLACK_EVENTS_MODE === "http") {
     if (!process.env.SLACK_SIGNING_SECRET) die("SLACK_SIGNING_SECRET required in http events mode");
   } else if (!app.startsWith("xapp-")) die("SLACK_APP_TOKEN (xapp-…) required");
-  if (!process.env.ANTHROPIC_API_KEY && !process.env.OPENAI_API_KEY && !process.env.OPENROUTER_API_KEY) {
-    die(
-      "a model provider key required (ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY — live turns are the point of this instance)",
-    );
+  const modelKeys = Object.values(MODEL_PROVIDER_KEYS);
+  if (!modelKeys.some((key) => process.env[key])) {
+    die(`a model provider key required (${modelKeys.join(", ")} — live turns are the point of this instance)`);
   }
   if (!process.env.CORE_SIGNING_SECRET) die("CORE_SIGNING_SECRET required");
+  if (!process.env.CONNECTOR_SECRET_KEY) die("CONNECTOR_SECRET_KEY required");
+  if (!process.env.DATABASE_URL) die("DATABASE_URL required (a Postgres database for the CI instance)");
 }
 
 function requireDeps(root: string): void {
@@ -58,13 +59,14 @@ export async function devCiUp(): Promise<void> {
   const root = gitTopLevel();
   requireEnv();
   requireDeps(root);
+  runInherit("npm", ["run", "build:connector-sdk"], { cwd: root });
 
-  const dir = ciDir(root);
+  const dir = join(root, CI_DIR);
   mkdirSync(dir, { recursive: true });
   for (const f of ["core.log", "tunnel.log"]) writeFileSync(join(dir, f), "");
   const port = ciPort();
 
-  const overlay: Record<string, string> = { HARNESS: process.env.HARNESS ?? "pi" };
+  const overlay: Record<string, string> = {};
   if (process.env.SLACK_EVENTS_MODE === "http" && !process.env.SLACK_EVENTS_PORT) {
     overlay.SLACK_EVENTS_PORT = String(port + 1);
   }
@@ -86,20 +88,17 @@ export async function devCiUp(): Promise<void> {
   const baseEnv = { ...process.env, ...overlay } as NodeJS.ProcessEnv;
 
   const coreLog = join(dir, "core.log");
-  const corePid = spawnBackground(process.execPath, [...serviceDef("core").dev.entry], {
+  const corePid = spawnBackground(process.execPath, [...serviceDef("core").dev!.entry], {
     cwd: root,
-    env: { ...baseEnv, ORG_ID: "acme", SESSION_STORE: "memory", PORT: String(port) },
+    env: { ...baseEnv, ORG_ID: "acme", PORT: String(port) },
     logFile: coreLog,
   });
   writePid(dir, "core", corePid);
   if (!(await waitForLog(coreLog, serviceDef("core").readiness, readyTimeout()))) {
     await dieWithTail(coreLog, `core failed to start on :${port}`);
   }
-  if (!(await waitForLog(coreLog, /connected as @/, readyTimeout()))) {
-    await dieWithTail(coreLog, "slack surface failed to connect (bad/uninstalled CI app token?)");
-  }
-
-  const handle = readFileSync(coreLog, "utf8").match(/connected as @([^\s]+)/)?.[1] ?? "agent";
+  const handle = (await waitForLog(coreLog, /connected as @(\S+)/, readyTimeout()))?.[1];
+  if (!handle) await dieWithTail(coreLog, "slack surface failed to connect (bad/uninstalled CI app token?)");
   ok(`ci instance up — core :${port}, slack @${handle}`);
 
   if (process.env.GITHUB_ENV) {
@@ -115,7 +114,7 @@ export async function devCiDown(): Promise<void> {
     note("nothing to tear down (not in a checkout).");
     return;
   }
-  const dir = ciDir(root);
+  const dir = join(root, CI_DIR);
   if (!existsSync(dir)) {
     note("nothing to tear down.");
     return;
@@ -123,5 +122,5 @@ export async function devCiDown(): Promise<void> {
   for (const name of ["core", "tunnel"]) await stopPid(pidFromFile(dir, name));
   for (const name of ["core", "tunnel"]) rmSync(join(dir, `${name}.pid`), { force: true });
 
-  ok(`ci instance down (logs kept in ${process.env.CI_INSTANCE_DIR ?? ".ci-instance"}/)`);
+  ok(`ci instance down (logs kept in ${CI_DIR}/)`);
 }
